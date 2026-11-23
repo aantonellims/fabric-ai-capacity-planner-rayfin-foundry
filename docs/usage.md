@@ -44,7 +44,7 @@ Browser (this app)
  └─ Advisor panel (chat)
       │  one model round = one call to the `agentTurn` function
       ▼
-   agentTurn ──► Foundry agent `cu-planner-advisor` (managed harness, gpt-6.2-sol, 3 skills, 9 tools)
+   agentTurn ──► Foundry agent `cu-planner-advisor` (managed harness, gpt-6.1-terra, 3 skills, 9 tools)
       ▲
       │  the agent asks for a tool; the browser runs it and sends the result back
       ├─ get_scenario, propose_scenario_patch (you approve), run_forecast ... the plan and the engine

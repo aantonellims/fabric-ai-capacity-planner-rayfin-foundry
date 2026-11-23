@@ -11,6 +11,8 @@ import path from 'node:path';
 import { az, azureToken, exec, fabric, isMain, loadState, log, root, sameTenant, sleep } from './lib/cli.mjs';
 import { DEFAULT_ENVIRONMENT, PROJECT_ENDPOINT, agentName } from './deploy.mjs';
 import { rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
+import { agentAnswers } from './lib/agent-check.mjs';
+import { harnessAdvice } from './lib/model.mjs';
 
 // The app's token exchange accepts a delegated Power BI token that carries this permission (or AppBackend.Execute.All).
 export const APP_SCOPE = 'https://analysis.windows.net/powerbi/api/Item.Execute.All';
@@ -151,6 +153,15 @@ export async function runSmoke(options, deps = {}) {
         ? check('agent', 'Advisor agent', 'fail', problems.join('; '), 'Run node scripts/deploy-agents.mjs.')
         : check('agent', 'Advisor agent', 'ok', `${agentName()} version ${published.versions.latest.version} on ${published.versions.latest.definition.model}, ${published.versions.latest.definition.skills.length} Skills`);
     });
+    // The harness takes an agent on a model it cannot run and refuses it only at the first message, so the definition above is not enough.
+    if (checks.at(-1)?.id === 'agent' && checks.at(-1).status === 'ok') {
+      await attempt('agent-answers', 'Advisor answers', async () => {
+        const answer = await (deps.agentAnswers ?? agentAnswers)({ projectEndpoint: foundryEndpoint, agentName: agentName(), token: () => (deps.token ?? azureToken)('https://ai.azure.com'), attempts: 3, ...(deps.fetch ? { request: deps.fetch } : {}) });
+        if (answer.ok) return check('agent-answers', 'Advisor answers', 'ok', `a message to ${agentName()} was answered in ${answer.seconds.toFixed(0)} s`);
+        if (answer.kind === 'model') return check('agent-answers', 'Advisor answers', 'fail', `the harness could not run the model: ${answer.detail}`, harnessAdvice());
+        return check('agent-answers', 'Advisor answers', 'warn', `no answer to a message yet (${answer.detail})`, 'A role assignment or a publication of a moment ago can take a few minutes: run this again.');
+      });
+    }
   }
 
   const rayfin = state.rayfin ?? {};

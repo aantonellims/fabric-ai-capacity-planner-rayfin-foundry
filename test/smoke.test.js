@@ -92,7 +92,7 @@ const secretsOutput = (names) => ({ status: 0, stdout: JSON.stringify({ secrets:
 function depsFor(overrides = {}) {
   const slept = [];
   const deps = {
-    state: stateOf(), az: azRun(), fabric: fabricStub(), fetch: fetchStub(), token: () => 'tok', sleep: async (ms) => { slept.push(ms); },
+    state: stateOf(), az: azRun(), fabric: fabricStub(), fetch: fetchStub(), token: () => 'tok', sleep: async (ms) => { slept.push(ms); }, agentAnswers: async () => ({ ok: true, seconds: 4.6 }),
     cli: () => 'rayfin.js', exec: () => secretsOutput([...REQUIRED_SECRETS, 'OTHER']), env: {}, appToken: async () => 'app-token',
     caller: async (name) => (name === 'capacityEventsStatus' ? { configured: false } : { status: 'completed', inputTokens: 12 }), ...overrides,
   };
@@ -104,10 +104,25 @@ test('a healthy deployment passes every check, including the call of the deploye
   const { deps } = depsFor();
   const result = await runSmoke({ environment: 'cuplanner' }, deps);
   assert.equal(result.ok, true);
-  assert.deepEqual(idsOf(result), { state: 'ok', azure: 'ok', role: 'ok', agent: 'ok', fabric: 'ok', hosting: 'ok', secrets: 'ok', app: 'ok' });
+  assert.deepEqual(idsOf(result), { state: 'ok', azure: 'ok', role: 'ok', agent: 'ok', 'agent-answers': 'ok', fabric: 'ok', hosting: 'ok', secrets: 'ok', app: 'ok' });
+  assert.match(result.checks.find((entry) => entry.id === 'agent-answers').detail, /was answered in 5 s/);
   assert.match(result.checks.find((entry) => entry.id === 'app').detail, /advisor answered \(12 input tokens\).*not connected \(optional\)/);
   assert.match(result.checks.find((entry) => entry.id === 'agent').detail, /cu-planner-advisor version 7 on gpt-5\.5, 3 Skills/);
   assert.match(formatSmoke(result.checks), /No problem found\./);
+});
+
+test('a model the harness refuses is a failure with what to do, and an agent that cannot be asked yet is only a warning', async () => {
+  const refused = await runSmoke({ environment: 'cuplanner' }, depsFor({ agentAnswers: async () => ({ ok: false, kind: 'model', detail: "400 Unsupported parameter: 'reasoning.effort' is not supported with this model." }) }).deps);
+  const entry = refused.checks.find((item) => item.id === 'agent-answers');
+  assert.equal(entry.status, 'fail');
+  assert.match(entry.detail, /reasoning\.effort/);
+  assert.match(entry.fix, /gpt-6\.2-sol and gpt-6\.2-astra were refused.*--model gpt-6\.1-terra/);
+  assert.equal(refused.ok, false);
+  const early = await runSmoke({ environment: 'cuplanner' }, depsFor({ agentAnswers: async () => ({ ok: false, kind: 'refused', detail: 'HTTP 403' }) }).deps);
+  assert.equal(early.checks.find((item) => item.id === 'agent-answers').status, 'warn');
+  assert.equal(early.ok, true, 'a warning does not stop the run');
+  const stale = await runSmoke({ environment: 'cuplanner' }, depsFor({ agentAnswers: async () => { throw new Error('a stale agent must not be asked'); }, fetch: fetchStub({ agentAnswer: { status: 404, json: async () => ({}) } }) }).deps);
+  assert.equal(stale.checks.some((item) => item.id === 'agent-answers'), false, 'an agent that is not there is not asked');
 });
 
 test('without a recorded deployment there is nothing to check, and the check says which scripts to run', async () => {

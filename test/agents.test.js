@@ -9,6 +9,7 @@ import {
   AZD_EXTENSIONS, agentDir, asList, definitionHash, ensureAzdProject, parseAgentArgs, prepareAzd, publishWithRetry, readAgentDefinition, renderAgentProject, retryTransient, validateSkillPackage,
   verifyPublishedDefinition, warmAzdToken, withAzdOnPath,
 } from '../scripts/deploy-agents.mjs';
+import { agentAnswers } from '../scripts/lib/agent-check.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const agent = readAgentDefinition();
@@ -196,4 +197,51 @@ test('azd is signed in with the Azure CLI account and only the extensions that a
     assert.equal(JSON.parse(readFileSync(join(dir, 'render', 'azure.yaml'), 'utf8')).infra.provider, 'microsoft.foundry');
     assert.equal(ensureAzdProject(join(dir, 'render')), false, 'an existing project is kept');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- does the published agent answer ----------
+const reply = (status, json) => ({ status, text: async () => JSON.stringify(json) });
+const scripted = (...answers) => {
+  const calls = [];
+  const request = async (url, init) => {
+    calls.push(`${init.method} ${String(url).replace(/^.*\/protocols\/openai\//, '')}`);
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  return { request, calls };
+};
+const ask = (script, extra = {}) => agentAnswers({ projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p/', agentName: 'cu-planner-advisor', token: () => 't', request: script.request, wait: async () => {}, ...extra });
+
+test('an agent that answers is ok, and the message goes to the endpoint of the agent with the token', async () => {
+  const script = scripted(reply(200, { id: 'conv_1' }), reply(200, { status: 'completed', output: [] }));
+  const seen = [];
+  const request = async (url, init) => { seen.push({ url: String(url), auth: init.headers.Authorization, body: init.body }); return script.request(url, init); };
+  const answer = await ask({ request });
+  assert.equal(answer.ok, true);
+  assert.deepEqual(script.calls, ['POST conversations?api-version=v1', 'POST responses?api-version=v1']);
+  assert.equal(seen[0].url, 'https://a.services.ai.azure.com/api/projects/p/agents/cu-planner-advisor/endpoint/protocols/openai/conversations?api-version=v1');
+  assert.equal(seen[1].auth, 'Bearer t');
+  assert.equal(JSON.parse(seen[1].body).conversation, 'conv_1');
+});
+
+test('a model the harness refuses is reported at once, with what the harness said', async () => {
+  const waits = [];
+  const message = "400 Unsupported parameter: 'reasoning.effort' is not supported with this model.";
+  const script = scripted(reply(200, { id: 'c' }), reply(200, { status: 'failed', error: { code: 'dependency_request_failed', message } }));
+  assert.deepEqual(await ask(script, { wait: async (ms) => { waits.push(ms); } }), { ok: false, kind: 'model', detail: message });
+  assert.deepEqual(waits, [], 'asking again would not change it');
+  const rejected = scripted(reply(200, { id: 'c' }), reply(400, { error: { message: 'bad request' } }));
+  assert.deepEqual(await ask(rejected), { ok: false, kind: 'model', detail: 'bad request' });
+});
+
+test('a project that is not ready yet is asked again, and one that never is is reported as refusing or unreachable', async () => {
+  const waits = [];
+  const late = scripted(reply(403, {}), reply(404, {}), reply(200, { id: 'c' }), reply(200, { status: 'completed' }));
+  assert.equal((await ask(late, { wait: async (ms) => { waits.push(ms); } })).ok, true);
+  assert.deepEqual(waits, [20_000, 20_000]);
+  assert.deepEqual(await ask(scripted(reply(403, {}), reply(403, {}), reply(403, {})), { attempts: 3 }), { ok: false, kind: 'refused', detail: 'HTTP 403' });
+  assert.deepEqual(await ask(scripted(reply(503, {}), reply(503, {})), { attempts: 2 }), { ok: false, kind: 'unreachable', detail: 'HTTP 503' });
+  const dropped = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+  assert.deepEqual(await ask(scripted(dropped(), dropped()), { attempts: 2 }), { ok: false, kind: 'unreachable', detail: 'ECONNRESET' });
 });

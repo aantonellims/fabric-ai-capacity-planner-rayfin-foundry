@@ -112,5 +112,5 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
 
 - A conversation round costs about 13,000 input tokens (instructions, skills and nine tool schemas) and takes 4 to 8 seconds;
   the first round of a conversation about 30,000 to 40,000 tokens (three skills load). A full assess-plan-forecast conversation is
-  about 100,000 tokens. The deployment of this repository asks for 200K tokens per minute for the model deployment `gpt-6.2-sol` by default (`--model-capacity` changes it, `infra/main.bicep`).
+  about 100,000 tokens. The deployment of this repository asks for 200K tokens per minute for the model deployment `gpt-6.1-terra` by default (`--model-capacity` changes it, `infra/main.bicep`).
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.

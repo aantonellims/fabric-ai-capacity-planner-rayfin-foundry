@@ -9,6 +9,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureTenant, isMain, root } from './lib/cli.mjs';
+import { agentAnswers } from './lib/agent-check.mjs';
+import { harnessAdvice } from './lib/model.mjs';
 
 export const agentDir = path.join(root, 'agent');
 // The azd project this script renders and deploys from. It is made here and not committed (agent/.gitignore): agent/azure.yaml is the project for working on the agent itself.
@@ -209,7 +211,7 @@ export function ensureAzdProject(directory, name = 'cu-planner-advisor-deploy') 
   return true;
 }
 
-export function deployAgent(args = process.argv.slice(2)) {
+export async function deployAgent(args = process.argv.slice(2), { answers = agentAnswers } = {}) {
   const options = parseAgentArgs(args);
   if (options.help) {
     console.log('Usage: node scripts/deploy-agents.mjs [--environment <name>] [--azd-path <executable>] [--skip-skills] [--republish] [--render-only]\n  --azd-path     azd 1.37+, if the one on PATH is older (--azd is the same option under its earlier name)\n  --skip-skills  Use the Skill versions already recorded or published, and register no Skill\n  --republish    publish the agent again even when its rendered definition is unchanged\n  --render-only  Render the azd project without any cloud call');
@@ -310,13 +312,18 @@ export function deployAgent(args = process.argv.slice(2)) {
       nativeState.agent = { name: agent.name, version: published.versions?.latest?.version, definitionHash: hash };
       save();
     }
+    // The harness takes an agent on a model it cannot run without a word, and refuses it at the first message: send one now, so that a deployment says so.
+    const answer = await answers({ projectEndpoint: endpoint, agentName: agent.name });
+    if (answer.ok) console.log(`${agent.name} answers (${answer.seconds.toFixed(0)} s).`);
+    else if (answer.kind === 'model') throw new Error(`${agent.name} is published, but the Microsoft Copilot harness could not run it on the model deployment "${state.azure.modelDeploymentName}": ${answer.detail}\n${harnessAdvice()}`);
+    else console.log(`[warn] ${agent.name} is published, but a message to it could not be sent now (${answer.detail}). A role assignment or a publication of a moment ago can take a few minutes: run node scripts/smoke.mjs --environment ${options.environment} later.`);
   }
   console.log(deploy ? 'The Skills and the advisor agent are deployed.' : 'The agent project was rendered without cloud writes.');
 }
 
 if (isMain(import.meta.url)) {
   try {
-    deployAgent();
+    await deployAgent();
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Deploying the agent failed.');
     process.exitCode = 1;

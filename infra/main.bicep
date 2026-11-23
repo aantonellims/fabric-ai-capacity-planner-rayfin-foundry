@@ -14,10 +14,10 @@ param location string = 'swedencentral'
 param resourceGroupName string = 'rg-${environmentName}-foundry'
 
 @description('Model to deploy for the advisor agent.')
-param modelName string = 'gpt-6.2-sol'
+param modelName string = 'gpt-6.1-terra'
 
 @description('Model version.')
-param modelVersion string = '2026-11-17'
+param modelVersion string = '2026-10-26'
 
 @description('Deployment SKU. GlobalStandard has the broadest regional availability.')
 param modelSkuName string = 'GlobalStandard'
@@ -34,7 +34,7 @@ param accountName string = ''
 @description('Name of the Foundry project. Empty: <environmentName>-project.')
 param projectName string = ''
 
-@description('Name of the model deployment the agent uses. Empty: the name of the model (for example gpt-6.2-sol).')
+@description('Name of the model deployment the agent uses. Empty: the name of the model (for example gpt-6.1-terra).')
 param modelDeploymentName string = ''
 
 @description('Principal type of deployerPrincipalId.')

@@ -36,7 +36,7 @@ the [deployment guide](deployment.md) is the reference for the terminal route.
   each address and names those it cannot reach.
 - **The project.** For a public repository nothing: the notebook downloads it. For a private one (this repository is private for now), the zip that GitHub makes of it (**Code**, **Download ZIP**, which needs read access to the
   repository), uploaded to the Resources of the notebook (up to 100 MB a file; the project is a few MB). A GitHub token kept in an Azure Key Vault secret is the other way ([Security](#security)).
-- **Model quota** in the region: about 200 (thousand tokens per minute) of `gpt-6.2-sol` GlobalStandard, 100 at least. The check says how much is free ([Model and quota](deployment.md#model-and-quota)).
+- **Model quota** in the region: about 200 (thousand tokens per minute) of `gpt-6.1-terra` GlobalStandard, 100 at least. The check says how much is free ([Model and quota](deployment.md#model-and-quota)).
 
 ## Steps
 
@@ -192,7 +192,7 @@ secret hiding, the closing text); and that the committed notebook and diagram ar
 - FUAM was found by the Fabric catalog search (`FUAM_Core_SM`, with its refresh pipeline `Load_Capacity_Metrics_E2E`), and read again by its ids. This run found a real defect, now fixed and covered by a test: the search of the next page must not repeat the search text, or Fabric answers `ConflictingFilterParameters`;
 - the Fabric capacities were listed, and the capacities that were paused were reported as such instead of being picked;
 - the Foundry REST API returned the published definition of the advisor agent with a token for `https://ai.azure.com`: it has the harness, the model, the three Skills, the nine function tools and the instructions that `agent/agent.json` holds (compared field by field);
-- the `gpt-6.2-sol` GlobalStandard quota is listed per region, `az bicep build` compiles the template, and `rayfin up --dry-run` accepts the app with the FUAM connector declared.
+- the `gpt-6.1-terra` GlobalStandard quota is listed per region, `az bicep build` compiles the template, and `rayfin up --dry-run` accepts the app with the FUAM connector declared.
 
 **Not tried yet** (so treat a first run as a test of the deployment itself, and start with `mode = "check"`):
 

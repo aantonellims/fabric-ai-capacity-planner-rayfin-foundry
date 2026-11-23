@@ -67,7 +67,7 @@ const OPTION_HELP = {
   environment: ['--environment <name>', `Resource name prefix, 3-20 lowercase letters/digits (default "${DEFAULT_ENVIRONMENT}"). One environment per Fabric workspace.`],
   location: ['--location <region>', 'Azure region (default "swedencentral").'],
   model: ['--model <name>', `Model to deploy (default "${DEFAULT_MODEL}", the one the evals were run on). A model that is not one of ${Object.keys(MODEL_VERSIONS).join(', ')} needs --model-version <version>, and none but the default is validated.\n--model-capacity sets the quota of the deployment in thousand tokens per minute (default ${DEFAULT_CAPACITY}, or what is free when that is less, ${MIN_CAPACITY} at least).`],
-  'model-deployment': ['--model-deployment <name>', 'Name of the model deployment the agent uses (default: the name of the model, for example "gpt-6.2-sol").'],
+  'model-deployment': ['--model-deployment <name>', 'Name of the model deployment the agent uses (default: the name of the model, for example "gpt-6.1-terra").'],
   'resource-group': ['--resource-group <name>', 'Azure resource group to create (default "rg-<environment>-foundry"). Teardown deletes all of it, so it must be one only this deployment uses.'],
   'foundry-name': ['--foundry-name <name>', 'Microsoft Foundry account (default "aif-<environment>-<suffix>"). It starts the endpoint address, so it must be unique across Azure.'],
   'foundry-project': ['--foundry-project <name>', 'Microsoft Foundry project (default "<environment>-project").'],
