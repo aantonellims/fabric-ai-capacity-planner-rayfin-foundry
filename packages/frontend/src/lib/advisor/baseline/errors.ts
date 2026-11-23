@@ -41,7 +41,9 @@ const PERMISSION =
 const PAUSED = /capacity (is |was )?(paused|suspended|not active|not running)|capacitynotactive|capacity.{0,30}(paused|suspended)/;
 const UNREACHABLE =
   /failed to fetch|networkerror|network error|timed? ?out|timeout|econnreset|enotfound|econnrefused|socket hang up|service unavailable|bad gateway|gateway timeout|too many requests/;
-const NO_CONNECTOR = /unknown_connector|no connector named|has no "?connectors"?|was accessed but has no configuration/;
+// The first four are what the client library throws for a name its own configuration lacks; the last two are the answer of the deployed app (HTTP 404) to a connector rayfin.yml does not declare.
+const NO_CONNECTOR =
+  /unknown_connector|no connector named|has no "?connectors"?|was accessed but has no configuration|connector_not_found|is not declared in this project/;
 // The capacity that hosts the model is over its limits (throttled): Fabric refuses its interactive operations until the backlog clears.
 const OVER_LIMITS = /3238789217|exceeded its limits|compute capacity has exceeded|capacity.{0,40}(throttl|over (its )?limits?)/;
 // The engine could not open the model at all (read on 2026-11-16, after a throttled capacity had cleared): not a lapsed sign-in.
@@ -68,6 +70,7 @@ function textOf(error: unknown): string {
       'recoveryHint',
       'subErrorCode',
       'errorCode',
+      'serverErrorCode',
       'name',
       'cause',
       'workload',

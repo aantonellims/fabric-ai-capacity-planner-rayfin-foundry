@@ -135,6 +135,26 @@ describe('error mapping', () => {
     });
   });
 
+  it('says so when the deployed app answers that rayfin.yml does not declare the connector (HTTP 404, not an unreachable model)', () => {
+    const refused = Object.assign(
+      new Error("Connector 'fuamcore' is not declared in this project's rayfin.config.yaml. Add it to the project settings, then redeploy."),
+      { name: 'NetworkError', status: 404, serverErrorCode: 'CONNECTOR_NOT_FOUND' }
+    );
+    expect(classifyError(refused, 'fuam')).toEqual({
+      ok: false,
+      code: 'error',
+      message: 'This app is not connected to the FUAM model.',
+      remedy: 'Ask the app owner to add the connector to rayfin.yml and publish the app again.',
+    });
+
+    // The code alone is enough when the message carries only the status.
+    const codeOnly = Object.assign(new Error('HTTP Error 404'), { status: 404, serverErrorCode: 'CONNECTOR_NOT_FOUND' });
+    expect(classifyError(codeOnly, 'capacity-metrics')).toMatchObject({ code: 'error', message: 'This app is not connected to the Capacity Metrics model.' });
+
+    // Any other 404 is still a model that cannot be reached.
+    expect(classifyError(Object.assign(new Error('HTTP Error 404'), { status: 404 }), 'fuam')).toMatchObject({ code: 'unavailable' });
+  });
+
   it('explains a query the model could not run, and a result that was too large', () => {
     const query = classifyError({ category: 'query', message: "Failed to resolve name 'capacity_metrics_by_timepoint'" }, 'fuam');
     expect(query.code).toBe('error');
