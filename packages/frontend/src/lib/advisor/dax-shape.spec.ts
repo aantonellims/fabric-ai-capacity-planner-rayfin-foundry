@@ -68,6 +68,42 @@ describe('shapeOf', () => {
     expect(shape.unknown).toEqual(expect.arrayContaining([expect.stringContaining('no table "Products"'), expect.stringContaining('no measure or column "Revenue"'), expect.stringContaining('"Sales" has no column or measure "Profit"')]));
   });
 
+  it('says what the model really has where a name was looked for, so it can be corrected and not guessed again', () => {
+    const shape = shapeOf(`EVALUATE SUMMARIZECOLUMNS('Products'[Category], "x", [Revenue], "y", 'Sales'[Profit], "z", 'Sales'[Category])`, RETAIL_INDEX);
+    const tables = RETAIL_INDEX.catalog.tables.map((t) => t.name).join(', ');
+    const sales = RETAIL_INDEX.table('Sales');
+    expect(shape.hints).toEqual(
+      expect.arrayContaining([
+        `tables: ${tables}`,
+        `columns of "Sales": ${sales?.columns.map((c) => c.name).join(', ')}`,
+        'a column "Category" is in: Product',
+        `measures of the model: ${RETAIL_INDEX.measureNames.join(', ')}`,
+      ])
+    );
+    expect(shapeOf(`EVALUATE ROW("x", [Total Sales])`, RETAIL_INDEX).hints).toEqual([]);
+  });
+
+  it('cuts a long list of names, and says when the model has no measure to suggest', () => {
+    const wide = indexCatalog({
+      modelName: 'Wide',
+      complete: true,
+      tables: [
+        {
+          name: 'Facts',
+          kind: 'fact',
+          columns: Array.from({ length: 60 }, (_, i) => ({ name: `Col${i}`, type: 'Text' })),
+          columnsComplete: true,
+          measures: [],
+          connections: 1,
+          measureTable: false,
+        },
+      ],
+    });
+    const hints = shapeOf(`EVALUATE ROW("x", SUM(Facts[Nope]), "y", [Gone])`, wide).hints;
+    expect(hints).toContain(`columns of "Facts": ${Array.from({ length: 40 }, (_, i) => `Col${i}`).join(', ')} and 20 more`);
+    expect(hints).toContain("the model has no measures: write the calculation over a column, such as SUM('Table'[Column])");
+  });
+
   it('accepts a measure written with its table, a column of a table, and any letter case', () => {
     const shape = shapeOf(`EVALUATE SUMMARIZECOLUMNS('product'[CATEGORY], "x", 'Sales'[total sales])`, RETAIL_INDEX);
     expect(shape.unknown).toEqual([]);

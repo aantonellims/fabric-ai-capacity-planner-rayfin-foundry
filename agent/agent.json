@@ -77,7 +77,7 @@
     {
       "type": "function",
       "name": "inspect_semantic_model",
-      "description": "Reads a semantic model's structure and metadata (read-only, through Fabric IQ) and returns a complexity profile (score, confidence, what was read, what could not be read and why, risk flags; it sets no cost), an outline of real table, column and measure names for writing probe queries (the app checks every name of a plan against the whole model), and testQueries: the number of test queries and the complexity mix the admin chose in step 4.",
+      "description": "Reads a semantic model's structure and metadata (read-only, through Fabric IQ) and returns a complexity profile (score, confidence, what was read, what could not be read and why, risk flags; it sets no cost), an outline of real table, column and measure names for writing probe queries (a cut when the model is large: the app checks every name of a plan against the whole model and refuses a wrong one with the model's real names), and testQueries: the number of test queries and the complexity mix the admin chose in step 4.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -400,7 +400,7 @@
                   "type": "string",
                   "minLength": 8,
                   "maxLength": 4000,
-                  "description": "One read-only DAX query with exactly one EVALUATE, written the way the Fabric IQ skill writes DAX for AI agents: SUMMARIZECOLUMNS (group columns, then filters, then measures) for summaries, ORDER BY on every multi-row result, TOPN only for a ranking, ROW with CALCULATETABLE for time intelligence, VALUES or SUMMARIZE for distinct values. The app reads at most 100 rows of the result and a longer result is cut, so do not wrap a query in TOPN to limit rows. Use only table, column and measure names from the outline: the app checks every name against the model and refuses an invented one."
+                  "description": "One read-only DAX query with exactly one EVALUATE, written the way the Fabric IQ skill writes DAX for AI agents: SUMMARIZECOLUMNS (group columns, then filters, then measures) for summaries, ORDER BY on every multi-row result, TOPN only for a ranking, ROW with CALCULATETABLE for time intelligence, VALUES or SUMMARIZE for distinct values. The app reads at most 100 rows of the result and a longer result is cut, so do not wrap a query in TOPN to limit rows. Use the table, column and measure names of the outline. The outline of a large model is a cut: when a name you need is not in it, write the usual name from the table and the question. The app checks every name against the whole model and, when one is wrong, refuses with the model's real names for you to use."
                 },
                 "weight": {
                   "type": "number",

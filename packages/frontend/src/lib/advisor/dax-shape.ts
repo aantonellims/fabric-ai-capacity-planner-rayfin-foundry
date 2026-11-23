@@ -325,6 +325,8 @@ export interface DaxShape {
   why: string[];
   /** What the model does not have: an invented table, column or measure, each as the query wrote it. */
   unknown: string[];
+  /** What the model really has where those names were looked for (its tables, the columns of the table that was named, its measures), so a name can be corrected and not guessed again. */
+  hints: string[];
   /** Names the app could not check because the model's list of them is a cut. */
   unverified: number;
 }
@@ -385,8 +387,15 @@ const EMPTY_SHAPE: DaxShape = {
   points: 0,
   why: [],
   unknown: [],
+  hints: [],
   unverified: 0,
 };
+
+/** How many names a suggestion lists: enough to find the right one, few enough to read. */
+const SUGGESTED_NAMES = 40;
+
+const listNames = (names: string[]) =>
+  names.length <= SUGGESTED_NAMES ? names.join(', ') : `${names.slice(0, SUGGESTED_NAMES).join(', ')} and ${names.length - SUGGESTED_NAMES} more`;
 
 /**
  * Reads a query. With the model's catalog every name is checked and the fact and dimension tables it reaches are known;
@@ -398,6 +407,13 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
   const found = scan(parse(lexed.tokens));
 
   const unknown: string[] = [];
+  const hints = new Set<string>();
+  const hintTables = () => index && hints.add(`tables: ${listNames(index.catalog.tables.map((t) => t.name))}`);
+  const hintColumns = (table: { name: string; columns: { name: string }[] }) => hints.add(`columns of "${table.name}": ${listNames(table.columns.map((c) => c.name))}`);
+  const hintMeasures = () => {
+    if (!index) return;
+    hints.add(index.measureNames.length > 0 ? `measures of the model: ${listNames(index.measureNames)}` : 'the model has no measures: write the calculation over a column, such as SUM(\'Table\'[Column])');
+  };
   let unverified = 0;
   const tableNames = new Map<string, string>();
   const columnNames = new Map<string, string>();
@@ -421,8 +437,10 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
     }
     const table = index.table(ref.table);
     if (!table) {
-      if (index.catalog.complete) unknown.push(`${ref.table}[${ref.column}]: there is no table "${ref.table}"`);
-      else unverified += 1;
+      if (index.catalog.complete) {
+        unknown.push(`${ref.table}[${ref.column}]: there is no table "${ref.table}"`);
+        hintTables();
+      } else unverified += 1;
       continue;
     }
     addTable(table.name);
@@ -434,6 +452,10 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
       columnNames.set(colKey(table.name, column.name), `${table.name}[${column.name}]`);
     } else if (!takeMeasure(ref.column)) {
       unknown.push(`${table.name}[${ref.column}]: "${table.name}" has no column or measure "${ref.column}"`);
+      hintColumns(table);
+      const elsewhere = index.tablesWithColumn(ref.column).map((t) => t.name);
+      if (elsewhere.length > 0) hints.add(`a column "${ref.column}" is in: ${listNames(elsewhere)}`);
+      if (index.measureNames.length > 0) hintMeasures();
     }
   }
   for (const ref of found.tables.values()) {
@@ -441,8 +463,10 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
     else {
       const table = index.table(ref);
       if (table) addTable(table.name);
-      else if (index.catalog.complete) unknown.push(`'${ref}': there is no table "${ref}"`);
-      else unverified += 1;
+      else if (index.catalog.complete) {
+        unknown.push(`'${ref}': there is no table "${ref}"`);
+        hintTables();
+      } else unverified += 1;
     }
   }
   // A table named without a column (COUNTROWS(Sales)) is a bare word: it counts when the model has such a table.
@@ -464,8 +488,10 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
     // A bare [Name] can also be a column of the row an iterator or FILTER hands over, or of a table function's result.
     if (index.tablesWithColumn(name).length > 0) continue;
     if ([...found.functions.keys()].some((f) => GENERATED_COLUMN[f] === key)) continue;
-    if (index.catalog.complete) unknown.push(`[${name}]: the model has no measure or column "${name}"`);
-    else unverified += 1;
+    if (index.catalog.complete) {
+      unknown.push(`[${name}]: the model has no measure or column "${name}"`);
+      hintMeasures();
+    } else unverified += 1;
   }
 
   const tables = [...tableNames.values()];
@@ -532,6 +558,7 @@ export function shapeOf(dax: string, index: CatalogIndex | null = null): DaxShap
     points,
     why,
     unknown,
+    hints: [...hints],
     unverified,
   };
 }

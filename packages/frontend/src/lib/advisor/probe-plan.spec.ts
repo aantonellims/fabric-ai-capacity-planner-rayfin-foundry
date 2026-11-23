@@ -92,6 +92,7 @@ describe('a plan the advisor is sent back to improve', () => {
     const found = refused(request({ patterns: bad }), context());
     expect(found[0]).toMatch(/"bad": Products\[Category\]: there is no table "Products"; \[Revenue\]: the model has no measure or column "Revenue"/);
     expect(found[0]).toMatch(/would fail when it runs/);
+    expect(found[0]).toContain('The model\'s own names, use exactly these: tables: Sales, Inventory, Product, Customer, Store, Date | measures of the model: Total Sales, Total Cost, Margin %, Order Count, Stock on Hand.');
   });
 
   it('refuses more patterns than test queries', () => {

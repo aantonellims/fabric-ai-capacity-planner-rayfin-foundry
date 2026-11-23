@@ -19,6 +19,14 @@ const RANK = { L0: 0, L1: 1, L2: 2, L3: 3 };
 const TEST_QUERIES = 24;
 /** The tables of the mock model, for the check of names that the app makes against the whole model. */
 const MODEL_TABLES = ['Metrics By Item And Hour', 'Items', 'Timepoints', 'All Measures'];
+/** What the whole mock model has, columns the outline does not show included (it lists 4 of the 10 columns of the fact table, for one): the app checks plans against this list. */
+const FULL_COLUMNS = {
+  'Metrics By Item And Hour': ['Datetime', 'Item Id', 'CU (s)', 'Operations', 'Duration (s)', 'Throttling (s)', 'Operation name', 'Billing type', 'Status', 'User'],
+  Items: ['Item Id', 'Item name', 'Item kind', 'Workspace name', 'Capacity name'],
+  Timepoints: ['Timepoint', 'Date', 'Hour', 'Weekday'],
+  'All Measures': [],
+};
+const MODEL_MEASURES = ['Background billable CU %', 'Interactive billable CU %'];
 
 /** The admin's own questions, as the Calibrate tab keeps them (ids q1, q2 …): what a plan with origin "questions" has to cover. The last one the mock model cannot answer. */
 export const OWN_QUESTIONS = [
@@ -27,6 +35,34 @@ export const OWN_QUESTIONS = [
   { id: 'q3', text: 'How does interactive CU this week compare with last week?' },
   { id: 'q4', text: 'How many refund requests did we get last quarter?' },
 ];
+
+/** Questions whose columns the outline of the mock model does not show (the duration, the throttled seconds and the status are in the model, not in its outline). The last one it cannot answer. */
+export const HIDDEN_COLUMN_QUESTIONS = [
+  { id: 'q1', text: 'What is the average duration of an operation by item kind?' },
+  { id: 'q2', text: 'How many seconds were throttled by hour yesterday?' },
+  { id: 'q3', text: 'Which five items had the most failed operations last week?' },
+  { id: 'q4', text: 'How many refund requests did we get last quarter?' },
+];
+
+/** The names a query uses that the whole model does not have, and what the app lists for them (the same texts as src/lib/advisor/dax-shape.ts). */
+function namesTheModelLacks(dax) {
+  const unknown = [];
+  const hints = new Set();
+  for (const m of dax.matchAll(/(?:'([^']+)'|\b([A-Za-z_]\w*))\[([^\]]+)\]/g)) {
+    if (/\b(?:MEASURE|COLUMN)\s+$/i.test(dax.slice(Math.max(0, m.index - 12), m.index))) continue;
+    const table = Object.keys(FULL_COLUMNS).find((name) => name.toLowerCase() === (m[1] ?? m[2]).toLowerCase());
+    if (!table) continue;
+    const column = m[3];
+    const has = (names) => names.some((name) => name.toLowerCase() === column.toLowerCase());
+    if (has(FULL_COLUMNS[table]) || has(MODEL_MEASURES)) continue;
+    unknown.push(`${table}[${column}]: "${table}" has no column or measure "${column}"`);
+    hints.add(`columns of "${table}": ${FULL_COLUMNS[table].join(', ')}`);
+    const elsewhere = Object.keys(FULL_COLUMNS).filter((name) => FULL_COLUMNS[name].some((c) => c.toLowerCase() === column.toLowerCase()));
+    if (elsewhere.length > 0) hints.add(`a column "${column}" is in: ${elsewhere.join(', ')}`);
+    hints.add(`measures of the model: ${MODEL_MEASURES.join(', ')}`);
+  }
+  return { unknown, hints: [...hints] };
+}
 
 /** What the app sends when the admin presses "Measure these questions": keep it in step with src/lib/advisor/questions.ts. */
 export function questionsMessage(questions = OWN_QUESTIONS) {
@@ -337,12 +373,13 @@ export function createMockApp(initial = {}) {
         state.planCalls += 1;
         if (args.origin === 'questions') {
           // Like the app: every question has one query or a reason, nothing else is planned, and the names are the model's.
-          const ids = new Set(OWN_QUESTIONS.map((q) => q.id));
+          const own = options.questions ?? OWN_QUESTIONS;
+          const ids = new Set(own.map((q) => q.id));
           const covered = new Set((args.patterns ?? []).map((p) => String(p.id).toLowerCase()));
           const listed = new Set((args.unanswered ?? []).map((u) => String(u.id).toLowerCase()));
           const stray = (args.patterns ?? []).find((p) => !ids.has(String(p.id).toLowerCase()));
           if (stray) return { ok: false, error: `Pattern "${stray.id}" is not one of the admin's questions: use their ids (${[...ids].join(', ')}).` };
-          const missing = OWN_QUESTIONS.filter((q) => !covered.has(q.id) && !listed.has(q.id));
+          const missing = own.filter((q) => !covered.has(q.id) && !listed.has(q.id));
           if (missing.length > 0) {
             return { ok: false, error: `${missing.length === 1 ? 'A question has' : `${missing.length} questions have`} no query yet: ${missing.map((q) => `"${q.id}" (${q.text})`).join(' | ')}. Write one for each, or list it under unanswered with the reason.` };
           }
@@ -354,6 +391,13 @@ export function createMockApp(initial = {}) {
               .find((table) => !known.has(table.toLowerCase()));
             if (unknown) {
               return { ok: false, error: `A query names something the model does not have, and would fail when it runs: "${p.id}": there is no table "${unknown}". Use only names from the outline, or inspect the model again for the full list.` };
+            }
+          }
+          if (options.hiddenColumns) {
+            const wrong = (args.patterns ?? []).map((p) => ({ id: p.id, ...namesTheModelLacks(p.dax) })).filter((entry) => entry.unknown.length > 0);
+            if (wrong.length > 0) {
+              const hints = [...new Set(wrong.flatMap((entry) => entry.hints))].join(' | ');
+              return { ok: false, error: `${wrong.length === 1 ? 'A query names' : `${wrong.length} queries name`} something the model does not have, and would fail when it runs: ${wrong.map((entry) => `"${entry.id}": ${entry.unknown.slice(0, 2).join('; ')}`).join(' | ')}. The model's own names, use exactly these: ${hints}.` };
             }
           }
           if (options.probes !== 'approve') {

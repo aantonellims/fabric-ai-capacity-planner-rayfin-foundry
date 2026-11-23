@@ -149,6 +149,15 @@ describe('what the app refuses', () => {
     expect(plan.warnings.join(' ')).toContain('left out');
   });
 
+  it('a refusal for a name the model lacks lists the model’s own names, so the advisor corrects the name and does not guess again', () => {
+    const wrongColumn = request({ patterns: [pattern('q1', { dax: `EVALUATE ROW("t", SUM(Sales[Revenue]))` }), pattern('q2'), pattern('q3')] });
+    expect(refused(wrongColumn, context({ attempt: 0 }))).toContain(
+      'The model\'s own names, use exactly these: columns of "Sales": SalesKey, OrderDate, ProductKey, CustomerKey, StoreKey, Quantity, UnitPrice, Amount | measures of the model: Total Sales, Total Cost, Margin %, Order Count, Stock on Hand.'
+    );
+    const wrongTable = request({ patterns: [pattern('q1', { dax: `EVALUATE ROW("t", SUM(Refunds[Amount]))` }), pattern('q2'), pattern('q3')] });
+    expect(refused(wrongTable, context({ attempt: 0 }))).toContain('The model\'s own names, use exactly these: tables: Sales, Inventory, Product, Customer, Store, Date.');
+  });
+
   it('a plan with no query that can run', () => {
     const none = request({
       patterns: [pattern('q1', { dax: `EVALUATE ROW("t", SUM(Refunds[Amount]))` })],

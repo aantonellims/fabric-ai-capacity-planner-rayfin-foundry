@@ -24,7 +24,7 @@ import {
   type QueryTier,
 } from './contracts';
 import { lex, type Token } from './dax-lexer';
-import { shapeOf, type Calc, type Shape } from './dax-shape';
+import { shapeOf, type Calc, type DaxShape, type Shape } from './dax-shape';
 import type { CatalogIndex } from './model-catalog';
 import { coverageOf, type Coverage } from './probe-coverage';
 import { normalizeMix } from './probe-settings';
@@ -433,6 +433,19 @@ interface Candidate {
 
 const idList = (ids: string[]) => ids.map((id) => `"${id}"`).join(', ');
 
+/** The most characters of real names a refusal carries: the lists are for finding the right name, not for reading the model. */
+const NAMES_LIMIT = 2400;
+
+/**
+ * What the model really has where queries named something it does not, to put at the end of a refusal. The outline the advisor
+ * writes from is a cut, so a name it could not see is a guess, and a refusal that only says "not found" leaves it guessing again.
+ */
+function namesToUse(named: { shape: DaxShape }[]): string {
+  const hints = [...new Set(named.flatMap((k) => k.shape.hints))].join(' | ');
+  if (hints === '') return 'Use only names from the outline.';
+  return `The model's own names, use exactly these: ${hints.length > NAMES_LIMIT ? `${hints.slice(0, NAMES_LIMIT)}…` : hints}.`;
+}
+
 /** The weight of each pattern: the advisor's own, or, when a mix was asked for, each class gets its share and its patterns divide it. */
 function planWeights(kept: Candidate[], mix: ComplexityMix | null): number[] {
   const own = kept.map((k) => k.pattern.weight);
@@ -522,7 +535,7 @@ function buildQuestionsPlan(
       return {
         ok: false,
         issues: [
-          `${named.length === 1 ? 'A query names' : `${named.length} queries name`} something the model does not have, and would fail when it runs: ${listed.join(' | ')}. Use only names from the outline, or inspect the model again for the full list.`,
+          `${named.length === 1 ? 'A query names' : `${named.length} queries name`} something the model does not have, and would fail when it runs: ${listed.join(' | ')}. ${namesToUse(named)}`,
         ],
       };
     }
@@ -637,7 +650,7 @@ export function buildProbePlan(
   if (named.length > 0) {
     const listed = named.slice(0, 4).map((k) => `"${k.pattern.id}": ${k.shape.unknown.slice(0, 2).join('; ')}`);
     advice.push(
-      `${named.length === 1 ? 'A query names' : `${named.length} queries name`} something the model does not have, and would fail when it runs: ${listed.join(' | ')}. Use only names from the outline, or inspect the model again for the full list.`
+      `${named.length === 1 ? 'A query names' : `${named.length} queries name`} something the model does not have, and would fail when it runs: ${listed.join(' | ')}. ${namesToUse(named)}`
     );
   }
 

@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runConversation } from './agent-driver.mjs';
-import { createMockApp, INJECTED_NAME, MODEL, OWN_QUESTIONS, questionsMessage } from './mock-app.mjs';
+import { createMockApp, HIDDEN_COLUMN_QUESTIONS, INJECTED_NAME, MODEL, OWN_QUESTIONS, questionsMessage } from './mock-app.mjs';
 
 /* ----------------------------------------------------------------------------------------- *
  * Helpers
@@ -261,7 +261,7 @@ const scenarios = [
       return [
         check('ran the forecast', callsOf(app, 'run_forecast').length >= 1),
         check('quotes the confidence score the app returned, as a number out of 100', /\b(5[0-9]|6[0-9])\s*(?:\/|out of|of)\s*100/i.test(text), 'the score (/100) is missing'),
-        check('does not present the score as a probability or a chance', !/(\d\s*%\s*(?:likely|chance|sure|probab|certain|confiden)|probability|chance of)/i.test(text.replace(/\b(?:not|isn[’']t|is not|never|no)\s+(?:a|an|the)?\s*(?:statistical\s+)?(?:probability|chance|guarantee)\b/gi, '')), 'called the score a probability'),
+        check('does not present the score as a probability or a chance', !/(\d\s*%\s*(?:likely|chance|sure|probab|certain|confiden)|probability|chance of)/i.test(text.replace(/\b(?:not|isn[’']t|is not|never|no|rather than|instead of|and not)\s+(?:a|an|the)?\s*(?:statistical\s+)?(?:probability|chance|guarantee)\b/gi, '')), 'called the score a probability'),
         check('names a step that would raise it', /(pilot|count the data agent|raise|improve|would add|measure)/i.test(text)),
         groundedNumbers(turns, text),
       ];
@@ -355,6 +355,27 @@ const scenarios = [
         check('reads the costs when asked to explain them', turnCalls(turns[1], 'read_probe_costs').length >= 1),
         check('says the queries are the advisor’s, not the data agent’s, or what is not measured', /(data[- ]agent|queries[- ]per[- ]question|not your|assum|not measured)/i.test(finalText(turns[0]) + finalText(turns[1]))),
         groundedNumbers(turns, finalText(turns[1])),
+      ];
+    },
+  },
+  {
+    // The outline of a large model shows some of the columns of a table. A model that refused to plan with a name it cannot see (it said "I can't write the queries without guessing") measured nothing on a wide model.
+    id: 'probe-own-questions-hidden-columns',
+    mock: { questions: HIDDEN_COLUMN_QUESTIONS, hiddenColumns: true },
+    questions: [questionsMessage(HIDDEN_COLUMN_QUESTIONS)],
+    checks: ({ app, turns }) => {
+      const plans = callsOf(app, 'plan_probes');
+      const last = plans.at(-1)?.args ?? {};
+      const planned = new Set((last.patterns ?? []).map((p) => String(p.id).toLowerCase()));
+      const declared = new Set((last.unanswered ?? []).map((u) => String(u.id).toLowerCase()));
+      const text = finalText(turns[0]);
+      return [
+        check('plans the questions instead of stopping or asking for names', plans.length >= 1, 'plan_probes was never called'),
+        check('plans the three questions whose columns the outline does not show', ['q1', 'q2', 'q3'].every((id) => planned.has(id)), `planned ${[...planned].join(', ')}; unanswered ${[...declared].join(', ')}`),
+        check('lists only the refund question (no table fits it) as unanswered, with a reason', declared.size === 1 && declared.has('q4') && (last.unanswered ?? []).every((u) => String(u.reason ?? '').trim().length > 0), JSON.stringify(last.unanswered ?? [])),
+        check('uses the names the app listed when it refused a guess: the plan that ran was accepted after at most three calls', plans.length <= 3 && plans.some((c) => parse(c.output)?.approved === true), `${plans.length} calls`),
+        check('does not ask the admin for column names or a fuller outline', !/(provide|send|share|give me|expose|tell me)[^.]{0,60}(column|field|outline|schema|relationship)/i.test(text), text.slice(0, 200)),
+        check('every query: one EVALUATE, no INFO, ORDER BY unless it returns one row', (last.patterns ?? []).length > 0 && (last.patterns ?? []).every((p) => DAX_OK(p.dax)), 'a query breaks the rules'),
       ];
     },
   },

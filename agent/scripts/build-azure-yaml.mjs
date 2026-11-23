@@ -53,7 +53,7 @@ const functionTools = [
   {
     name: 'inspect_semantic_model',
     description:
-      'Reads a semantic model\'s structure and metadata (read-only, through Fabric IQ) and returns a complexity profile (score, confidence, what was read, what could not be read and why, risk flags; it sets no cost), an outline of real table, column and measure names for writing probe queries (the app checks every name of a plan against the whole model), and testQueries: the number of test queries and the complexity mix the admin chose in step 4.',
+      'Reads a semantic model\'s structure and metadata (read-only, through Fabric IQ) and returns a complexity profile (score, confidence, what was read, what could not be read and why, risk flags; it sets no cost), an outline of real table, column and measure names for writing probe queries (a cut when the model is large: the app checks every name of a plan against the whole model and refuses a wrong one with the model\'s real names), and testQueries: the number of test queries and the complexity mix the admin chose in step 4.',
     parameters: schema(contracts.InspectModelRequestSchema),
   },
   {
