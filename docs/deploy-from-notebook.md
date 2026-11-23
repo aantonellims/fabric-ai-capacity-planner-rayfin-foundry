@@ -169,6 +169,7 @@ This path has **not** been tested.
 | `No space left on device`, or the session runs out of memory during `npm ci` or the Rayfin build | The session's disk or memory is too small. The first cell prints the free disk and the memory; use a larger Python runtime for the notebook. |
 | The cell stops with `... did not finish within ... seconds`, or the session ends in the middle of a deployment | A notebook session has a time limit and an idle limit. Run the notebook again: every step of the scripts is safe to run again and continues where it stopped. Keep the tab open during a deployment. |
 | The check says no semantic model called `FUAM_Core_SM` is readable | FUAM is not deployed in the tenant, is deployed under another name, or the account that signs in cannot read its model. Deploy FUAM ([fabric-toolbox](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring)), give `fuam_workspace_id` and `fuam_model_id`, or set `skip_fuam = True`. |
+| The app says FUAM is stale, or FUAM's pipeline fails with `Capacity Metrics data structure is not compatible or connection to capacity metrics is not possible` | Not a fault of the deployment: the pipeline's parameters are placeholders, its capacity is paused, or nothing schedules it. See [Keep FUAM recent](deployment.md#keep-fuam-recent). |
 | The check says a Fabric capacity is paused (`Inactive`), or step 2 stops and lists Fabric capacities | A paused capacity cannot host the app: resume it in the Azure portal. With more than one active capacity, set `fabric_capacity_name` to one of the names listed. The check mode finds both before step 1 starts. |
 | The check fails on model quota | `model_capacity` is more than the free quota in `location`. The line says the free amount: use it, another `location`, or ask for more quota. |
 | The app answers 404 or does not load | The capacity of its workspace is paused. A new address behind Azure Front Door can also take several minutes to start answering. |
@@ -207,6 +208,8 @@ The agent was also run against a mock of the app on `gpt-6.1-terra` with the fin
 - The texts of a deployment without FUAM still told people to get read access to FUAM.
 - On a large model (28 tables), whose outline is cut, the Advisor refused to plan your own questions; its refusals now list the model's real tables, columns and measures.
 - `gpt-6.2-sol` and `gpt-6.2-astra` are refused by the Microsoft Copilot harness (`reasoning.effort` is not supported with them), so the default is `gpt-6.1-terra`, with a quota of 600 and a minimum of 200.
+
+**Found about FUAM, and documented because the deployment cannot fix it:** FUAM's refresh pipeline failed on its default parameters (placeholders), no schedule was set on it, and after a run its newest reading stopped at the last refreshed day of the Capacity Metrics model ([Keep FUAM recent](deployment.md#keep-fuam-recent)). The deployment finds FUAM by name; it does not read FUAM's data, and it does not check the parameters, the schedule or the last run of its pipeline.
 
 **Not tried yet** (so treat a first run in another tenant as a test of the deployment itself, and start with `mode = "check"`):
 

@@ -272,6 +272,17 @@ so a conversation that is running uses about **280,000 tokens a minute** (61,000
 Quota costs nothing to hold: tokens are billed as they are used. Check what is free with
 `az cognitiveservices usage list --location swedencentral -o table`; the preflight reports it, and says what to do when there is less (another `--location`, or more quota in the Azure portal, *Quotas*).
 
+### Keep FUAM recent
+
+The planner reads FUAM and never refreshes it, so the load it shows is as recent as the last run of FUAM's own pipeline, `Load_Capacity_Metrics_E2E`: the app says how old the newest reading is (up to date within 6 hours, stale after 48). Running that pipeline for these tests (23 November 2026, in one tenant) showed four things to check in yours:
+
+- **Its parameters may be placeholders.** The pipeline loads what the Capacity Metrics app holds, and takes the workspace and the semantic model of that app as the parameters `metric_workspace` and `metric_dataset`. In the FUAM that was tested, both defaults were placeholder ids that name nothing in the tenant, and a run that kept them failed after about a minute with `Capacity Metrics data structure is not compatible or connection to capacity metrics is not possible`. The link in step 2 of the planner opens the pipeline, and a run from there that keeps the defaults fails the same way. Look at the pipeline's *Parameters*: if they are placeholders, set them to the ids of the Capacity Metrics app's workspace and of its semantic model (both are in their addresses in the Fabric portal), or give them when you run it. `metric_days_in_scope` is how many days to load (default 2): load as many as the days since the newest reading. A run of 8 days took 23 minutes on an F32.
+- **The capacity must be running.** A run cannot start on a paused capacity (`CapacityNotActive`), so a capacity that is paused is not loaded while it is paused.
+- **It can stop before today.** After the run of 8 days, FUAM's newest reading was the last day in the calendar of the Capacity Metrics semantic model, the day of its last successful refresh, although that model held later readings (its refresh of the next day had failed). The cause was not investigated further: when FUAM stays behind after a run, look at the refresh history of that model too.
+- **Nothing runs it by itself.** In the tenant tested, `Load_Capacity_Metrics_E2E` and FUAM's main pipeline, `Load_FUAM_Data_E2E`, had no schedule. The planner does not start it (its functions run as the app's owner, so a button would let anyone who opens the app start a job as the owner): add a schedule to `Load_Capacity_Metrics_E2E`, with the parameters above, if you want the load to stay recent.
+
+The deployment finds FUAM by name and does not read its data, and it does not check the parameters, the schedule or the last run of its pipeline.
+
 ### The app is unreachable or loading fails with a capacity message
 
 A paused capacity makes the app unreachable (404). Resume it in the Azure portal. In a Microsoft-managed tenant an automation can suspend a capacity every night, so resume it before a demonstration.
@@ -332,5 +343,6 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | An `az login` in another terminal broke a run | The scripts stop with the tenant and the command that fixes it. Go back to the right tenant and run the same command again: it continues where it stopped |
 | The app says the advisor is not connected to a Foundry agent | `FOUNDRY_PROJECT_ENDPOINT` is not set, or is not the address of a project. Run step 2 again |
 | Step 1 of the app says `This app is not connected to the FUAM model` | The app was deployed without FUAM (`--skip-fuam`, or no FUAM was found): the app has no connector for it. Type the numbers by hand (the link in step 1), or run step 2 again with FUAM's ids |
+| The planner says FUAM is stale, or FUAM's pipeline fails with `Capacity Metrics data structure is not compatible or connection to capacity metrics is not possible` | Not a fault of the deployment: the pipeline's parameters are placeholders, its capacity is paused, or nothing schedules it. See [Keep FUAM recent](#keep-fuam-recent) |
 | The smoke check warns that the app did not accept the sign-in of the Rayfin CLI | `npx rayfin login status` shows another account or tenant than the one that deployed the app. Sign in again with `npx rayfin login --tenant <tenant id>` and run `node scripts/smoke.mjs` |
 | The first message to the Advisor takes up to a minute | Expected: the agent loads its three Skills |
