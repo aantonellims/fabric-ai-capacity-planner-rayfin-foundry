@@ -1,7 +1,7 @@
 // The optional connection of the app to the Capacity Events accelerator (the Fabric Platform Monitoring accelerator): what lets the planner read the cost of its test queries, with
 // FUAM or any other source. It needs a service principal that may only read the accelerator's "Capacity Utilization" KQL database, and five Rayfin secrets that name the database and
 // the principal (rayfin/rayfin.yml declares them; the functions capacity-events.ts read them). Why a service principal and not the app's own identity: see packages/functions/src/capacity-events.ts.
-import { az, azJson, azTsv, azureToken, log, odataString, sleep } from './cli.mjs';
+import { az, azJson, azTsv, azureToken, log, odataString, sleep, withAttempts } from './cli.mjs';
 
 export const CAPACITY_EVENTS_SECRETS = {
   queryUri: 'CAPACITY_EVENTS_QUERY_URI',
@@ -76,23 +76,39 @@ export const needsNewSecret = (record, now = Date.now()) => !record?.clientSecre
 const secretEnd = (now = new Date()) => new Date(now.getTime() + SECRET_DAYS * 86_400_000).toISOString().slice(0, 10);
 
 // The app registration that reads the accelerator, created once and found again by its exact name. A secret is added when there is none that this run can use.
-export function ensureReaderApp({ displayName }, previous = {}, { run = { az, azJson, azTsv }, say = log, now = new Date() } = {}) {
+// Microsoft Entra answers from one replica and writes to another: an app registration or a principal that was created a moment ago can be "not found" for a few seconds, and
+// `az ad sp show` fails (it does not answer empty) for a principal that does not exist yet, so the lookups allow failure and the steps that follow a creation are repeated.
+const NOT_REPLICATED_YET = /does not exist|could not be found|not found|ResourceNotFound/i;
+const notReplicatedYet = (error) => NOT_REPLICATED_YET.test(String(error?.detail ?? error?.message ?? error));
+export function ensureReaderApp({ displayName }, previous = {}, { run = { az, azJson, azTsv }, say = log, now = new Date(), wait } = {}) {
+  const retry = (work, retryable = notReplicatedYet) => withAttempts(work, { attempts: 10, retryable, ...(wait ? { wait } : {}) });
   const tenantId = run.azTsv(['account', 'show', '--query', 'tenantId']);
   let appId = run.azTsv(['ad', 'app', 'list', '--filter', `displayName eq ${odataString(displayName)}`, '--query', '[0].appId']);
   if (!appId) {
     say(`Creating the Entra app registration "${displayName}"...`);
     appId = run.azTsv(['ad', 'app', 'create', '--display-name', displayName, '--sign-in-audience', 'AzureADMyOrg', '--query', 'appId']);
   }
-  let objectId = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id']);
+  const principalId = () => run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id'], { allowFailure: true });
+  let objectId = principalId();
   if (!objectId) {
-    run.az(['ad', 'sp', 'create', '--id', appId]);
-    objectId = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id']);
+    retry(() => {
+      try {
+        run.az(['ad', 'sp', 'create', '--id', appId]);
+      } catch (error) {
+        if (!/already exists|already in use/i.test(String(error?.detail ?? error?.message))) throw error;
+      }
+    });
+    objectId = retry(() => {
+      const found = principalId();
+      if (!found) throw new Error('The service principal does not exist yet.');
+      return found;
+    });
   }
   let { clientSecret, secretExpires } = previous.clientId === appId ? previous : {};
   if (needsNewSecret({ clientSecret, secretExpires }, now.getTime())) {
     say(`Creating a client secret for "${displayName}" (valid ${SECRET_DAYS} days; the previous one, if any, is not stored locally)...`);
     secretExpires = secretEnd(now);
-    clientSecret = run.azTsv(['ad', 'app', 'credential', 'reset', '--id', appId, '--append', '--display-name', `capacity-events-${now.toISOString().slice(0, 10)}`, '--end-date', secretExpires, '--query', 'password']);
+    clientSecret = retry(() => run.azTsv(['ad', 'app', 'credential', 'reset', '--id', appId, '--append', '--display-name', `capacity-events-${now.toISOString().slice(0, 10)}`, '--end-date', secretExpires, '--query', 'password']));
   }
   return { displayName, tenantId, clientId: appId, objectId, clientSecret, secretExpires };
 }

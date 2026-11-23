@@ -74,20 +74,39 @@ test('a secret is renewed when it is missing or ends within two weeks, and its d
   assert.equal(SECRET_DAYS, 90);
 });
 
-// A runner for az that answers from what has been "created" so far.
-function azFake({ appExists = false, spExists = false } = {}) {
+// A runner for az that answers from what has been "created" so far, the way az does: `ad sp show` fails (it does not answer empty) for a principal that is not there, and what was
+// created a moment ago can be missing for a few more lookups (Entra replicates). `spCreateFailures` makes `ad sp create` fail that many times with "does not exist".
+function azFake({ appExists = false, spExists = false, spCreateFailures = 0, spVisibleAfter = 0, spCreateError } = {}) {
   const calls = [];
-  const state = { app: appExists, sp: spExists };
-  const answer = (args) => {
+  const state = { app: appExists, sp: spExists, failures: spCreateFailures, shows: 0 };
+  const failure = (detail) => Object.assign(new Error('az ad failed (exit 3).'), { detail });
+  const answer = (args, options) => {
     calls.push(args.join(' '));
     if (args[0] === 'account') return TENANT;
     if (args[0] === 'ad' && args[1] === 'app' && args[2] === 'list') return state.app ? APP : '';
     if (args[0] === 'ad' && args[1] === 'app' && args[2] === 'create') { state.app = true; return APP; }
-    if (args[0] === 'ad' && args[1] === 'sp' && args[2] === 'show') return state.sp ? 'object-1' : '';
+    if (args[0] === 'ad' && args[1] === 'sp' && args[2] === 'show') {
+      state.shows += 1;
+      if (state.sp && state.shows > spVisibleAfter) return 'object-1';
+      if (options?.allowFailure) return '';
+      throw failure(`ERROR: Resource '${APP}' does not exist or one of its queried reference-property objects are not present.`);
+    }
     if (args[0] === 'ad' && args[1] === 'app' && args[2] === 'credential') return 'a-new-secret';
     return '';
   };
-  return { calls, run: { az: (args) => { calls.push(args.join(' ')); if (args[1] === 'sp' && args[2] === 'create') state.sp = true; }, azJson: () => ({}), azTsv: answer } };
+  const run = {
+    az: (args) => {
+      calls.push(args.join(' '));
+      if (args[1] === 'sp' && args[2] === 'create') {
+        if (spCreateError) throw failure(spCreateError);
+        if (state.failures > 0) { state.failures -= 1; throw failure(`ERROR: Resource '${APP}' does not exist or one of its queried reference-property objects are not present.`); }
+        state.sp = true;
+      }
+    },
+    azJson: () => ({}),
+    azTsv: answer,
+  };
+  return { calls, run };
 }
 
 test('the reader is an app registration that is created once, found again by its exact name, and given a secret only when there is none to use', () => {
@@ -109,6 +128,23 @@ test('the reader is an app registration that is created once, found again by its
   assert.equal(renewed.clientSecret, 'a-new-secret', 'a secret that ends in days is replaced');
   const other = azFake({ appExists: true, spExists: true });
   assert.equal(ensureReaderApp({ displayName: 'sp-x-capevents' }, { clientId: 'someone-else', clientSecret: 'not-mine', secretExpires: '2027-03-01' }, { run: other.run, say: quiet, now }).clientSecret, 'a-new-secret', 'the secret of another app is never reused');
+});
+
+test('a principal that Entra has not replicated yet is waited for, and a refusal that will not change is reported at once', () => {
+  const now = new Date('2027-01-01T00:00:00Z');
+  const waits = [];
+  const slow = azFake({ appExists: true, spCreateFailures: 2, spVisibleAfter: 3 });
+  const reader = ensureReaderApp({ displayName: 'sp-x-capevents' }, {}, { run: slow.run, say: quiet, now, wait: (ms) => waits.push(ms) });
+  assert.equal(reader.objectId, 'object-1');
+  assert.equal(slow.calls.filter((call) => call.startsWith('ad sp create')).length, 3, 'the creation was asked again until it was accepted');
+  assert.ok(waits.length >= 4, 'it waited between the attempts and between the lookups');
+
+  const exists = azFake({ appExists: true, spExists: true, spVisibleAfter: 1, spCreateError: 'ERROR: The principal already exists.' });
+  assert.equal(ensureReaderApp({ displayName: 'sp-x-capevents' }, {}, { run: exists.run, say: quiet, now, wait: () => {} }).objectId, 'object-1', 'a principal that a previous attempt made is not an error');
+
+  const refused = azFake({ appExists: true, spCreateError: 'ERROR: Insufficient privileges to complete the operation.' });
+  assert.throws(() => ensureReaderApp({ displayName: 'sp-x-capevents' }, {}, { run: refused.run, say: quiet, now, wait: () => { throw new Error('must not wait'); } }), /az ad failed/);
+  assert.equal(refused.calls.filter((call) => call.startsWith('ad sp create')).length, 1);
 });
 
 test('connecting the accelerator returns the five secrets and never says them, and an administrator is needed for the Viewer role', async () => {
