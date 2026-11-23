@@ -8,8 +8,8 @@ It does not re-implement them, so what [deployment.md](deployment.md) says about
 follow the deployment notebook of FUAM (Fabric Unified Admin Monitoring, in Microsoft's fabric-toolbox). The [README](../README.md#deploy-it-in-your-tenant) shows the five steps;
 the [deployment guide](deployment.md) is the reference for the terminal route.
 
-> **Status.** The notebook has not been run in a Fabric workspace yet. Its Python is tested (the cells run under Python, with the same parsers as the scripts), and the scripts it starts are tested without a cloud
-> ([What was tested](#what-was-tested) says what, and what is still to do). Run it with `mode = "check"` first, which creates nothing.
+> **Status.** The notebook was run in a Fabric workspace on 23 November 2026, in one tenant: `mode = "check"` (nothing created), then `mode = "deploy"` end to end (a new Foundry account and agent, a new workspace and app, FUAM and the Capacity Events accelerator connected), and the app was opened and used in the Fabric portal. The first deployment
+> stopped at the accelerator step (a defect, fixed). [What was tested](#what-was-tested) says what ran, what was found, and what was not tried. Run it with `mode = "check"` first, which creates nothing.
 
 ## When to use it, and when to use the terminal
 
@@ -128,7 +128,7 @@ It is the command `node scripts/teardown.mjs --environment <environment> --yes`,
 that the deployment itself created, so a workspace that a rerun found by its name is kept). It reads the state file, so it works only while the session that deployed is still alive: a session ends after about 20 minutes
 without a cell running, so remove a deployment that you only wanted to try in the same sitting. After that, remove it from a terminal, or by hand: the resource group `rg-<environment>-foundry` (and purge the soft-deleted Foundry
 account: `az cognitiveservices account list-deleted` shows it, then `az cognitiveservices account purge --name <account> --resource-group rg-<environment>-foundry --location <location>`), the Rayfin app item in the Fabric workspace
-(or the whole workspace, when the deployment created it for the app), and, when you connected the accelerator, the Entra app registration `sp-<environment>-capevents`.
+(or the whole workspace, when the deployment created it for the app), and, when you connected the accelerator, the Entra app registration `sp-<environment>-capevents` together with its *Viewer* role on the accelerator's KQL database (a KQL database administrator runs `.drop database ['Capacity Utilization'] viewers ('aadapp=<application id>;<tenant id>')`; the teardown script does both).
 
 ## Signing in without a device code
 
@@ -179,28 +179,41 @@ This path has **not** been tested.
 
 ## What was tested
 
-Said plainly, because a deployment tool that has not been run in a tenant should not be trusted for what it has not shown.
+Said plainly, because a deployment tool should not be trusted for what it has not shown. Everything below was run in one tenant (an Azure subscription and one Fabric F32 capacity in West US 3) on 23 November 2026, by an administrator of the tenant who can assign roles in the subscription and administers the accelerator's KQL database:
+a result in a tenant where the person who deploys has fewer rights, or where the network is restricted, is not shown.
 
 **Tested, without any cloud call** (`npm run test:deploy`): the options of every script and how they refuse bad input before anything is called; the choice of the capacity and of the names; the quota check and the lowering of a default capacity;
-the FUAM discovery; the connectors that are written into `rayfin/rayfin.yml` and the hosting URL that is taken out again; the teardown plan and the guards before it deletes anything; every check of a deployed app, with the calls replaced; the
+the FUAM discovery; the connectors that are written into `rayfin/rayfin.yml` and the hosting URL that is taken out again; the teardown plan and the guards before it deletes anything; every check of a deployed app, with the calls replaced (and that the path of the Rayfin CLI's sign-in module exists in the pinned version); the
 agent definition that is published and how it is compared with what the project says it runs; the Capacity Events reader and the five secrets; the notebook (its cells run under Python: the parameters, the options it passes, the command runner, the
 secret hiding, the closing text); and that the committed notebook and diagram are what their generators produce.
 
-**Tried against a real tenant, read-only** (nothing was created or changed):
+**Run end to end against the tenant** (each one from a clean clone or a new notebook, with its own Azure CLI profile, and then used in the Fabric portal by driving the browser as a person would):
 
-- an Azure Resource Manager **what-if** of `infra/main.bicep` at subscription scope succeeded: it would create the resource group, the Foundry account, the project, the model deployment and the role assignment, and nothing else;
-- FUAM was found by the Fabric catalog search (`FUAM_Core_SM`, with its refresh pipeline `Load_Capacity_Metrics_E2E`), and read again by its ids. This run found a real defect, now fixed and covered by a test: the search of the next page must not repeat the search text, or Fabric answers `ConflictingFilterParameters`;
-- the Fabric capacities were listed, and the capacities that were paused were reported as such instead of being picked;
-- the Foundry REST API returned the published definition of the advisor agent with a token for `https://ai.azure.com`: it has the harness, the model, the three Skills, the nine function tools and the instructions that `agent/agent.json` holds (compared field by field);
-- the `gpt-6.1-terra` GlobalStandard quota is listed per region, `az bicep build` compiles the template, and `rayfin up --dry-run` accepts the app with the FUAM connector declared.
+| Run | What it deployed | What it showed |
+|---|---|---|
+| Terminal, FUAM and the accelerator | Step 1 (resource group, Foundry account and project, the `gpt-6.1-terra` deployment, the role), the Skills and the agent; step 2 (workspace, app, the five accelerator secrets, the reader's app registration and its Viewer role on the KQL database) | The smoke test passed, except that its check of the app itself was only a warning (see below). In the portal: the models and the capacity's load came from FUAM, and the Advisor planned and ran three of your own questions on a 28-table lakehouse model: 3 queries ran, none failed, and their cost was read from the accelerator (6.59 CU-s a query, give or take 29%) |
+| Terminal, no FUAM and no accelerator (`--skip-fuam`, the Foundry project of the first run) | Step 2 only | The smoke test passed, including the call of the app itself (a message to the Advisor through the deployed functions). In the portal step 1 says that the app is not connected to FUAM, and the numbers can be typed by hand |
+| Notebook (FUAM and the accelerator) | `mode = "check"` (nothing created), then `mode = "deploy"`: step 1 and step 2, as above, in a new workspace | The first deployment stopped at the accelerator step (see below); after the fix a second run completed, and its deploy cell took 11 minutes. In the portal: 107 models listed from FUAM, the capacity (F32) and its load read, and the Advisor loaded its three Skills, read the load and proposed a plan |
+| Removal | The terminal runs above, with `node scripts/teardown.mjs --environment <environment> --delete-workspace --yes`, and the notebook's deployment by hand | The app, the workspace, the resource group (deleted and its Foundry account purged) and the app registration with its Viewer role were removed, and a check afterwards found none of them left |
 
-**Not tried yet** (so treat a first run as a test of the deployment itself, and start with `mode = "check"`):
+The agent was also run against a mock of the app on `gpt-6.1-terra` with the final Skills: **26 of 27 scenarios passed (145 of 146 checks)**. The one failure was a check on the wording of a correct answer; the check was widened and that scenario passed four times in a row. A harness run is not a guarantee: it ran each scenario once, and a model's answers vary.
 
-- the notebook in a Fabric workspace (the installs on Linux, the device-code sign-in, the zip from the Resources);
-- the Azure deployment of `infra/main.bicep` itself (only its what-if), and the publication of the agent with `azd` to a project that the template made;
-- step 2 end to end on a new workspace, the secrets it sets, and the check of the deployed app that follows it (no Fabric capacity was running when this was written, so no app could be reached);
-- the connection of the Capacity Events accelerator (the app registration, its secret and the Viewer role on the KQL database);
-- an update from a new session, the removal from a cell, and the sign-in with a service principal.
+**What these runs found, now fixed** (each has a test or an eval):
+
+- A KQL database that is asked for a Microsoft Entra principal seconds after its creation answers `HTTP 400` and keeps refusing it for more than 20 minutes. The reader's app registration is now made first, and the database is asked only when its service principal is four minutes old.
+- The teardown left the reader's Viewer role in the accelerator's database; it now drops it, then deletes the app registration.
+- The check of the deployed app never reached the app: it looked for the Rayfin CLI's sign-in at a path that the pinned version does not have, and it sent the advisor request in the wrong shape. It also advised `az login --scope ...Item.Execute.All`, which Microsoft Entra refuses (`AADSTS65002`: the Azure CLI is not pre-authorized for that permission). It now reads the Rayfin CLI's sign-in silently, sends the right request, and treats a sign-in that the app refuses as a warning.
+- Without FUAM, the app said that the model "could not be reached"; the deployed app answers `404 CONNECTOR_NOT_FOUND`, and the app now says that it is not connected.
+- The texts of a deployment without FUAM still told people to get read access to FUAM.
+- On a large model (28 tables), whose outline is cut, the Advisor refused to plan your own questions; its refusals now list the model's real tables, columns and measures.
+- `gpt-6.2-sol` and `gpt-6.2-astra` are refused by the Microsoft Copilot harness (`reasoning.effort` is not supported with them), so the default is `gpt-6.1-terra`, with a quota of 600 and a minimum of 200.
+
+**Not tried yet** (so treat a first run in another tenant as a test of the deployment itself, and start with `mode = "check"`):
+
+- The steps of the README as written for the notebook: **Import** of the notebook in the portal and **Upload files** to its Resources (the notebook was created from the file through the Fabric API, and the zip was read from a lakehouse file, `source_zip = "/lakehouse/default/Files/<name>.zip"`, because the file picker could not be driven).
+- The sign-in with a service principal, an update from a new session, and the removal from a notebook cell (the notebook's deployment was removed by hand, after its session had been idle for hours).
+- The check of the app itself from a notebook session: it needs a Rayfin CLI sign-in, which a notebook cannot make, so there it stays a warning (open the app and send the Advisor a message instead). It ran from a terminal.
+- A person who is not an administrator, another tenant, another region, a smaller capacity, or a workspace with outbound access protection.
 
 ## Building the notebook
 

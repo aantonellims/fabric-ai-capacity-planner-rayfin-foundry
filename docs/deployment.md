@@ -258,8 +258,8 @@ The agent's behavior is evaluated on `gpt-6.1-terra` (the default); another mode
 
 ### Model and quota
 
-The advisor runs on **`gpt-6.1-terra`** (GlobalStandard). The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 26 evals of [agent/scripts/eval.mjs](../agent/scripts/eval.mjs) (144 rounds, 23 November 2026, one conversation at a time): a round carries about 26,000 input tokens (5,000 to 34,000; a few hundred come back) and lasts 6 seconds at the median (3 to 16),
-so a conversation that is running uses about **240,000 tokens a minute** (140,000 to 490,000). A conversation takes 1 to 10 rounds, 130,000 tokens at the median (11,000 to 276,000); a long one in the portal that profiled a model and planned and ran test queries took 365,000.
+The advisor runs on **`gpt-6.1-terra`** (GlobalStandard). The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 27 evals of [agent/scripts/eval.mjs](../agent/scripts/eval.mjs) (142 rounds, 23 November 2026, two conversations at a time): a round carries about 25,000 input tokens (11,000 to 35,000; a few hundred come back) and lasts 5 seconds at the median (2 to 11 for eight in ten),
+so a conversation that is running uses about **280,000 tokens a minute** (61,000 to 417,000). A conversation takes 1 to 9 rounds, 133,000 tokens at the median (11,000 to 252,000); a long one in the portal that profiled a model and planned and ran test queries took 365,000.
 
 | What | Thousand tokens per minute |
 |---|---:|
@@ -331,4 +331,6 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The smoke check says the advisor answered `not_configured` or `forbidden` | A new secret or role can take a few minutes to reach the functions or Foundry; the check asks again for up to six minutes. If it persists, run step 2 again |
 | An `az login` in another terminal broke a run | The scripts stop with the tenant and the command that fixes it. Go back to the right tenant and run the same command again: it continues where it stopped |
 | The app says the advisor is not connected to a Foundry agent | `FOUNDRY_PROJECT_ENDPOINT` is not set, or is not the address of a project. Run step 2 again |
+| Step 1 of the app says `This app is not connected to the FUAM model` | The app was deployed without FUAM (`--skip-fuam`, or no FUAM was found): the app has no connector for it. Type the numbers by hand (the link in step 1), or run step 2 again with FUAM's ids |
+| The smoke check warns that the app did not accept the sign-in of the Rayfin CLI | `npx rayfin login status` shows another account or tenant than the one that deployed the app. Sign in again with `npx rayfin login --tenant <tenant id>` and run `node scripts/smoke.mjs` |
 | The first message to the Advisor takes up to a minute | Expected: the agent loads its three Skills |

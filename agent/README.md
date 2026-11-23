@@ -110,6 +110,6 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
 
 ## Costs and limits
 
-- A conversation round carries about 26,000 input tokens (instructions, three skills, nine tool schemas and everything said so far; the harness sends them all on every round) and takes 6 seconds at the median, so a conversation that is running uses about 240,000 tokens a minute.
-  A conversation takes 1 to 10 rounds, 130,000 tokens at the median (measured on `gpt-6.1-terra` with the 26 evals, 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
+- A conversation round carries about 25,000 input tokens (instructions, three skills, nine tool schemas and everything said so far; the harness sends them all on every round) and takes 5 seconds at the median, so a conversation that is running uses about 280,000 tokens a minute.
+  A conversation takes 1 to 9 rounds, 133,000 tokens at the median (measured on `gpt-6.1-terra` with the 27 evals, 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.

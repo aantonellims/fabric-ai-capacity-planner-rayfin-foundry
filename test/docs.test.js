@@ -93,11 +93,14 @@ test('the README, the guides and the notebook say the same defaults as the scrip
   assert.ok(deployment.includes('`ai-capacity-planner`'), 'the default app item');
 });
 
-test('the documentation does not promise what has not been done: no deployment is called tested end to end, and the status is said where the deployment is described', () => {
+test('the documentation does not promise more than has been done: what ran end to end is dated and limited to one tenant, what did not is listed, and nothing is called fully tested', () => {
   const readme = read('README.md');
   const notebook = read('docs/deploy-from-notebook.md');
-  assert.match(readme, /has not been run end to end yet/);
-  assert.match(notebook, /^> \*\*Status\.\*\* The notebook has not been run in a Fabric workspace yet/m);
+  assert.match(readme, /run end to end on 23 November 2026, in one tenant/);
+  assert.match(readme, /what was not tried\]\(docs\/deploy-from-notebook\.md#what-was-tested\)/);
+  assert.match(notebook, /^> \*\*Status\.\*\* The notebook was run in a Fabric workspace on 23 November 2026, in one tenant/m);
+  assert.match(notebook, /\*\*Run end to end against the tenant\*\*/);
   assert.match(notebook, /\*\*Not tried yet\*\*/);
+  assert.match(notebook, /treat a first run in another tenant as a test/);
   for (const doc of DOCS) assert.doesNotMatch(read(doc), /\b(100 ?%|perfectly|fully) (tested|verified|validated)\b/i, doc);
 });

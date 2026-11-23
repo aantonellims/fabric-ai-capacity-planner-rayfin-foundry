@@ -62,7 +62,7 @@ Cost: you pay the **Fabric capacity** and the **Foundry model usage**, and nothi
 
 ### Model and quota
 
-The Advisor runs on **`gpt-6.1-terra`** (GlobalStandard), the model the evals of the agent are run on. The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 26 evals (144 rounds, 23 November 2026): a round carries about **26,000 input tokens** (5,000 to 34,000) and lasts 6 seconds at the median, so a conversation that is running uses about **240,000 tokens a minute** (140,000 to 490,000); a conversation takes 1 to 10 rounds, 130,000 tokens at the median (11,000 to 276,000), and a long one in the portal that profiled a model and planned and ran test queries took 365,000.
+The Advisor runs on **`gpt-6.1-terra`** (GlobalStandard), the model the evals of the agent are run on. The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 27 evals (142 rounds, 23 November 2026): a round carries about **25,000 input tokens** (the median; up to 35,000) and lasts 5 seconds at the median, so a conversation that is running uses about **280,000 tokens a minute** (60,000 to 420,000); a conversation takes 1 to 9 rounds, 133,000 tokens at the median (11,000 to 252,000), and a long one in the portal that profiled a model and planned and ran test queries took 365,000.
 **200** serves one conversation at a time (five of the heaviest ran like that without being turned away); the default **600** gives room to more than one at the same moment. When the deployment has no tokens left for a moment, the harness does not repeat the call: the Advisor shows `Model deployment rate limit exceeded` and the admin asks again. Quota costs nothing to hold: tokens are billed as they are used. Check what is free with `az cognitiveservices usage list --location swedencentral -o table`;
 the preflight reports it, and says what to do when there is less ([docs/deployment.md](docs/deployment.md#model-and-quota)).
 
@@ -71,8 +71,8 @@ the preflight reports it, and says what to do when there is less ([docs/deployme
 Two ways to run the same two scripts, [`scripts/provision.mjs`](scripts/provision.mjs) (step 1: Azure, Microsoft Foundry, the Skills and the agent) and then [`scripts/deploy-rayfin.mjs`](scripts/deploy-rayfin.mjs) (step 2: the Fabric app, created and deployed by the Rayfin CLI, `rayfin up`): from a **Fabric notebook**, which needs nothing installed on your computer (recommended),
 or from a **terminal**. Every step is safe to run again: each one finds what exists and continues.
 
-> **Status of the deployment.** The scripts and the notebook follow the deployment of [semantic-model-checklist-rayfin-foundry](https://github.com/aantonellims/semantic-model-checklist-rayfin-foundry), which was tried end to end in a tenant. This repository's own deployment has unit tests that need no cloud (`npm run test:deploy`) and some
-> read-only checks against a tenant, and **has not been run end to end yet**: start with `mode = "check"`, which creates nothing. [What was tested, and what was not](docs/deploy-from-notebook.md#what-was-tested).
+> **Status of the deployment.** The scripts and the notebook follow the deployment of [semantic-model-checklist-rayfin-foundry](https://github.com/aantonellims/semantic-model-checklist-rayfin-foundry), which was tried end to end in a tenant. This repository's own deployment was run end to end on 23 November 2026, in one tenant: from a terminal with FUAM
+> and the Capacity Events accelerator, from a terminal without them, and from a Fabric notebook, each one then used in the Fabric portal and removed ([what ran, what it found, and what was not tried](docs/deploy-from-notebook.md#what-was-tested)). It also has unit tests that need no cloud (`npm run test:deploy`). Start with `mode = "check"`, which creates nothing.
 
 ### Deploy in 5 steps from a Fabric notebook (recommended)
 
@@ -89,7 +89,7 @@ You deploy with a notebook, and need nothing on your computer. **[The detailed g
    | `source_zip` | `"builtin/<the name of your zip>"` for a private repository; blank downloads a public one from GitHub |
    | more | `environment`, `location`, `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_workspace_id` and `fuam_model_id`, `skip_fuam`, `capacity_events_uri`, `allowed_model_ids`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
 
-4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate, not yet measured for this project), and keep the tab open.
+4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate: one run took 11 minutes in its deploy cell, and the installs before it were not timed), and keep the tab open.
 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core model. The first message to the Advisor can take up to a minute: the agent loads its Skills.
 
 To update, upload the new zip (or set `ref`) and run the notebook again with the same parameters; to remove a deployment, see [Update, move, remove](#update-move-remove).
@@ -234,7 +234,7 @@ The full list, with the numbers behind each, is in [docs/usage.md](docs/usage.md
 - **Row-level security cannot be priced from the history.** Test queries run as the app owner, who bypasses roles; for those the planner plans with an extra cost that is an assumption, and a pilot with real users of the roles measures it.
 - **The throttling rule is the planner's own reading of Microsoft's,** checked against the throttling FUAM recorded on one capacity. Treat the share of days throttled as an estimate.
 - **A model nobody has queried has no history to learn from.** Nothing is assumed in its place: its cost stays empty, and the forecast a preview, until you measure it or type it.
-- **The deployment has not been run end to end yet** ([What was tested](docs/deploy-from-notebook.md#what-was-tested)), and the Advisor runs on a preview harness: if a model round stalls (rare), the app cuts it after 45 seconds and starts a new conversation by itself, with a notice.
+- **The deployment was run end to end in one tenant, by an administrator** ([What was tested](docs/deploy-from-notebook.md#what-was-tested)): treat a first run in another one as a test, and the Advisor runs on a preview harness: if a model round stalls (rare), the app cuts it after 45 seconds and starts a new conversation by itself, with a notice.
 
 ## Develop
 
