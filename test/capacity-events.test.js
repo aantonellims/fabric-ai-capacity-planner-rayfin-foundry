@@ -51,6 +51,17 @@ test('the control command is sent to the database that was named, with the token
   assert.equal(odd.text.length, 400, 'an answer that is not JSON is kept short for the message');
 });
 
+test('a control command is sent again when the connection drops, and the failure says what dropped when it does not clear', async () => {
+  const dropped = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+  const waits = [];
+  const script = [dropped(), async () => ({ status: 200, text: async () => '{}' })];
+  const request = async () => { const next = script.shift(); if (next instanceof Error) throw next; return next(); };
+  const answer = await kustoManagement({ queryUri: URI, database: 'd', csl: 'c', token: 't', request, wait: async (ms) => { waits.push(ms); } });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(waits, [2000]);
+  await assert.rejects(kustoManagement({ queryUri: URI, database: 'd', csl: 'c', token: 't', request: async () => { throw dropped(); }, wait: async () => {} }), /The KQL database did not answer \(ECONNRESET\)/);
+});
+
 test('a secret is renewed when it is missing or ends within two weeks, and its days are counted from today', () => {
   const now = Date.parse('2027-01-01T00:00:00Z');
   const ends = (days) => new Date(now + days * DAY).toISOString().slice(0, 10);

@@ -137,11 +137,12 @@ export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 // ---------- Fabric REST ----------
 // Reads and deletes are repeated when the network drops or Fabric asks to wait (429, 503, 504); a request that creates something is not,
-// because it may have succeeded: the deployment finds what it created by name when it is run again.
+// because it may have succeeded: the deployment finds what it created by name when it is run again. The catalog search is a POST that only reads, so it is repeated too.
 const REPEATABLE = new Set(['GET', 'HEAD', 'DELETE']);
+const READS_BY_POST = new Set(['/catalog/search']);
 export async function fabric(method, route, body, { token = azureToken('https://api.fabric.microsoft.com'), attempts = 3, wait = sleep, timeoutMs = 60_000 } = {}) {
   for (let attempt = 1; ; attempt++) {
-    const repeat = REPEATABLE.has(method) && attempt < attempts;
+    const repeat = (REPEATABLE.has(method) || (method === 'POST' && READS_BY_POST.has(route))) && attempt < attempts;
     let response;
     try {
       response = await fetch(`https://api.fabric.microsoft.com/v1${route}`, {

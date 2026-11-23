@@ -103,6 +103,13 @@ test('a failure that does not clear is reported with its cause, and a request th
   });
 });
 
+test('the catalog search is a POST that only reads, so a dropped connection is retried', async () => {
+  await withFetch([dropped(), { status: 200, body: '{"value":[]}' }], async (calls) => {
+    assert.deepEqual(await fabric('POST', '/catalog/search', { search: 'x' }, { token: 't', wait: noWait }), { status: 200, json: { value: [] } });
+    assert.deepEqual(calls, ['POST /catalog/search', 'POST /catalog/search']);
+  });
+});
+
 test('a command whose path contains spaces runs, with arguments that contain spaces', () => {
   // "C:\Program Files\nodejs\node.exe" is how most Windows machines start every deployment script.
   const dir = mkdtempSync(join(tmpdir(), 'cup exec '));

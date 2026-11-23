@@ -1,7 +1,7 @@
 // The optional connection of the app to the Capacity Events accelerator (the Fabric Platform Monitoring accelerator): what lets the planner read the cost of its test queries, with
 // FUAM or any other source. It needs a service principal that may only read the accelerator's "Capacity Utilization" KQL database, and five Rayfin secrets that name the database and
 // the principal (rayfin/rayfin.yml declares them; the functions capacity-events.ts read them). Why a service principal and not the app's own identity: see packages/functions/src/capacity-events.ts.
-import { az, azJson, azTsv, azureToken, log, odataString } from './cli.mjs';
+import { az, azJson, azTsv, azureToken, log, odataString, sleep } from './cli.mjs';
 
 export const CAPACITY_EVENTS_SECRETS = {
   queryUri: 'CAPACITY_EVENTS_QUERY_URI',
@@ -39,18 +39,27 @@ export function viewerCommand({ database, clientId, tenantId }) {
 
 export const principalsQuery = (database) => `.show database ['${database}'] principals`;
 
-// Sends a control command to the database (Kusto management API) with a token of the signed-in person, who has to be an administrator of the database.
-export async function kustoManagement({ queryUri, database, csl, token, request = fetch }) {
-  const response = await request(`${queryUri.replace(/\/$/, '')}/v1/rest/mgmt`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ db: database, csl }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  const text = await response.text();
-  let json;
-  try { json = JSON.parse(text); } catch { json = undefined; }
-  return { status: response.status, json, text: text.slice(0, 400) };
+// Sends a control command to the database (Kusto management API) with a token of the signed-in person, who has to be an administrator of the database. Both commands the deployment
+// sends can be sent again (a viewer that is already one stays one, the other only reads), so a dropped connection is retried.
+export async function kustoManagement({ queryUri, database, csl, token, request = fetch, attempts = 3, wait = sleep }) {
+  for (let attempt = 1; ; attempt++) {
+    let response;
+    try {
+      response = await request(`${queryUri.replace(/\/$/, '')}/v1/rest/mgmt`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ db: database, csl }),
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      if (attempt < attempts) { await wait(2000 * attempt); continue; }
+      throw new Error(`The KQL database did not answer (${error?.cause?.code ?? error?.cause?.message ?? error?.message}).`);
+    }
+    const text = await response.text();
+    let json;
+    try { json = JSON.parse(text); } catch { json = undefined; }
+    return { status: response.status, json, text: text.slice(0, 400) };
+  }
 }
 
 const flatRows = (answer) => (answer?.Tables?.[0]?.Rows ?? []).map((row) => row.map((cell) => String(cell ?? '')).join(' '));
