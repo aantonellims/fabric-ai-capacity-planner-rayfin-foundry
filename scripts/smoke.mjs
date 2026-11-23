@@ -14,9 +14,10 @@ import { rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
 import { harnessAdvice } from './lib/model.mjs';
 
-// The app's token exchange accepts a delegated Power BI token that carries this permission (or AppBackend.Execute.All).
+// The app's token exchange accepts a delegated Power BI token that carries this permission (or AppBackend.Execute.All). The Azure CLI cannot issue it (Microsoft Entra answers
+// AADSTS65002: the Azure CLI is not pre-authorized for that permission), so the sign-in that does is the Rayfin CLI's own.
 export const APP_SCOPE = 'https://analysis.windows.net/powerbi/api/Item.Execute.All';
-export const APP_LOGIN = `az login --scope ${APP_SCOPE}`;
+export const APP_LOGIN = 'npx rayfin login';
 // The secrets the functions read to reach the advisor (the others are optional).
 export const REQUIRED_SECRETS = ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME'];
 const AZURE_AI_USER = '53ca6127-db72-4b80-b1b0-d745d6d5456d';
@@ -30,8 +31,8 @@ Checks a deployed environment from the outside, with your own sign-ins, and says
 
 It checks the Azure resource group, the Foundry account and model deployment, the role of the person who owns the app, the agent in the Foundry project, the Fabric workspace and
 app, the web site, and that the app has the secrets the functions need (names only; values are never read). Then it opens a session on the app and calls two read-only functions,
-one of them sending one short message to the advisor. Opening that session needs a token with the Item.Execute.All permission: the Rayfin CLI's own sign-in ("rayfin login") or
-one interactive sign-in of the Azure CLI:  ${APP_LOGIN}
+one of them sending one short message to the advisor. Opening that session needs a token with the Item.Execute.All permission. The Azure CLI cannot issue it, so sign in once with
+the Rayfin CLI:  ${APP_LOGIN} --tenant <tenant id>   The smoke test reads that sign-in silently: it never opens a browser, and without it that check is a warning.
 
 The address of the app is behind Azure Front Door. A new one can take several minutes to start answering, so for 15 minutes after a deployment an address that does not answer is
 reported as a warning; later it is a failure. A role assignment made a moment ago can take a few minutes to reach Foundry: the advisor is asked again for up to six minutes.
@@ -213,7 +214,11 @@ export async function runSmoke(options, deps = {}) {
   if (!options.skipApp && rayfin.apiUrl && rayfin.publishableKey && rayfin.itemId) {
     await attempt('app', 'The app itself', async () => {
       const token = await (deps.appToken ?? appToken)(state);
-      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${APP_LOGIN} (or rayfin login), then: node scripts/smoke.mjs`);
+      if (!token) {
+        const tenant = state.azure?.tenantId;
+        const rerun = `node scripts/smoke.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
+        return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${APP_LOGIN}${tenant ? ` --tenant ${tenant}` : ''}, then: ${rerun}`);
+      }
       const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
       const status = await caller('capacityEventsStatus', {});
       let advisor;
@@ -232,15 +237,34 @@ export async function runSmoke(options, deps = {}) {
   return { checks, ok: checks.every((entry) => entry.status !== 'fail') };
 }
 
-// A token for the app's session: the Azure CLI's when it carries the permission, else the Rayfin CLI's own sign-in. Undefined when neither does.
+// The module of the Rayfin CLI that holds its sign-in. It is an internal one: it moved from `@microsoft/rayfin-cli/auth` to `@microsoft/rayfin-cli/_internal/auth` (2.0.0), so both are tried.
+export async function loadRayfinAuth(importer = (specifier) => import(specifier)) {
+  let failure;
+  for (const specifier of ['@microsoft/rayfin-cli/_internal/auth', '@microsoft/rayfin-cli/auth']) {
+    try {
+      return await importer(specifier);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
+// A token for the app's session: the Azure CLI's when it carries the permission (it does not, as a rule: see APP_SCOPE), else the Rayfin CLI's own sign-in, read silently so that no browser
+// is opened in the middle of a deployment. Undefined when neither has one.
 async function appToken(state) {
   const result = az(['account', 'get-access-token', '--scope', APP_SCOPE, '--query', 'accessToken', '-o', 'tsv'], { allowFailure: true });
   if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
+  // An ambient token is a Fabric token, which the app refuses: it must not stand in for the sign-in.
+  const ambient = process.env.RAYFIN_TOKEN;
+  delete process.env.RAYFIN_TOKEN;
   try {
-    const { getAuthenticatedToken } = await import('@microsoft/rayfin-cli/auth');
-    return (await getAuthenticatedToken([APP_SCOPE], { tenantId: state.azure?.tenantId })).token;
+    const { ensureAuthenticated } = await loadRayfinAuth();
+    return (await ensureAuthenticated([APP_SCOPE], { tenantId: state.azure?.tenantId, silent: true })).token;
   } catch {
     return undefined;
+  } finally {
+    if (ambient !== undefined) process.env.RAYFIN_TOKEN = ambient;
   }
 }
 

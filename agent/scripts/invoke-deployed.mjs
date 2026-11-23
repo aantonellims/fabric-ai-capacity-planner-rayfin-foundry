@@ -18,8 +18,8 @@ const deployments = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../
 const dep = deployments.deployments[deployments.active];
 const apiUrl = dep.fabricApiUrl.endsWith('/') ? dep.fabricApiUrl : `${dep.fabricApiUrl}/`;
 
-// The Rayfin CLI's own sign-in (same call the local dev server uses for auto-login).
-const { getAuthenticatedToken } = await import('@microsoft/rayfin-cli/auth');
+// The Rayfin CLI's own sign-in (same call the local dev server uses for auto-login). The module is `_internal/auth` since 2.0.0.
+const { getAuthenticatedToken } = await import('@microsoft/rayfin-cli/_internal/auth').catch(() => import('@microsoft/rayfin-cli/auth'));
 const entra = (
   await getAuthenticatedToken(['https://analysis.windows.net/powerbi/api/Item.Execute.All'], { tenantId: dep.fabricTenantId })
 ).token;

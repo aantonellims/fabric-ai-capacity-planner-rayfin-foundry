@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, agentProblems, appCallProblems, formatSmoke, hostingVerdict, runSmoke, secretNames } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, agentProblems, appCallProblems, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -25,7 +25,7 @@ test('the secrets of the app are read from whatever shape the Rayfin CLI lists t
   assert.deepEqual(secretNames(''), []);
   assert.deepEqual(secretNames('no json here'), []);
   assert.deepEqual(REQUIRED_SECRETS, ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME']);
-  assert.match(APP_LOGIN, /az login --scope https:\/\/analysis\.windows\.net\/powerbi\/api\/Item\.Execute\.All/);
+  assert.equal(APP_LOGIN, 'npx rayfin login');
   assert.match(APP_SCOPE, /Item\.Execute\.All$/);
 });
 
@@ -197,13 +197,31 @@ test('the advisor is asked again while a new role or secret reaches the function
   assert.equal(other.slept.filter((ms) => ms === 45_000).length, 0, 'an error that waiting cannot cure is reported at once');
 });
 
+test('the sign-in module of the pinned Rayfin CLI is found (a path that does not exist made the app check a warning on every deployment), and an older path is tried second', async () => {
+  const real = await loadRayfinAuth();
+  assert.equal(typeof real.ensureAuthenticated, 'function');
+  assert.equal(typeof real.isAuthenticated, 'function');
+
+  const asked = [];
+  const older = await loadRayfinAuth(async (specifier) => {
+    asked.push(specifier);
+    if (specifier.endsWith('/_internal/auth')) throw Object.assign(new Error('not exported'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    return { ensureAuthenticated: 'older' };
+  });
+  assert.deepEqual(asked, ['@microsoft/rayfin-cli/_internal/auth', '@microsoft/rayfin-cli/auth']);
+  assert.equal(older.ensureAuthenticated, 'older');
+  await assert.rejects(loadRayfinAuth(async () => { throw new Error('nothing here'); }), /nothing here/);
+});
+
 test('the app itself is only asked when it can be: --skip-app, a missing token or a missing connection leave that check out or make it a warning', async () => {
   const asked = depsFor({ caller: async () => { throw new Error('the app must not be called'); } });
   assert.equal(idsOf(await runSmoke({ environment: 'cuplanner', skipApp: true }, asked.deps)).app, undefined);
   const noToken = depsFor({ appToken: async () => undefined });
   const warned = await runSmoke({ environment: 'cuplanner' }, noToken.deps);
   assert.equal(idsOf(warned).app, 'warn');
-  assert.match(warned.checks.find((entry) => entry.id === 'app').fix, /az login --scope/);
+  assert.equal(warned.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs');
+  const other = await runSmoke({ environment: 'cupnofuam' }, noToken.deps);
+  assert.equal(other.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs --environment cupnofuam');
   const noKey = depsFor({ state: stateOf((state) => { delete state.rayfin.publishableKey; return state; }) });
   assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, noKey.deps)).app, undefined);
   const outside = depsFor({ state: stateOf((state) => { delete state.azure; state.rayfin.foundryEndpoint = ENDPOINT; return state; }) });
