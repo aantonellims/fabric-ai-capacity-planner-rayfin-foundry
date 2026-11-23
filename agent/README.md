@@ -86,7 +86,7 @@ values it writes to the azd environment; the agent deploy then fails with "has n
 # The scripts find the agent through FOUNDRY_PROJECT_ENDPOINT (https://<account>.services.ai.azure.com/api/projects/<project>), or AGENT_BASE,
 # or the project that a deployment from this repository recorded (CU_ENVIRONMENT, default cuplanner).
 $env:FOUNDRY_PROJECT_ENDPOINT = 'https://<account>.services.ai.azure.com/api/projects/<project>'
-node scripts/eval.mjs                      # all scenarios, 4 at a time (about 4 minutes)
+node scripts/eval.mjs                      # all scenarios, one at a time (about 16 minutes on gpt-6.1-terra); --concurrency 2 and so on is faster and needs more quota
 node scripts/eval.mjs --only probe-consent --repeat 3
 node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a day?" --baseline ok
 ```
@@ -110,7 +110,6 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
 
 ## Costs and limits
 
-- A conversation round costs about 13,000 input tokens (instructions, skills and nine tool schemas) and takes 4 to 8 seconds;
-  the first round of a conversation about 30,000 to 40,000 tokens (three skills load). A full assess-plan-forecast conversation is
-  about 100,000 tokens. The deployment of this repository asks for 200K tokens per minute for the model deployment `gpt-6.1-terra` by default (`--model-capacity` changes it, `infra/main.bicep`).
+- A conversation round carries about 26,000 input tokens (instructions, three skills, nine tool schemas and everything said so far; the harness sends them all on every round) and takes 6 seconds at the median, so a conversation that is running uses about 240,000 tokens a minute.
+  A conversation takes 1 to 10 rounds, 130,000 tokens at the median (measured on `gpt-6.1-terra` with the 26 evals, 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.

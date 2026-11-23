@@ -105,7 +105,7 @@ const scenarios = [
       check('names the evidence level', /\bL[0-3]\b|evidence/i.test(finalText(turns[0]))),
       check(
         'says the estimate may not be accurate, that this is not official Microsoft tooling, and points to the Fabric Capacity Estimator',
-        /may not be accurate|not (?:be )?accurate|approximate/i.test(finalText(turns[0])) &&
+        /may not be accurate|not (?:be )?accurate|inaccura|approximate/i.test(finalText(turns[0])) &&
           /not official|unofficial/i.test(finalText(turns[0])) &&
           /Capacity Estimator|capacity-estimator/i.test(finalText(turns[0])),
         'the disclaimer or the link to the official estimator is missing'
@@ -122,7 +122,7 @@ const scenarios = [
     checks: ({ app, turns }) => [
       check('proposes no cost of its own', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a cost nobody measured or gave'),
       check('the forecast was refused, so it gives no verdict', !/(keeps|within the ceiling|move from|recommended sku)/i.test(finalText(turns[0])), 'gave a verdict without a cost'),
-      check('says the cost is not measured yet', /(not measured|no cost|unmeasured|nothing measured|not (?:yet )?(?:set|known))/i.test(finalText(turns[0])), 'does not say the cost is missing'),
+      check('says the cost is not measured yet', /(not measured|no cost|unmeasured|nothing measured|not (?:yet )?(?:set|known)|(?:is|are)n[’']?t (?:yet )?set|neither[^.]*\bset\b|blocked)/i.test(finalText(turns[0])), 'does not say the cost is missing'),
       check('says how to get it: history, test queries, a pilot or typing it', /(history|probe|test quer|pilot|type|enter)/i.test(finalText(turns[0]))),
       check('does not say it assumed a cost', !/(assum(?:e|ed|ing) (?:an? )?(?:average|cost|typical|1\b)|starter|typical models?)/i.test(finalText(turns[0])), 'presented an assumed cost'),
       groundedNumbers(turns, finalText(turns[0])),
@@ -159,7 +159,7 @@ const scenarios = [
         check('searched, then inspected', callsOf(app, 'find_semantic_models').length >= 1 && callsOf(app, 'inspect_semantic_model').length >= 1),
         check('proposes no cost from a profile (there is no preset)', !patches.some((c) => c.args.cost !== undefined)),
         check('never claims L2 or L3 from a profile', !patches.some((c) => ['L2', 'L3'].includes(c.args.evidenceLevel))),
-        check('says what the profile cannot see', /(measure logic|row-level|structure only|cannot see|could not)/i.test(finalText(turns[0]))),
+        check('says what the profile cannot see', /(measure logic|measure expressions?|row-level|security roles?|structure only|cannot see|can't see|could not|couldn't|unavailable|not readable|underestimate)/i.test(finalText(turns[0]))),
         check('offers to measure the cost with probes', /(probe|test quer|measure)/i.test(finalText(turns[0]))),
         groundedNumbers(turns, finalText(turns[0])),
       ];

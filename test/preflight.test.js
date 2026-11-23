@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
-import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
+import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
 import {
   atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, nodeNewer, nodeSupported,
   ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
@@ -70,28 +70,30 @@ test('a resource group is the deployment\'s own only when it carries both tags, 
 });
 
 const usage = (limit, used, name = `OpenAI.GlobalStandard.${DEFAULT_MODEL}`) => [{ name: { value: name }, limit, currentValue: used }];
-const quota = (usages, extra = {}) => quotaCheck(usages, { model: DEFAULT_MODEL, capacity: '200', location: 'swedencentral', ...extra });
+const quota = (usages, extra = {}) => quotaCheck(usages, { model: DEFAULT_MODEL, capacity: String(DEFAULT_CAPACITY), location: 'swedencentral', ...extra });
+// The usage of a region that has `free` thousand tokens per minute left of 2000.
+const left = (free) => usage(2000, 2000 - free);
 
 test('quota: enough is ok, a default that does not fit is lowered when the app still works, and a capacity that was asked for is never changed', () => {
-  assert.equal(quota(usage(2000, 1000)).status, 'ok');
-  assert.equal(quota(usage(2000, 1000)).capacity, undefined);
-  const lowered = quota(usage(2000, 1850), { adjustable: true });
+  assert.equal(quota(left(1000)).status, 'ok');
+  assert.equal(quota(left(1000)).capacity, undefined);
+  const lowered = quota(left(300), { adjustable: true });
   assert.equal(lowered.status, 'warn');
-  assert.equal(lowered.capacity, 150, 'what is free is what is deployed');
-  assert.equal(quota(usage(2000, 1850)).status, 'fail', 'a capacity that was asked for is not lowered');
-  assert.match(quota(usage(2000, 1850)).fix, /--model-capacity 150/);
-  assert.match(quota(usage(2000, 2000)).fix, /another --location/);
-  const tooLittle = quota(usage(2000, 1950), { adjustable: true });
+  assert.equal(lowered.capacity, 300, 'what is free is what is deployed');
+  assert.equal(quota(left(300)).status, 'fail', 'a capacity that was asked for is not lowered');
+  assert.match(quota(left(300)).fix, /--model-capacity 300/);
+  assert.match(quota(left(0)).fix, /another --location/);
+  const tooLittle = quota(left(150), { adjustable: true });
   assert.equal(tooLittle.status, 'fail');
-  assert.match(tooLittle.fix, /at least 100.*--model-capacity 50/s);
-  assert.equal(quota(usage(2000, 0), { capacity: '50' }).status, 'warn', 'a request below the minimum is allowed with a warning');
+  assert.match(tooLittle.fix, new RegExp(`at least ${MIN_CAPACITY}.*--model-capacity 150`, 's'));
+  assert.equal(quota(left(2000), { capacity: '50' }).status, 'warn', 'a request below the minimum is allowed with a warning');
   assert.equal(quota([], {}).status, 'warn', 'a model that is not listed is a warning: the deployment says');
   assert.match(quota([]).detail, new RegExp(`no GlobalStandard quota is listed for ${DEFAULT_MODEL.replace(/\./g, '\\.')} in swedencentral`));
 });
 
 test('quota: the capacity the deployment already holds counts as free, and a rerun that was not asked for another keeps it', () => {
-  const held = quota(usage(2000, 1950), { existing: 150 });
-  assert.equal(held.status, 'ok', '1950 used includes the 150 of this deployment, so 200 are free for it');
+  const held = quota(usage(2000, 1550), { existing: 150 });
+  assert.equal(held.status, 'ok', '1550 used includes the 150 of this deployment, so 600 are free for it');
   const rerun = quota(usage(2000, 1950), { adjustable: true, existing: 150 });
   assert.equal(rerun.status, 'ok');
   assert.equal(rerun.capacity, 150);
@@ -154,10 +156,10 @@ test('everything in place: every check is ok and the run may go on', async () =>
 });
 
 test('the quota that is free lowers the default capacity, and the check says what will be deployed', async () => {
-  const result = await preflight([], { table: [[/^az cognitiveservices usage list/, ok(usage(2000, 1850))], ...baseTable()] });
+  const result = await preflight([], { table: [[/^az cognitiveservices usage list/, ok(usage(2000, 1700))], ...baseTable()] });
   const quotaCheckResult = result.checks.find((entry) => entry.id === 'quota');
   assert.equal(quotaCheckResult.status, 'warn');
-  assert.equal(quotaCheckResult.capacity, 150);
+  assert.equal(quotaCheckResult.capacity, 300);
   assert.equal(result.ok, true);
   assert.match(formatChecks(result.checks), /Ready to deploy \(1 warning\)\./);
 });

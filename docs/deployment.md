@@ -101,7 +101,7 @@ Every option is checked before anything is created; a wrong value or a combinati
 | `--location <region>` | 1 | Azure region (default `swedencentral`) |
 | `--model <name>` | 1 | The model to deploy (default `gpt-6.1-terra`, the one the evals were run on). A model that is not `gpt-6.1-terra`, `gpt-6.1-sol` or `gpt-5.5` needs `--model-version <version>`; none but the default is validated, and the preview harness refuses some models (`gpt-6.2-sol`, `gpt-6.2-astra`): see [Change the model](#change-the-model-region-or-capacity) |
 | `--model-version <version>` | 1 | The version of the model; known for `gpt-6.1-terra` (`2026-10-26`), `gpt-6.1-sol` (`2026-09-29`) and `gpt-5.5` (`2026-04-24`) |
-| `--model-capacity <n>` | 1 | Quota of the deployment in thousand tokens per minute. Default 200, **lowered to what is free** when that is less (100 at least); a number you give is never lowered ([Model and quota](#model-and-quota)) |
+| `--model-capacity <n>` | 1 | Quota of the deployment in thousand tokens per minute. Default 600, **lowered to what is free** when that is less (200 at least); a number you give is never lowered ([Model and quota](#model-and-quota)) |
 | `--model-deployment <name>` | 1 | The name of the model deployment the agent uses (default: the name of the model) |
 | `--resource-group <name>` | 1 | The resource group to create (default `rg-<environment>-foundry`). Teardown deletes all of it, so it must be one only this deployment uses: an existing group that is not tagged as this deployment's is refused |
 | `--foundry-name <name>` | 1 | The Foundry account (default `aif-<environment>-<suffix>`). It starts the endpoint address, so it must be unique across Azure |
@@ -257,15 +257,18 @@ The agent's behavior is evaluated on `gpt-6.1-terra` (the default); another mode
 
 ### Model and quota
 
-The advisor runs on **`gpt-6.1-terra`** (GlobalStandard). One round of a conversation is about 13,000 input tokens (instructions, Skills and nine tool schemas) and takes 4 to 8 seconds; the first round of a conversation about 30,000 to 40,000 tokens, while the three Skills load; a full
-assess-plan-forecast conversation about 100,000 tokens ([agent/README.md](../agent/README.md#costs-and-limits)).
+The advisor runs on **`gpt-6.1-terra`** (GlobalStandard). The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 26 evals of [agent/scripts/eval.mjs](../agent/scripts/eval.mjs) (144 rounds, 23 November 2026, one conversation at a time): a round carries about 26,000 input tokens (5,000 to 34,000; a few hundred come back) and lasts 6 seconds at the median (3 to 16),
+so a conversation that is running uses about **240,000 tokens a minute** (140,000 to 490,000). A conversation takes 1 to 10 rounds, 130,000 tokens at the median (11,000 to 276,000); a long one in the portal that profiled a model and planned and ran test queries took 365,000.
 
 | What | Thousand tokens per minute |
 |---|---:|
-| **Asked for by default** | **200** (serves several admins at once) |
-| Least that the deployment takes without a choice of yours (it takes what is free, down to this) | 100 |
+| **Asked for by default** | **600** (room for more than one conversation at the same moment) |
+| Least that the deployment takes without a choice of yours (it takes what is free, down to this) | 200 (one conversation at a time) |
 
-Quota costs nothing to hold: tokens are billed as they are used. Below 100, a busy minute is rate limited, and the app waits and asks again. These numbers are estimates from the size of a conversation, not a load test. Check what is free with
+**What happens when the deployment has no tokens left for a moment.** The harness does not repeat a call that the model turns away: the response ends as failed with `rate_limit_exceeded`, and the Advisor shows `Model deployment rate limit exceeded. Retry later.` The admin asks again, and the next message starts a new conversation. Measured on 23 November 2026: on 200, five of the heaviest conversations ran one at a time and the four that reached the model were not turned away
+(the fifth ended on a network error of the test machine before it started), while two at the same moment were; on 600, four at the same moment were turned away too (four conversations ask for about 960,000 tokens a minute). The deployments of other models answer in more or less time per round, so their need differs: a slow model, such as `gpt-5.5` (about 45 seconds a round), uses far fewer tokens a minute.
+
+Quota costs nothing to hold: tokens are billed as they are used. Check what is free with
 `az cognitiveservices usage list --location swedencentral -o table`; the preflight reports it, and says what to do when there is less (another `--location`, or more quota in the Azure portal, *Quotas*).
 
 ### The app is unreachable or loading fails with a capacity message
@@ -297,7 +300,7 @@ When the sign-in has moved to another tenant since the deployment, teardown stop
 
 ## Costs
 
-You pay for the **Fabric capacity** (keep it running while people use the app) and for **Foundry model usage** (a conversation with the Advisor is about 100,000 tokens). The Foundry account itself has no fixed cost; the model deployment is billed by the token, and quota is a rate limit, not a spending limit,
+You pay for the **Fabric capacity** (keep it running while people use the app) and for **Foundry model usage** (a conversation with the Advisor takes 130,000 tokens at the median and up to about 370,000, [measured](#model-and-quota)). The Foundry account itself has no fixed cost; the model deployment is billed by the token, and quota is a rate limit, not a spending limit,
 so set Azure budgets. Reading FUAM, running test queries and reading the accelerator use capacity too: that is the point of measuring. Nothing else is created.
 
 ## Non-interactive deployments

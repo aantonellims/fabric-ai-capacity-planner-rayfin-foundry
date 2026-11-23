@@ -258,7 +258,7 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   assert.deepEqual(argv(blank['deploy-rayfin'], 'deploy-rayfin'), ['--environment', 'cuplanner']);
   assert.deepEqual(argv(blank.preflight, 'preflight'), ['--environment', 'cuplanner', '--location', 'swedencentral']);
   const unset = parseArgs(argv(blank.provision, 'provision'), 'provision');
-  assert.deepEqual([unset.modelCapacity, unset.modelCapacityAuto], ['200', true]);
+  assert.deepEqual([unset.modelCapacity, unset.modelCapacityAuto], ['600', true]);
   assert.equal(parseArgs(argv(blank['deploy-rayfin'], 'deploy-rayfin'), 'rayfin').workspaceName, 'AI Capacity Planner', 'a blank workspace_name leaves the default workspace of the script');
 
   // With a project of your own only the Fabric app is deployed, and the checks of the Azure part are left out.

@@ -83,7 +83,7 @@ github_token_secret = ""        # a private repository without a zip: the Azure 
 # ---- What is deployed, and where ----------------------------------------------------------------------------------------------------------
 environment = "cuplanner"       # 3 to 20 lowercase letters or digits; every name the deployment creates starts from it
 location = "swedencentral"      # Azure region of the Foundry resources
-model_capacity = ""             # blank: 200 thousand tokens per minute for the model deployment, or what is free when that is less (100 at least); a number sets it exactly
+model_capacity = ""             # blank: 600 thousand tokens per minute for the model deployment, or what is free when that is less (200 at least); a number sets it exactly
 fabric_capacity_name = ""       # blank: the only active Fabric capacity you can use (with several, the run stops and lists them)
 workspace_name = ""             # blank: the workspace "AI Capacity Planner" (created when it does not exist, used as it is when it does); name another one for a second environment
 

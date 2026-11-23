@@ -21,10 +21,12 @@ export const HARNESS_RAN = ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-
 export const harnessAdvice = () => `The preview harness does not run every model: ${HARNESS_REFUSED.join(' and ')} were refused this way on 23 November 2026, while ${HARNESS_RAN.slice(0, 3).join(', ')} and others answered. `
   + `Run step 1 again with --model ${DEFAULT_MODEL} (the default), or another model that answers.`;
 
-// Thousand tokens per minute. One round of a conversation with the advisor is about 13K input tokens (about 35K for the first one, while the three Skills load) and a
-// full conversation about 100K (agent/README.md), so 200 serves several admins at once. The minimum is where a busy minute is rate limited: the app waits and asks again.
-export const DEFAULT_CAPACITY = 200;
-export const MIN_CAPACITY = 100;
+// Thousand tokens per minute. The managed harness sends the whole conversation (instructions, three Skills, nine tool schemas) on every round: measured on gpt-6.1-terra
+// (the 26 evals, 144 rounds), 26K input tokens a round at the median, a round every 6 seconds, so one running conversation uses about 240K a minute (140K to 490K).
+// 200 therefore serves one conversation at a time (five of the heaviest ran like that without being turned away), and the harness does not repeat a call that the deployment
+// turns away: the Advisor shows "rate limit exceeded" and the admin asks again. 600 is what several conversations need at the same moment. The minimum is the one-at-a-time case.
+export const DEFAULT_CAPACITY = 600;
+export const MIN_CAPACITY = 200;
 
 // The version of a model that is named without one, or undefined when it is not one of the models above.
 export const versionOf = (model) => MODEL_VERSIONS[model];

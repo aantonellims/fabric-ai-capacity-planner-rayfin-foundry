@@ -115,7 +115,7 @@ export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', lo
   const free = Number(row.limit) - Number(row.currentValue) + existing;
   const asked = Number(capacity);
   const detail = `${model} ${sku} in ${location}: ${free} of ${row.limit} (thousand tokens per minute) free${existing ? `, counting the ${existing} that its deployment holds` : ''}, ${capacity} requested`;
-  const tooLittle = `below the ${MIN_CAPACITY} that serves an admin comfortably: a busy minute is rate limited, and the app waits and asks again`;
+  const tooLittle = `below the ${MIN_CAPACITY} that one conversation at a time needs: a busy minute is turned away, and the harness does not repeat the call (the Advisor says so and the admin asks again)`;
   if (free >= asked) {
     return asked < MIN_CAPACITY
       ? check('quota', 'Model quota', 'warn', `${detail}, ${tooLittle}`, `Use --model-capacity ${Math.min(free, DEFAULT_CAPACITY)} for a run without that, or ask for more quota in the Azure portal (Quotas).`)
@@ -124,13 +124,13 @@ export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', lo
   if (adjustable && free >= MIN_CAPACITY) {
     return {
       ...check('quota', 'Model quota', 'warn', `${model} ${sku} in ${location}: ${free} of ${row.limit} (thousand tokens per minute) free; ${capacity} is recommended, so the deployment will use ${free}`,
-        `A conversation still works: a round that is rate limited waits and is repeated. For the full ${capacity}, ask for more quota in the Azure portal (Quotas) and deploy again.`),
+        `A conversation still works, one at a time: a call that the deployment turns away is not repeated, and the admin asks again. For the full ${capacity}, ask for more quota in the Azure portal (Quotas) and deploy again.`),
       capacity: free,
     };
   }
   if (adjustable) {
     return check('quota', 'Model quota', 'fail', detail,
-      `${free} is free and the advisor needs at least ${MIN_CAPACITY}: ask for more quota in the Azure portal (Quotas), or use another --location${free > 0 ? `. Or accept rate limited rounds that wait and repeat with --model-capacity ${free}` : ''}.`);
+      `${free} is free and the advisor needs at least ${MIN_CAPACITY}: ask for more quota in the Azure portal (Quotas), or use another --location${free > 0 ? `. Or accept that a busy minute is turned away (the harness does not repeat the call) with --model-capacity ${free}` : ''}.`);
   }
   return check('quota', 'Model quota', 'fail', detail,
     free > 0 ? `Use --model-capacity ${free} (or less), another --location, or ask for more quota in the Azure portal (Quotas).` : 'Use another --location, or ask for more quota in the Azure portal (Quotas).');

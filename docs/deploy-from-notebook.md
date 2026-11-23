@@ -36,7 +36,7 @@ the [deployment guide](deployment.md) is the reference for the terminal route.
   each address and names those it cannot reach.
 - **The project.** For a public repository nothing: the notebook downloads it. For a private one (this repository is private for now), the zip that GitHub makes of it (**Code**, **Download ZIP**, which needs read access to the
   repository), uploaded to the Resources of the notebook (up to 100 MB a file; the project is a few MB). A GitHub token kept in an Azure Key Vault secret is the other way ([Security](#security)).
-- **Model quota** in the region: about 200 (thousand tokens per minute) of `gpt-6.1-terra` GlobalStandard, 100 at least. The check says how much is free ([Model and quota](deployment.md#model-and-quota)).
+- **Model quota** in the region: about 600 (thousand tokens per minute) of `gpt-6.1-terra` GlobalStandard, 200 at least. The check says how much is free ([Model and quota](deployment.md#model-and-quota)).
 
 ## Steps
 
@@ -68,7 +68,7 @@ the [deployment guide](deployment.md) is the reference for the terminal route.
 | `github_token_secret` | blank | The Azure Key Vault secret URL of a GitHub token, for a private repository that you download instead of uploading its zip, such as `https://<vault>.vault.azure.net/secrets/<name>`. Blank means an anonymous download. | |
 | `environment` | `"cuplanner"` | 3 to 20 lowercase letters or digits. Every name the deployment creates starts from it, and it selects the state. | `--environment` |
 | `location` | `"swedencentral"` | The Azure region of the Foundry resources. | `--location` |
-| `model_capacity` | blank | Thousand tokens per minute of the model deployment. Blank means 200, or what is free when that is less (100 at least; the check says what is free), and a number sets it exactly and is never lowered. [Model and quota](deployment.md#model-and-quota). | `--model-capacity` |
+| `model_capacity` | blank | Thousand tokens per minute of the model deployment. Blank means 600, or what is free when that is less (200 at least; the check says what is free), and a number sets it exactly and is never lowered. [Model and quota](deployment.md#model-and-quota). | `--model-capacity` |
 | `fabric_capacity_name` | blank | The Fabric capacity on which the workspace is created. Blank means the only active capacity you can use; with several, the run stops and lists them, and you set this. | `--capacity-name` |
 | `workspace_name` | blank | The Fabric workspace that the app is deployed into. Blank means `AI Capacity Planner`. A workspace of that name that exists is **used as it is** (the app item is added to it or, when one of that name is there already, updated), so give another name for a second environment, or whenever that name is already taken in your tenant. | `--workspace-name` |
 | `fuam_workspace_id`, `fuam_model_id` | blank | The workspace and the id of the FUAM core semantic model, when it is not found by its name `FUAM_Core_SM`. They go together. | `--fuam-workspace-id`, `--fuam-model-id` |

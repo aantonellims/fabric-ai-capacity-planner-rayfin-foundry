@@ -28,7 +28,7 @@ test('the defaults are the ones the documentation gives, and a model that is kno
   assert.equal(options.location, 'swedencentral');
   assert.equal(options.model, 'gpt-6.1-terra');
   assert.equal(options.modelVersion, '2026-10-26');
-  assert.equal(options.modelCapacity, '200');
+  assert.equal(options.modelCapacity, '600');
   assert.equal(options.modelCapacityAuto, true, 'the default capacity may be lowered to the quota that is free');
   assert.equal(options.workspaceName, 'AI Capacity Planner');
   assert.equal(parse('--model-capacity', '150').modelCapacityAuto, false, 'a capacity that was asked for is never lowered');
@@ -94,7 +94,7 @@ test('options that cannot work together or are not in the shape Azure and Fabric
 test('the template is given a name only when one was chosen, and always the principal that gets the Azure AI User role', () => {
   const principal = { id: '66666666-6666-4666-8666-666666666666', type: 'User' };
   assert.deepEqual(azureParameters(parse(), principal), [
-    'environmentName=cuplanner', 'location=swedencentral', 'modelName=gpt-6.1-terra', 'modelVersion=2026-10-26', 'modelCapacity=200',
+    'environmentName=cuplanner', 'location=swedencentral', 'modelName=gpt-6.1-terra', 'modelVersion=2026-10-26', 'modelCapacity=600',
     `deployerPrincipalId=${principal.id}`, 'deployerPrincipalType=User',
   ]);
   const named = azureParameters(parse('--resource-group', 'rg-x', '--foundry-name', 'acct-x', '--foundry-project', 'proj-x', '--model-deployment', 'dep-x'), { id: principal.id, type: 'ServicePrincipal' });
@@ -121,13 +121,13 @@ test('a rerun keeps the capacity that is deployed, a capacity that was asked for
   const state = { azure: { modelCapacity: 120, modelDeploymentName: DEFAULT_MODEL } };
   assert.equal(rememberedCapacity(parse(), state), '120');
   assert.equal(rememberedCapacity(parse('--model-capacity', '300'), state), '300');
-  assert.equal(rememberedCapacity(parse(), {}), '200');
-  assert.equal(rememberedCapacity(parse('--model-deployment', 'other'), state), '200', 'a new model deployment is its own quota');
-  assert.equal(fittedCapacity(parse(), [{ id: 'quota', capacity: 150 }]), '150');
-  assert.equal(fittedCapacity(parse('--model-capacity', '300'), [{ id: 'quota', capacity: 150 }]), '300');
-  assert.equal(fittedCapacity(parse(), [{ id: 'quota' }, { id: 'tools', capacity: 5 }]), '200');
+  assert.equal(rememberedCapacity(parse(), {}), '600');
+  assert.equal(rememberedCapacity(parse('--model-deployment', 'other'), state), '600', 'a new model deployment is its own quota');
+  assert.equal(fittedCapacity(parse(), [{ id: 'quota', capacity: 250 }]), '250');
+  assert.equal(fittedCapacity(parse('--model-capacity', '300'), [{ id: 'quota', capacity: 250 }]), '300');
+  assert.equal(fittedCapacity(parse(), [{ id: 'quota' }, { id: 'tools', capacity: 5 }]), '600');
   const record = azureRecord(parse('--resource-group', 'rg-x'), { resourceGroupName: 'rg-x', projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p' }, 'tenant-1');
-  assert.deepEqual(record, { subscription: SUB, tenantId: 'tenant-1', resourceGroupName: 'rg-x', projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p', modelCapacity: 200, chosen: { resourceGroup: 'rg-x' } });
+  assert.deepEqual(record, { subscription: SUB, tenantId: 'tenant-1', resourceGroupName: 'rg-x', projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p', modelCapacity: 600, chosen: { resourceGroup: 'rg-x' } });
   assert.equal('chosen' in azureRecord(parse(), {}, 't'), false);
 });
 
