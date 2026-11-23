@@ -9,7 +9,7 @@ The deployment is two scripts that you can run on their own or together. **Every
 |---|---|---|
 | [`scripts/preflight.mjs`](../scripts/preflight.mjs) | 0 | Reads only. Checks the tools, the sign-ins, the permissions, the quota, the Fabric capacity and FUAM, and says how to fix what is missing |
 | [`scripts/provision.mjs`](../scripts/provision.mjs) | 1 | Azure and Microsoft Foundry: the resource group, the Foundry account, project and model deployment, the **Azure AI User** role of the person who deploys, then the three Skills and the agent `cu-planner-advisor` |
-| [`scripts/deploy-rayfin.mjs`](../scripts/deploy-rayfin.mjs) | 2 | The Fabric app: the workspace, FUAM found and written into the app as its connector, `rayfin up`, the secrets that tell the functions where the advisor is, the optional Capacity Events reader, and a check of the result |
+| [`scripts/deploy-rayfin.mjs`](../scripts/deploy-rayfin.mjs) | 2 | The Fabric app: the workspace, FUAM (looked up where you name it) written into the app as its connector, `rayfin up`, the secrets that tell the functions where the advisor is, the optional Capacity Events reader, and a check of the result |
 | [`scripts/deploy.mjs`](../scripts/deploy.mjs) | 1 + 2 | Both steps, in one command |
 | [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs) | | Only the Skills and the agent (step 1 runs it) |
 | [`scripts/smoke.mjs`](../scripts/smoke.mjs) | | Checks a deployed environment from the outside, with your own sign-ins (step 2 runs it) |
@@ -52,7 +52,7 @@ when the sign-in is in another tenant, instead of looking at the wrong one. It l
 |---|---|
 | The Azure resources | **Owner** of the subscription, or Contributor plus User Access Administrator: the deployment creates a resource group, a Foundry account and a model deployment, and **assigns a role** |
 | The Fabric app | A Fabric **capacity that is running** on which you can create a workspace (or contribute to the one you name) and a Rayfin app. A paused capacity cannot host the app and makes it unreachable |
-| FUAM | **Read** access to the core semantic model `FUAM_Core_SM` of [FUAM](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), deployed in the tenant with its pipelines run. The deployment finds it by name; the app reads it as each person who uses the app, so each of them needs the same (with a valid data-source credential on it) |
+| FUAM | **Read** access to the core semantic model `FUAM_Core_SM` of [FUAM](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), deployed in the tenant with its pipelines run. You name the workspace that holds it (`--fuam-workspace`): the deployment does not look for it by itself. The app reads it as each person who uses the app, so each of them needs the same (with a valid data-source credential on it) |
 | The Capacity Events accelerator (optional) | Administrator of its *Capacity Utilization* KQL database (the deployment gives a read-only service principal the *Viewer* role on it), and the right to create an app registration in Microsoft Entra (for example the *Application Developer* role). Nothing is created in Entra without `--capacity-events-uri` |
 | The app's functions | The person who deploys owns the app, and the functions run as that person: `fabricIq` and `listCapacities` need read access to the semantic models and `Capacity.Read.All` (without it `listCapacities` answers `no-permission` and the app falls back to asking), and the Fabric IQ and Power BI APIs must be open to that person. If a tenant setting blocks them, finding and profiling models fails and the app says why |
 | People who use the app | A Fabric account that can open the app, read access to FUAM's core model, and read access to the models they plan for |
@@ -73,21 +73,24 @@ git clone https://github.com/aantonellims/fabric-ai-capacity-planner-rayfin-foun
 cd fabric-ai-capacity-planner-rayfin-foundry
 az login          # add --tenant <tenant id> if you have several
 
-node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps
+node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps, and where your account can read FUAM_Core_SM
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure, Microsoft Foundry, the Skills and the agent
-node scripts/deploy-rayfin.mjs                                    # step 2: the Fabric app, created and deployed with rayfin up
+node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin` do the same, and `node scripts/deploy.mjs --subscription <id>` (or `npm run deploy -- --subscription <id>`) runs both steps in one command.
+`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>"`) runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1.
 Add `--what-if` to step 1 to preview the Azure part without creating anything.
+
+**FUAM has to be named.** `deploy.mjs` and `deploy-rayfin.mjs` stop at once, before any call to Azure or Fabric, when they are given neither `--fuam-workspace` nor `--skip-fuam`: nothing is looked for by itself, so a deployment cannot end up connected to a FUAM you did not choose.
+If you do not know where FUAM is, `node scripts/preflight.mjs` says in which workspaces your account can read `FUAM_Core_SM`; it only tells you, it picks nothing. [Keep FUAM recent](#keep-fuam-recent) says what to do about its data.
 
 | # | Phase | What happens | Who can do it |
 |---|---|---|---|
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](../README.md#prerequisites)) | You |
 | 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only (notebook: `mode = "check"`) | Anyone who can sign in |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription |
-| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
+| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app |
 
 ### Options
@@ -113,8 +116,9 @@ Every option is checked before anything is created; a wrong value or a combinati
 | `--workspace-id <guid>` | 2 | Deploy into an existing workspace instead of creating one. A rerun reuses the workspace recorded for the environment |
 | `--workspace-name <name>` | 2 | The workspace to create or reuse (default `AI Capacity Planner`) |
 | `--item-name <name>` | 2 | The name of the Rayfin app item (default `ai-capacity-planner`, or the one recorded) |
-| `--fuam-workspace-id <guid>`, `--fuam-model-id <guid>` | 2 | The workspace and the id of the FUAM core model, when it is not found by name. They go together |
-| `--skip-fuam` | 2 | Deploy without the connector to FUAM. Not with `--fuam-workspace-id` |
+| `--fuam-workspace <name or id>` | 2 | **Needed unless `--skip-fuam`.** The workspace that holds FUAM's core semantic model, by its name (any letter case) or its id. The deployment does not look for FUAM by itself, and stops before any call when this is missing. `node scripts/preflight.mjs` says where your account can read `FUAM_Core_SM` |
+| `--fuam-model <name or id>` | 2 | FUAM's core semantic model in that workspace, by name or id. Default `FUAM_Core_SM`. Needs `--fuam-workspace` |
+| `--skip-fuam` | 2 | Deploy without the connector to FUAM, instead of `--fuam-workspace`. Not with `--fuam-workspace` or `--fuam-model` |
 | `--capacity-metrics-workspace-id <guid>`, `--capacity-metrics-model-id <guid>` | 2 | Optional, and **not supported by Microsoft**: the Fabric Capacity Metrics model, to let the planner read it. They go together |
 | `--allowed-models <ids>` | 2 | Comma-separated model ids: the only models the app may read (the `ALLOWED_MODEL_IDS` secret) |
 | `--capacity-events-uri <url>`, `--capacity-events-database <name>`, `--service-principal <name>` | 2 | Connect the Capacity Events accelerator ([below](#connect-the-capacity-events-accelerator)). The database is `Capacity Utilization` unless named; the service principal is `sp-<environment>-capevents` unless named |
@@ -135,7 +139,7 @@ Everything is named from `--environment` unless you say otherwise. A name you ch
 node scripts/provision.mjs --subscription <id> --environment team --location westeurope --resource-group rg-planner --foundry-name aif-planner-team --foundry-project planner
 
 # Step 2: the capacity, by name, and the name of the workspace that is created on it
-node scripts/deploy-rayfin.mjs --environment team --capacity-name "My Capacity" --workspace-name "Capacity Planner (team)"
+node scripts/deploy-rayfin.mjs --environment team --capacity-name "My Capacity" --workspace-name "Capacity Planner (team)" --fuam-workspace "FUAM"
 ```
 
 To run a second environment, use another `--environment` in both steps **and** another workspace.
@@ -151,9 +155,9 @@ To run a second environment, use another `--environment` in both steps **and** a
 
 **Step 2, `deploy-rayfin.mjs`.**
 
-1. The prerequisite checks of the Fabric side: the sign-in, the capacity (or workspace), the Rayfin CLI, and FUAM.
+1. The prerequisite checks of the Fabric side: the sign-in, the capacity (or workspace), the Rayfin CLI, and FUAM (the workspace and model you named, found with your account).
 2. The workspace: the one you name, the one recorded for the environment, or one found by its name, or created on the capacity. A workspace that the deployment created is remembered as such, so that teardown can tell.
-3. FUAM and what the app reads: `FUAM_Core_SM` is found by name in the Fabric catalog (or taken from your ids), with its refresh pipeline `Load_Capacity_Metrics_E2E`. The ids are written into `rayfin/rayfin.yml` as the connector `fuamcore` (and `capacitymetrics`, when you named that model),
+3. FUAM and what the app reads: the workspace you named with `--fuam-workspace` is looked up (by its name, or taken from its id), and in it the model `FUAM_Core_SM` (or the one `--fuam-model` names), with FUAM's refresh pipeline `Load_Capacity_Metrics_E2E`. Nothing is searched for: when no workspace is named the deployment has already stopped. The ids are written into `rayfin/rayfin.yml` as the connector `fuamcore` (and `capacitymetrics`, when you named that model),
    and the ids of FUAM's workspace and pipeline into `packages/frontend/.env.production.local`, which only builds the link of step 2 of the planner to the pipeline.
 4. `rayfin up --dry-run`, then `rayfin up --yes`: creates or updates the app (web site, functions, connectors). The hosting URL that Rayfin adds to `rayfin.yml` is taken out again.
 5. The secrets, with `rayfin secret set <name> --stdin` (values are never printed): the Foundry project and agent, and what you asked for.
@@ -216,7 +220,7 @@ Run the same command again to update. What a rerun does:
 
 | You change | Run | Notes |
 |---|---|---|
-| The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment>` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused |
+| The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>"` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused. FUAM is named every time (or `--skip-fuam`) |
 | The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs`, then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published |
 | Anything in Azure (the model, the capacity, the region) | `node scripts/provision.mjs --subscription <id> --environment <environment>` with the new option | The names you chose and the capacity that is deployed are kept |
 | Everything | `node scripts/deploy.mjs --subscription <id>` | |
@@ -281,7 +285,7 @@ The planner reads FUAM and never refreshes it, so the load it shows is as recent
 - **It can stop before today.** After the run of 8 days, FUAM's newest reading was the last day in the calendar of the Capacity Metrics semantic model, the day of its last successful refresh, although that model held later readings (its refresh of the next day had failed). The cause was not investigated further: when FUAM stays behind after a run, look at the refresh history of that model too.
 - **Nothing runs it by itself.** In the tenant tested, `Load_Capacity_Metrics_E2E` and FUAM's main pipeline, `Load_FUAM_Data_E2E`, had no schedule. The planner does not start it (its functions run as the app's owner, so a button would let anyone who opens the app start a job as the owner): add a schedule to `Load_Capacity_Metrics_E2E`, with the parameters above, if you want the load to stay recent.
 
-The deployment finds FUAM by name and does not read its data, and it does not check the parameters, the schedule or the last run of its pipeline.
+The deployment looks FUAM up where you name it, and does not read its data, and it does not check the parameters, the schedule or the last run of its pipeline.
 
 ### The app is unreachable or loading fails with a capacity message
 
@@ -327,7 +331,10 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The preflight says the subscription is in another tenant than the default of the Azure CLI | An `az login` moved the default. `az account set --subscription <id>` (the message gives it), or `az login --tenant <tenant id>` |
 | The preflight says a Fabric capacity is `Inactive` | Resume it in the Azure portal, then run again |
 | The preflight says more than one capacity is active | Pass `--capacity-name <name>`, `--capacity-id <guid>` or `--workspace-id <guid>` (a terminal asks which instead) |
-| The preflight says no semantic model called `FUAM_Core_SM` is readable | FUAM is not deployed, is under another name, or this account cannot read its core model. Deploy FUAM, give `--fuam-workspace-id` and `--fuam-model-id`, or use `--skip-fuam` |
+| The deployment stops with `--fuam-workspace is needed`, or the preflight says that the workspace of FUAM is not given | The deployment does not look for FUAM by itself. Run `node scripts/preflight.mjs`: it says in which workspaces your account can read `FUAM_Core_SM`. Then give that workspace with `--fuam-workspace "<name>"`, or use `--skip-fuam` to deploy without FUAM |
+| The preflight says `No workspace called "<name>" is available to this account` | The name does not match a workspace that this account has a role in (any letter case is accepted, but not another spelling), or the account has no role in it. Give the name as the Fabric portal shows it, or the workspace's id (the GUID after `/groups/` in its address) |
+| The preflight says the workspace has no semantic model called `FUAM_Core_SM` | The core model has another name, or this account cannot read it. The message lists the workspace's semantic models: give the right one with `--fuam-model <name or id>`, or ask for read access. If the tenant has no FUAM, deploy it first ([fabric-toolbox](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring)) or use `--skip-fuam` |
+| The preflight says more than one workspace (or model) has the name | It lists their ids: give the id of the one you mean |
 | The preflight says a resource group exists and is not this deployment's | Choose another `--resource-group`: the deployment tags the group it uses, and teardown deletes that whole group |
 | The preflight says the Foundry name cannot be used | A Foundry account name must be unique across Azure, and a deleted account holds its name until it is purged: `az cognitiveservices account list-deleted`, then `az cognitiveservices account purge ...`, or choose another `--foundry-name` |
 | The preflight says the model quota is too low | The line says what is free. Use `--model-capacity <free>`, another `--location`, or ask for more quota in the Azure portal (*Quotas*) |
@@ -342,7 +349,7 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The smoke check says the advisor answered `not_configured` or `forbidden` | A new secret or role can take a few minutes to reach the functions or Foundry; the check asks again for up to six minutes. If it persists, run step 2 again |
 | An `az login` in another terminal broke a run | The scripts stop with the tenant and the command that fixes it. Go back to the right tenant and run the same command again: it continues where it stopped |
 | The app says the advisor is not connected to a Foundry agent | `FOUNDRY_PROJECT_ENDPOINT` is not set, or is not the address of a project. Run step 2 again |
-| Step 1 of the app says `This app is not connected to the FUAM model` | The app was deployed without FUAM (`--skip-fuam`, or no FUAM was found): the app has no connector for it. Type the numbers by hand (the link in step 1), or run step 2 again with FUAM's ids |
+| Step 1 of the app says `This app is not connected to the FUAM model` | The app was deployed without FUAM (`--skip-fuam`): the app has no connector for it. Type the numbers by hand (the link in step 1), or run step 2 again with `--fuam-workspace` |
 | The planner says FUAM is stale, or FUAM's pipeline fails with `Capacity Metrics data structure is not compatible or connection to capacity metrics is not possible` | Not a fault of the deployment: the pipeline's parameters are placeholders, its capacity is paused, or nothing schedules it. See [Keep FUAM recent](#keep-fuam-recent) |
 | The smoke check warns that the app did not accept the sign-in of the Rayfin CLI | `npx rayfin login status` shows another account or tenant than the one that deployed the app. Sign in again with `npx rayfin login --tenant <tenant id>` and run `node scripts/smoke.mjs` |
 | The first message to the Advisor takes up to a minute | Expected: the agent loads its three Skills |

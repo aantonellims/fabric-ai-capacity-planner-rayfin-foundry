@@ -19,16 +19,16 @@
 #
 # Every step can be run again, so run the notebook again to update. The full guide is `docs/deploy-from-notebook.md` in the repository.
 #
-# **Status.** This notebook has not been run in a Fabric workspace yet (its Python and the scripts it starts are tested without a cloud: see "What was tested" in the guide).
-# Start with `mode = "check"`, which creates nothing.
+# **Status.** This notebook was run in a Fabric workspace on 23 November 2026, in one tenant, and its Python and the scripts it starts are tested without a cloud: see "What was tested" in
+# the guide for what ran and what was not tried. Start with `mode = "check"`, which creates nothing.
 #
 # **Deploy in 5 steps**
 #
 # 1. **Check what you need** (the list is below, and in the README). This notebook uses the Python runtime (not Spark) and needs no lakehouse.
 # 2. **Get the project.** A public repository needs nothing: the notebook downloads it. For a private one, choose **Code, Download ZIP** on GitHub, open
 #    **Resources** in this notebook (the left pane), choose **Built-in** and upload the zip there.
-# 3. **Set the parameters** in the next cell: `subscription_id`, and for a private repository `source_zip = "builtin/<the name of the zip>"`. Leave
-#    `mode = "check"` the first time.
+# 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself) and, for a private
+#    repository, `source_zip = "builtin/<the name of the zip>"`. Leave `mode = "check"` the first time: it also tells where your account can read FUAM's core model.
 # 4. **Select Run all.** The notebook installs the tools it needs in this session and asks you to sign in: it prints a code and an address; open the
 #    address in a browser, enter the code and sign in. Read the result of the check. When it is clean, set `mode = "deploy"` and select **Run all** again.
 #    Plan for 15 to 25 minutes in all (an estimate, not yet measured for this project); keep this tab open while it runs.
@@ -38,15 +38,16 @@
 #
 # | `mode` | What it does | Creates something |
 # |---|---|---|
-# | `check` | The prerequisite checks of both steps (FUAM included) and a preview of the Azure part (`--what-if`). | no |
-# | `deploy` | The checks, then step 1, then step 2. | yes |
+# | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank) and a preview of the Azure part (`--what-if`). | no |
+# | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`. | yes |
 # | `update-agents` | Only the Foundry Skills and agent (`scripts/deploy-agents.mjs`). It needs the state of a deployment made in this session. | yes |
 # | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report and ends the run with it when everything passes, or with an error when something does not. | no |
 #
 # **What you need**
 #
 # - A Fabric capacity to run this notebook, and outbound internet access from it to GitHub, nodejs.org, PyPI and Microsoft services (the guide lists the addresses).
-# - **FUAM** (Fabric Unified Admin Monitoring) deployed in the tenant: the planner reads the capacity's load from its core semantic model, `FUAM_Core_SM`.
+# - **FUAM** (Fabric Unified Admin Monitoring) deployed in the tenant: the planner reads the capacity's load from its core semantic model, `FUAM_Core_SM`. Name the workspace that holds it in
+#   `fuam_workspace` (and the model in `fuam_model` when it is not called `FUAM_Core_SM`); to deploy without FUAM, set `skip_fuam = True`.
 # - For the account that signs in: Owner of the Azure subscription (or Contributor with User Access Administrator), and an active Fabric capacity on which it can create a
 #   workspace and a Rayfin app, with read access to FUAM's core model. Enough model quota in the region.
 # - For the optional connection to the Capacity Events accelerator (`capacity_events_uri`): administrator of its KQL database, and permission to create a Microsoft Entra
@@ -68,7 +69,7 @@
 # would be owned by the service principal.
 
 # %% tags=["parameters"]
-# Edit these values, then select Run all. Only mode, subscription_id and, for a private repository, source_zip need your attention at first.
+# Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace and, for a private repository, source_zip need your attention at first.
 
 # ---- What to do ---------------------------------------------------------------------------------------------------------------------------
 mode = "check"                  # "check" (reads only), "deploy", "update-agents" or "selftest"
@@ -88,9 +89,9 @@ fabric_capacity_name = ""       # blank: the only active Fabric capacity you can
 workspace_name = ""             # blank: the workspace "AI Capacity Planner" (created when it does not exist, used as it is when it does); name another one for a second environment
 
 # ---- What the planner reads ---------------------------------------------------------------------------------------------------------------
-fuam_workspace_id = ""          # blank: the core model FUAM_Core_SM is found by name; give the workspace and model ids when FUAM is deployed under another name
-fuam_model_id = ""              # the id of the FUAM core semantic model (with fuam_workspace_id)
-skip_fuam = False               # True deploys without the FUAM connector (the app then reads the Capacity Metrics model, if you connect it, or takes numbers by hand)
+fuam_workspace = ""             # needed to deploy, unless skip_fuam: the name (or id) of the workspace that holds FUAM's core semantic model. Left blank, mode "check" says where your account can read it
+fuam_model = "FUAM_Core_SM"     # the name (or id) of FUAM's core semantic model in that workspace; blank means FUAM_Core_SM
+skip_fuam = False               # True deploys without the FUAM connector, instead of fuam_workspace (the app then reads the Capacity Metrics model, if you connect it, or takes numbers by hand)
 capacity_metrics_workspace_id = ""   # optional, and not supported by Microsoft: the workspace of the Fabric Capacity Metrics model, to let the planner read it
 capacity_metrics_model_id = ""  # the id of the Capacity Metrics semantic model (with capacity_metrics_workspace_id)
 capacity_events_uri = ""        # optional: the query address of the "Capacity Utilization" KQL database of the Capacity Events accelerator (lets the planner read the cost of its test queries)
@@ -477,7 +478,7 @@ REACHABILITY = [
     ("Microsoft Foundry", "https://ai.azure.com/"),
 ]
 PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model_capacity",
-                   "fabric_capacity_name", "workspace_name", "fuam_workspace_id", "fuam_model_id", "capacity_metrics_workspace_id", "capacity_metrics_model_id",
+                   "fabric_capacity_name", "workspace_name", "fuam_workspace", "fuam_model", "capacity_metrics_workspace_id", "capacity_metrics_model_id",
                    "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "foundry_endpoint", "source_zip",
                    "sp_client_id_secret", "sp_client_secret_secret")
 # The options of the project's scripts that a parameter sets: (parameter, option, the scripts that take it). An empty parameter leaves the option out.
@@ -488,8 +489,8 @@ VALUE_OPTIONS = [
     ("model_capacity", "--model-capacity", ("preflight", "provision")),
     ("fabric_capacity_name", "--capacity-name", ("preflight", "deploy-rayfin")),
     ("workspace_name", "--workspace-name", ("deploy-rayfin",)),
-    ("fuam_workspace_id", "--fuam-workspace-id", ("preflight", "deploy-rayfin")),
-    ("fuam_model_id", "--fuam-model-id", ("preflight", "deploy-rayfin")),
+    ("fuam_workspace", "--fuam-workspace", ("preflight", "deploy-rayfin")),
+    ("fuam_model", "--fuam-model", ("preflight", "deploy-rayfin")),
     ("capacity_metrics_workspace_id", "--capacity-metrics-workspace-id", ("deploy-rayfin",)),
     ("capacity_metrics_model_id", "--capacity-metrics-model-id", ("deploy-rayfin",)),
     ("capacity_events_uri", "--capacity-events-uri", ("preflight", "deploy-rayfin")),
@@ -569,13 +570,17 @@ def read_parameters(values):
         problems.append("location must be an Azure region name such as swedencentral")
     if p["model_capacity"] and not re.fullmatch(r"[1-9][0-9]*", p["model_capacity"]):
         problems.append("model_capacity must be blank or a whole number greater than 0")
-    for name in ("fuam_workspace_id", "fuam_model_id", "capacity_metrics_workspace_id", "capacity_metrics_model_id"):
+    for name in ("capacity_metrics_workspace_id", "capacity_metrics_model_id"):
         if p[name] and not GUID.match(p[name]):
             problems.append(f"{name} must be a GUID")
-    if bool(p["fuam_workspace_id"]) != bool(p["fuam_model_id"]):
-        problems.append("fuam_workspace_id and fuam_model_id go together")
-    if p["skip_fuam"] and p["fuam_workspace_id"]:
-        problems.append("skip_fuam cannot be combined with fuam_workspace_id")
+    for name in ("fuam_workspace", "fuam_model"):
+        if len(p[name]) > 256 or not p[name].isprintable():
+            problems.append(f"{name} must be a name of at most 256 characters, or an id")
+    if p["skip_fuam"] and p["fuam_workspace"]:
+        problems.append("skip_fuam cannot be combined with fuam_workspace: use one of them")
+    if p["mode"] == "deploy" and not p["skip_fuam"] and not p["fuam_workspace"]:
+        problems.append("mode deploy needs fuam_workspace, the name (or id) of the workspace that holds FUAM's core semantic model: the deployment does not look for FUAM by itself. "
+                        'Run mode = "check" to see where your account can read it, or set skip_fuam = True to deploy without FUAM')
     if bool(p["capacity_metrics_workspace_id"]) != bool(p["capacity_metrics_model_id"]):
         problems.append("capacity_metrics_workspace_id and capacity_metrics_model_id go together")
     if p["capacity_events_uri"] and not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*\.kusto\.fabric\.microsoft\.com/?", p["capacity_events_uri"], re.IGNORECASE):
@@ -603,6 +608,8 @@ def read_parameters(values):
         problems.append("signing in with a service principal needs tenant_id")
     if problems:
         raise ValueError("Fix the parameters cell:\n- " + "\n- ".join(problems))
+    if p["skip_fuam"] or not p["fuam_workspace"]:
+        p["fuam_model"] = ""    # a model is named only inside the workspace that holds it: the scripts refuse a model on its own
     return p
 
 

@@ -6,7 +6,7 @@
 //     1. Azure: resource group, Microsoft Foundry account + project + model deployment, and the Azure AI User role of the person who deploys (infra/main.bicep)
 //     2. Foundry: the three versioned Skills and the agent cu-planner-advisor on the Microsoft Copilot harness (scripts/deploy-agents.mjs)
 //   Step 2, scripts/deploy-rayfin.mjs: the Fabric app, created and deployed with the Rayfin CLI
-//     3. Fabric: workspace on your capacity; FUAM, the default source of the planner, found and written into rayfin/rayfin.yml as the connector it reads
+//     3. Fabric: workspace on your capacity; FUAM, the default source of the planner, looked up where you say it is (--fuam-workspace, or --skip-fuam) and written into rayfin/rayfin.yml as the connector it reads
 //     4. Rayfin: `rayfin up` creates and deploys the app (web site, functions, connectors)
 //     5. Rayfin secrets: the Foundry project and agent the functions call and, when you name the Capacity Events accelerator, its read-only reader (a service principal)
 //     6. A check of the deployed app (scripts/smoke.mjs)
@@ -21,7 +21,7 @@ import { nameProblems } from './lib/names.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from './lib/model.mjs';
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
-import { describeSemanticModel, discoverFuamModel, findRefreshPipeline, frontendEnvText } from './lib/fuam.mjs';
+import { FUAM_MODEL_NAME, FUAM_NOT_GIVEN, describeSemanticModel, findFuam, findRefreshPipeline, frontendEnvText } from './lib/fuam.mjs';
 import { CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, capacityEventsProblems, connectCapacityEvents, ensureReaderApp } from './lib/capacity-events.mjs';
 import { describeCapacity, eligibleCapacities, findCapacityByName, formatChecks, listCapacities, ownsResourceGroup, pickCapacity, runPreflight } from './preflight.mjs';
 
@@ -43,7 +43,7 @@ export const PHASES = {
 
 // Options that belong to one step only. Each step refuses the other's and says which script takes it; deploy.mjs accepts both.
 export const STEP_ONE_OPTIONS = ['location', 'model', 'model-version', 'model-capacity', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'what-if'];
-export const STEP_TWO_OPTIONS = ['capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace-id', 'fuam-model-id', 'skip-fuam', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id',
+export const STEP_TWO_OPTIONS = ['capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace', 'fuam-model', 'skip-fuam', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id',
   'allowed-models', 'capacity-events-uri', 'capacity-events-database', 'service-principal', 'foundry-endpoint', 'skip-smoke', 'rayfin-login'];
 
 const OPTION_HELP = {
@@ -54,9 +54,9 @@ const OPTION_HELP = {
   'workspace-id': ['--workspace-id <guid>', 'Deploy into an existing Fabric workspace instead of creating one.'],
   'workspace-name': ['--workspace-name <name>', `Name of the workspace to create/reuse (default "${DEFAULT_WORKSPACE_NAME}").`],
   'item-name': ['--item-name <name>', `Name of the Rayfin app item in the workspace (default "${DEFAULT_ITEM_NAME}", or the one recorded for the environment).`],
-  'fuam-workspace-id': ['--fuam-workspace-id <guid>', 'The workspace of FUAM, when its core model is not found by name (FUAM_Core_SM). Needs --fuam-model-id.'],
-  'fuam-model-id': ['--fuam-model-id <guid>', 'The id of the FUAM core semantic model. Needs --fuam-workspace-id.'],
-  'skip-fuam': ['--skip-fuam', 'Deploy without the FUAM connector. The planner then reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'],
+  'fuam-workspace': ['--fuam-workspace <name|id>', 'The workspace that holds FUAM\'s core semantic model, by its name (any letter case) or its id. Needed unless --skip-fuam: the deployment does not look for FUAM by itself.\nnode scripts/preflight.mjs shows where this account can read FUAM_Core_SM.'],
+  'fuam-model': ['--fuam-model <name|id>', `FUAM's core semantic model in that workspace, by its name or its id (default "${FUAM_MODEL_NAME}"). Needs --fuam-workspace.`],
+  'skip-fuam': ['--skip-fuam', 'Deploy without the FUAM connector, instead of --fuam-workspace. The planner then reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'],
   'capacity-metrics-workspace-id': ['--capacity-metrics-workspace-id <guid>', 'Optional, and not supported by Microsoft: the workspace of the Fabric Capacity Metrics model, to let the planner read it. Needs --capacity-metrics-model-id.'],
   'capacity-metrics-model-id': ['--capacity-metrics-model-id <guid>', 'The id of the Capacity Metrics semantic model. Needs --capacity-metrics-workspace-id.'],
   'allowed-models': ['--allowed-models <ids>', 'Comma-separated semantic model ids: the only models the app may read (the ALLOWED_MODEL_IDS secret). Not set unless you give it.'],
@@ -83,12 +83,13 @@ const OPTION_HELP = {
 
 const HELP_LAYOUT = {
   all: {
-    usage: 'Usage: node scripts/deploy.mjs --subscription <id> [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy -- --subscription <id> [options]',
+    usage: 'Usage: node scripts/deploy.mjs --subscription <id> (--fuam-workspace <name|id> | --skip-fuam) [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy -- --subscription <id> --fuam-workspace <name|id> [options]',
     about: 'Both steps in order: step 1 (scripts/provision.mjs: Azure and Microsoft Foundry), then step 2 (scripts/deploy-rayfin.mjs: the Fabric app, created and deployed with\nthe Rayfin CLI). Each step can also be run on its own.',
     sections: [
       ['Required', ['subscription']],
+      ['FUAM, what the planner reads (give its workspace, or deploy without it)', ['fuam-workspace', 'fuam-model', 'skip-fuam']],
       ['Fabric target (one of; with none, the only active Fabric capacity you can use is picked, and with several a terminal asks which)', ['capacity-id', 'capacity-name', 'workspace-id']],
-      ['Options', ['workspace-name', 'item-name', 'fuam-workspace-id', 'fuam-model-id', 'skip-fuam', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri', 'capacity-events-database',
+      ['Options', ['workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri', 'capacity-events-database',
         'service-principal', 'environment', 'location', 'model', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-rayfin', 'skip-smoke', 'rayfin-login', 'skip-preflight', 'what-if']],
     ],
   },
@@ -101,11 +102,12 @@ const HELP_LAYOUT = {
     ],
   },
   rayfin: {
-    usage: 'Usage: node scripts/deploy-rayfin.mjs [--environment <name>] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy:rayfin -- [options]',
+    usage: 'Usage: node scripts/deploy-rayfin.mjs (--fuam-workspace <name|id> | --skip-fuam) [--environment <name>] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy:rayfin -- --fuam-workspace <name|id> [options]',
     about: 'Step 2 of 2. Creates and deploys the Fabric app with the Rayfin CLI (rayfin up): workspace, protected web site, functions and the connector to FUAM. Then it sets the Rayfin\nsecrets (the Foundry project and agent the functions call, and the Capacity Events reader when you name the accelerator) from what step 1 (scripts/provision.mjs) recorded in\ninfra/.deployment/<environment>/state.json, so use the same --environment as in step 1.',
     sections: [
+      ['FUAM, what the planner reads (give its workspace, or deploy without it)', ['fuam-workspace', 'fuam-model', 'skip-fuam']],
       ['Fabric target (one of; with none, the workspace recorded for the environment, or else the only active capacity you can use, and with several a terminal asks which)', ['capacity-id', 'capacity-name', 'workspace-id']],
-      ['Options', ['environment', 'subscription-step-two', 'workspace-name', 'item-name', 'fuam-workspace-id', 'fuam-model-id', 'skip-fuam', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri',
+      ['Options', ['environment', 'subscription-step-two', 'workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri',
         'capacity-events-database', 'service-principal', 'foundry-endpoint', 'skip-smoke', 'rayfin-login', 'skip-preflight']],
     ],
   },
@@ -137,7 +139,7 @@ export function parseArgs(argv, phase = 'all') {
   // modelCapacityAuto: no --model-capacity was given, so the default is only what is asked for first; the prerequisite checks may lower it to the quota that is free.
   const options = { environment: DEFAULT_ENVIRONMENT, location: 'swedencentral', model: DEFAULT_MODEL, modelCapacity: String(DEFAULT_CAPACITY), modelCapacityAuto: true, workspaceName: DEFAULT_WORKSPACE_NAME };
   const flags = new Set(['skip-azure', 'skip-agents', 'skip-rayfin', 'skip-fuam', 'skip-smoke', 'skip-preflight', 'rayfin-login', 'what-if', 'help']);
-  const values = new Set(['subscription', 'capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace-id', 'fuam-model-id', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models',
+  const values = new Set(['subscription', 'capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace', 'fuam-model', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models',
     'capacity-events-uri', 'capacity-events-database', 'service-principal', 'foundry-endpoint', 'environment', 'location', 'model', 'model-version', 'model-capacity', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -159,15 +161,17 @@ export function parseArgs(argv, phase = 'all') {
   return options;
 }
 
-// What is wrong with the combination of options, one sentence each. Checked before any cloud call.
-export function optionProblems(options) {
+// What is wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM.
+export function optionProblems(options, phase = 'all') {
   const problems = [...nameProblems(options), ...capacityEventsProblems(options)];
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) problems.push('--environment must be 3-20 lowercase letters or digits.');
   if (options.capacityId && options.capacityName) problems.push('Give --capacity-id or --capacity-name, not both.');
-  if (Boolean(options.fuamWorkspaceId) !== Boolean(options.fuamModelId)) problems.push('--fuam-workspace-id and --fuam-model-id go together.');
-  if (options.skipFuam && options.fuamWorkspaceId) problems.push('--skip-fuam cannot be combined with --fuam-workspace-id.');
+  const given = (value) => String(value ?? '').trim() !== '';
+  if (options.skipFuam && (given(options.fuamWorkspace) || given(options.fuamModel))) problems.push('--skip-fuam cannot be combined with --fuam-workspace or --fuam-model.');
+  else if (given(options.fuamModel) && !given(options.fuamWorkspace)) problems.push('--fuam-model needs --fuam-workspace.');
+  else if (phase !== 'provision' && !options.skipRayfin && !options.whatIf && !options.skipFuam && !given(options.fuamWorkspace)) problems.push(FUAM_NOT_GIVEN);
   if (Boolean(options.capacityMetricsWorkspaceId) !== Boolean(options.capacityMetricsModelId)) problems.push('--capacity-metrics-workspace-id and --capacity-metrics-model-id go together.');
-  for (const [flag, value] of [['--fuam-workspace-id', options.fuamWorkspaceId], ['--fuam-model-id', options.fuamModelId], ['--capacity-metrics-workspace-id', options.capacityMetricsWorkspaceId], ['--capacity-metrics-model-id', options.capacityMetricsModelId]]) {
+  for (const [flag, value] of [['--capacity-metrics-workspace-id', options.capacityMetricsWorkspaceId], ['--capacity-metrics-model-id', options.capacityMetricsModelId]]) {
     if (value !== undefined && !GUID.test(value)) problems.push(`${flag} "${value}" is not a GUID.`);
   }
   if (options.allowedModels !== undefined && !options.allowedModels.split(',').every((id) => GUID.test(id.trim()))) problems.push('--allowed-models must be semantic model ids (GUIDs) separated by commas.');
@@ -355,19 +359,17 @@ export async function resolveWorkspace(options, state, { assertTenant = () => {}
   return workspace;
 }
 
-// What the planner reads, found in the tenant: FUAM (the default source, unless --skip-fuam) and, when asked, the Capacity Metrics model. Returns the connectors to declare.
+// What the planner reads, looked up in the tenant: FUAM (the default source, where --fuam-workspace says it is, unless --skip-fuam) and, when asked, the Capacity Metrics model.
+// Returns the connectors to declare. FUAM is never looked for without being named: a deployment that does not say where it is stops here, as it does before any call.
 export async function resolveSources(options, deps = {}) {
   const request = deps.fabric ?? fabric;
   const say = deps.log ?? log;
   const sources = {};
   if (!options.skipFuam) {
-    let fuam;
-    if (options.fuamWorkspaceId) fuam = await describeSemanticModel(options.fuamWorkspaceId, options.fuamModelId, request);
-    else {
-      const picked = await discoverFuamModel(request);
-      if (!picked.fuam) throw new Error(picked.reason);
-      fuam = picked.fuam;
-    }
+    if (!String(options.fuamWorkspace ?? '').trim()) throw new Error(FUAM_NOT_GIVEN);
+    const found = await findFuam(options, request);
+    if (!found.model) throw new Error(`${found.reason}\nCheck --fuam-workspace and --fuam-model (node scripts/preflight.mjs shows where this account can read ${FUAM_MODEL_NAME}), or use --skip-fuam to deploy without FUAM.`);
+    const fuam = found.model;
     const pipelineId = await findRefreshPipeline(fuam.workspaceId, request);
     sources.fuam = { ...fuam, pipelineId };
     say(`FUAM: ${fuam.modelName} in "${fuam.workspaceName}"${pipelineId ? ', with its refresh pipeline for the link of step 2' : ' (its refresh pipeline Load_Capacity_Metrics_E2E was not found: the app will say which pipeline to run instead of linking to it)'}.`);
@@ -417,7 +419,7 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
     saveState(options.environment, state);
   }
 
-  step('Finding what the planner reads (FUAM) and writing it into the app');
+  step('Looking up what the planner reads (FUAM) and writing it into the app');
   const sources = await resolveSources(options);
   state.fuam = sources.fuam;
   state.capacityMetrics = sources.capacityMetrics;
@@ -495,7 +497,8 @@ export function nextStepAfterProvision(options) {
   return [
     `\nDone. Azure and Microsoft Foundry are provisioned for the environment "${options.environment}"; what step 2 needs is recorded in infra/.deployment/${options.environment}/state.json.`,
     '\nNext, create and deploy the Fabric app with the Rayfin CLI (rayfin up), then set its secrets:',
-    `  node scripts/deploy-rayfin.mjs${flag}`,
+    `  node scripts/deploy-rayfin.mjs${flag} --fuam-workspace <name or id>`,
+    'Name the workspace that holds FUAM (node scripts/preflight.mjs shows where this account can read its core model), or use --skip-fuam to deploy without FUAM.',
     'Add --capacity-name <name> or --capacity-id <guid> to create the workspace on a capacity you choose, or --workspace-id <guid> to deploy into a workspace you already have.',
   ];
 }
@@ -522,7 +525,7 @@ export function summaryLines(options, result) {
 export async function runDeployment(argv, phase = 'all') {
   const options = parseArgs(argv, phase);
   if (options.help || (phase !== 'rayfin' && !options.subscription)) { console.log(helpText(phase)); process.exitCode = options.help ? 0 : 1; return; }
-  const problems = optionProblems(options);
+  const problems = optionProblems(options, phase);
   if (problems.length) throw new Error(problems.join('\n'));
   // A model the scripts do not know by name needs its version: Azure would refuse it only after the run began.
   if (phase !== 'rayfin' && !options.modelVersion) {

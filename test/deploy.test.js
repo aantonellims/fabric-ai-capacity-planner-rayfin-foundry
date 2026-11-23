@@ -10,6 +10,7 @@ import {
   nextStepAfterProvision, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv,
 } from '../scripts/deploy.mjs';
 import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
+import { FUAM_NOT_GIVEN } from '../scripts/lib/fuam.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -34,7 +35,8 @@ test('the defaults are the ones the documentation gives, and a model that is kno
   assert.equal(parse('--model-capacity', '150').modelCapacityAuto, false, 'a capacity that was asked for is never lowered');
   assert.equal(parse('--model', 'another-model').modelVersion, undefined, 'a model the scripts do not know needs --model-version');
   assert.equal(parse('--model', 'another-model', '--model-version', '1').modelVersion, '1');
-  assert.deepEqual(optionProblems(parse()), []);
+  assert.deepEqual(optionProblems(parse('--skip-fuam')), []);
+  assert.deepEqual(optionProblems(parse()), [FUAM_NOT_GIVEN], 'FUAM has to be named: nothing is looked for by itself');
 });
 
 test('an unknown option, a missing value and a stray argument are refused with their name', () => {
@@ -70,13 +72,11 @@ test('every option the help shows is accepted by the step it is shown for', () =
 });
 
 test('options that cannot work together or are not in the shape Azure and Fabric accept are found before anything is created', () => {
-  const problems = (...args) => optionProblems(parse(...args)).join('\n');
+  // The options of a run that names FUAM, unless a test says otherwise: without a FUAM option every run is refused (the test after this one).
+  const problems = (...args) => optionProblems(parse('--fuam-workspace', 'FUAM', ...args)).join('\n');
   assert.match(problems('--environment', 'Bad_Name'), /--environment must be 3-20 lowercase/);
   assert.match(problems('--capacity-id', CAP, '--capacity-name', 'x'), /not both/);
-  assert.match(problems('--fuam-workspace-id', WS), /go together/);
-  assert.match(problems('--skip-fuam', '--fuam-workspace-id', WS, '--fuam-model-id', MODEL), /--skip-fuam cannot be combined/);
   assert.match(problems('--capacity-metrics-model-id', MODEL), /go together/);
-  assert.match(problems('--fuam-workspace-id', 'nope', '--fuam-model-id', MODEL), /--fuam-workspace-id "nope" is not a GUID/);
   assert.match(problems('--workspace-id', 'nope'), /--workspace-id "nope" is not a GUID/);
   assert.match(problems('--allowed-models', `${MODEL},nope`), /--allowed-models must be semantic model ids/);
   assert.equal(problems('--allowed-models', `${MODEL}, ${WS}`), '');
@@ -88,6 +88,27 @@ test('options that cannot work together or are not in the shape Azure and Fabric
   assert.equal(problems('--capacity-events-uri', 'https://abc-123.z4.kusto.fabric.microsoft.com'), '');
   assert.match(problems('--resource-group', 'bad name'), /--resource-group "bad name" is not a valid name/);
   assert.match(problems('--foundry-name', 'Upper'), /--foundry-name "Upper" is not a valid name/);
+});
+
+test('a run that does not say where FUAM is is refused before anything is called, unless it goes without FUAM or never reaches step 2', () => {
+  const bare = (...args) => optionProblems(parse(...args)).join('\n');
+  assert.equal(bare(), FUAM_NOT_GIVEN);
+  assert.equal(bare('--fuam-workspace', 'FUAM'), '', 'a name is enough: the model is FUAM_Core_SM unless --fuam-model says otherwise');
+  assert.equal(bare('--fuam-workspace', WS, '--fuam-model', MODEL), '', 'ids do as well as names');
+  assert.equal(bare('--skip-fuam'), '');
+  assert.equal(bare('--fuam-workspace', '  '), FUAM_NOT_GIVEN, 'a blank value is no value');
+  assert.match(bare('--skip-fuam', '--fuam-workspace', 'FUAM'), /--skip-fuam cannot be combined with --fuam-workspace or --fuam-model/);
+  assert.match(bare('--skip-fuam', '--fuam-model', 'FUAM_Core_SM'), /--skip-fuam cannot be combined/);
+  assert.equal(bare('--fuam-model', 'FUAM_Core_SM'), '--fuam-model needs --fuam-workspace.');
+  // Only step 2 reads FUAM.
+  assert.equal(bare('--skip-rayfin'), '', 'a run that stops before the Fabric app does not need it');
+  assert.equal(bare('--what-if'), '', 'a preview of the Azure part does not need it');
+  assert.deepEqual(optionProblems(parseArgs(['--subscription', SUB], 'provision'), 'provision'), []);
+  assert.deepEqual(optionProblems(parseArgs([], 'rayfin'), 'rayfin'), [FUAM_NOT_GIVEN], 'step 2 on its own needs it');
+  assert.deepEqual(optionProblems(parseArgs(['--skip-fuam'], 'rayfin'), 'rayfin'), []);
+  assert.deepEqual(optionProblems(parseArgs(['--fuam-workspace', 'FUAM'], 'rayfin'), 'rayfin'), []);
+  assert.throws(() => parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM'], 'provision'), /belongs to step 2/);
+  assert.throws(() => parseArgs(['--fuam-workspace-id', WS, '--fuam-model-id', MODEL], 'rayfin'), /Unknown option: --fuam-workspace-id/, 'the options that took the ids are gone');
 });
 
 // ---------- Azure ----------
@@ -241,9 +262,11 @@ test('a workspace is recorded as soon as it is known, and one the deployment cre
 });
 
 // ---------- what the app reads ----------
-function sourcesFabric({ models = [{ type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } }], pipelines = [{ displayName: 'Load_Capacity_Metrics_E2E', id: PIPE }] } = {}) {
+function sourcesFabric({ models = [{ type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL }], pipelines = [{ displayName: 'Load_Capacity_Metrics_E2E', id: PIPE }] } = {}, asked = []) {
   return async (method, route) => {
-    if (method === 'POST' && route === '/catalog/search') return { status: 200, json: { value: models } };
+    asked.push(`${method} ${route}`);
+    if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }, { id: CAP, displayName: 'Sales' }] } };
+    if (route === `/workspaces/${WS}/items?type=SemanticModel`) return { status: 200, json: { value: models } };
     if (route.startsWith(`/workspaces/${WS}/items?type=DataPipeline`)) return { status: 200, json: { value: pipelines } };
     if (route === `/workspaces/${WS}`) return { status: 200, json: { displayName: 'FUAM' } };
     if (route === `/workspaces/${WS}/items/${MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'FUAM_Core_SM' } };
@@ -251,19 +274,25 @@ function sourcesFabric({ models = [{ type: 'SemanticModel', displayName: 'FUAM_C
   };
 }
 
-test('FUAM is found by the name of its core model, with the pipeline that refreshes it, or named by its ids, or left out', async () => {
+test('FUAM is looked up where the options say it is, with the pipeline that refreshes it, by names or by ids, or left out, and it is never looked for when it is not named', async () => {
   const said = [];
-  const found = await resolveSources(parse(), { fabric: sourcesFabric(), log: (line) => said.push(line) });
-  assert.deepEqual(found.fuam, { workspaceId: WS, workspaceName: 'FUAM', modelId: MODEL, modelName: 'FUAM_Core_SM', pipelineId: PIPE });
+  const asked = [];
+  const found = await resolveSources(parse('--fuam-workspace', 'FUAM'), { fabric: sourcesFabric({}, asked), log: (line) => said.push(line) });
+  assert.deepEqual(found.fuam, { workspaceId: WS, workspaceName: 'FUAM', modelId: MODEL, modelName: 'FUAM_Core_SM', pipelineId: PIPE }, 'FUAM_Core_SM, in the workspace that was named');
   assert.equal(found.capacityMetrics, undefined);
   assert.match(said.join('\n'), /FUAM: FUAM_Core_SM in "FUAM", with its refresh pipeline/);
+  assert.ok(!asked.some((route) => route.includes('/catalog/search')), 'the catalog is not searched');
 
-  const noPipeline = await resolveSources(parse(), { fabric: sourcesFabric({ pipelines: [] }), log: (line) => said.push(line) });
+  const noPipeline = await resolveSources(parse('--fuam-workspace', 'FUAM'), { fabric: sourcesFabric({ pipelines: [] }), log: (line) => said.push(line) });
   assert.equal(noPipeline.fuam.pipelineId, undefined);
   assert.match(said.at(-1), /Load_Capacity_Metrics_E2E was not found/);
 
-  const byIds = await resolveSources(parse('--fuam-workspace-id', WS, '--fuam-model-id', MODEL), { fabric: sourcesFabric({ models: [] }), log: quiet });
-  assert.equal(byIds.fuam.modelId, MODEL, 'ids given are used without a search');
+  const askedByIds = [];
+  const byIds = await resolveSources(parse('--fuam-workspace', WS, '--fuam-model', MODEL), { fabric: sourcesFabric({ models: [] }, askedByIds), log: quiet });
+  assert.equal(byIds.fuam.modelId, MODEL, 'ids given are used as they are');
+  assert.ok(!askedByIds.includes('GET /workspaces') && !askedByIds.some((route) => route.includes('type=SemanticModel')), 'nothing is listed when ids are given');
+  const renamed = await resolveSources(parse('--fuam-workspace', 'FUAM', '--fuam-model', 'fuam_core_sm'), { fabric: sourcesFabric(), log: quiet });
+  assert.equal(renamed.fuam.modelId, MODEL, 'a model name is matched whatever its letter case');
 
   const skipped = await resolveSources(parse('--skip-fuam'), { fabric: sourcesFabric(), log: (line) => said.push(line) });
   assert.deepEqual(skipped, {});
@@ -273,8 +302,13 @@ test('FUAM is found by the name of its core model, with the pipeline that refres
   assert.equal(withMetrics.capacityMetrics.modelName, 'FUAM_Core_SM');
   assert.match(said.at(-1), /a source that Microsoft does not support/);
 
-  await assert.rejects(() => resolveSources(parse(), { fabric: sourcesFabric({ models: [] }), log: quiet }), /No semantic model called FUAM_Core_SM is readable.*--skip-fuam/s);
-  await assert.rejects(() => resolveSources(parse('--fuam-workspace-id', MODEL, '--fuam-model-id', MODEL), { fabric: sourcesFabric(), log: quiet }), /is not available to this account/);
+  const notNamed = [];
+  await assert.rejects(() => resolveSources(parse(), { fabric: sourcesFabric({}, notNamed), log: quiet }), /--fuam-workspace is needed.*does not look for FUAM by itself.*--skip-fuam/s);
+  assert.deepEqual(notNamed, [], 'a run that does not say where FUAM is asks Fabric nothing');
+  await assert.rejects(() => resolveSources(parse('--fuam-workspace', 'FUAM'), { fabric: sourcesFabric({ models: [] }), log: quiet }),
+    /The workspace "FUAM" has no semantic model called "FUAM_Core_SM".*Check --fuam-workspace and --fuam-model.*--skip-fuam/s);
+  await assert.rejects(() => resolveSources(parse('--fuam-workspace', 'Nowhere'), { fabric: sourcesFabric(), log: quiet }), /No workspace called "Nowhere" is available to this account/);
+  await assert.rejects(() => resolveSources(parse('--fuam-workspace', MODEL, '--fuam-model', MODEL), { fabric: sourcesFabric(), log: quiet }), /is not available to this account/);
 });
 
 test('the frontend is told where FUAM is refreshed in a file git does not track, and the file goes when there is no FUAM', () => {
@@ -319,8 +353,8 @@ test('what a run ends with tells where the app is, what it is connected to and h
   assert.match(text, /read access to FUAM's core semantic model/);
   assert.doesNotMatch(other, /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
   assert.match(other, /read access to the models they plan for\. Without FUAM the app takes the capacity's load typed by hand/);
-  assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team/);
-  assert.match(nextStepAfterProvision(parse()).join('\n'), /node scripts\/deploy-rayfin\.mjs\n/);
+  assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team --fuam-workspace <name or id>/);
+  assert.match(nextStepAfterProvision(parse()).join('\n'), /node scripts\/deploy-rayfin\.mjs --fuam-workspace <name or id>\n.*--skip-fuam/);
 });
 
 // ---------- the scripts, as they are started ----------
@@ -336,16 +370,29 @@ test('the scripts refuse bad input before any call to Azure or Fabric, with a me
   assert.equal(run('deploy-rayfin.mjs', '--help').status, 0);
   assert.equal(run('provision.mjs', '--help').status, 0);
 
-  const model = run('deploy.mjs', '--subscription', SUB, '--model', 'another-model');
+  const model = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--model', 'another-model');
   assert.equal(model.status, 1);
   assert.match(model.stderr, /--model another-model needs --model-version <version>.*gpt-5\.5/s);
   const mixed = run('provision.mjs', '--subscription', SUB, '--capacity-name', 'x');
   assert.equal(mixed.status, 1);
   assert.match(mixed.stderr, /belongs to step 2, scripts\/deploy-rayfin\.mjs/);
-  const bad = run('deploy.mjs', '--subscription', SUB, '--environment', 'NOT OK');
+  const bad = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--environment', 'NOT OK');
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /--environment must be 3-20 lowercase/);
   const whatIf = run('deploy.mjs', '--subscription', SUB, '--skip-azure', '--what-if');
   assert.equal(whatIf.status, 1);
   assert.match(whatIf.stderr, /--what-if cannot be combined with --skip-azure/);
+
+  // A run that does not say where FUAM is stops at once, whichever script it starts with; one that goes without FUAM, or only provisions Azure, is not stopped for it.
+  for (const [script, args] of [['deploy.mjs', ['--subscription', SUB]], ['deploy-rayfin.mjs', ['--environment', 'cuplanner']]]) {
+    const refused = run(script, ...args);
+    assert.equal(refused.status, 1, script);
+    assert.match(refused.stderr, /--fuam-workspace is needed: the name \(or id\) of the workspace that holds FUAM's core semantic model.*does not look for FUAM by itself.*--skip-fuam/s, script);
+  }
+  const both = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--fuam-workspace', 'FUAM');
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /--skip-fuam cannot be combined with --fuam-workspace or --fuam-model/);
+  assert.equal(run('provision.mjs', '--subscription', SUB, '--fuam-workspace', 'FUAM').status, 1, 'step 1 does not take FUAM');
+  const asked = run('deploy.mjs', '--help');
+  assert.match(asked.stdout, /--fuam-workspace <name\|id>.*Needed unless --skip-fuam/s);
 });

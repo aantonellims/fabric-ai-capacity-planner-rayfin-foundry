@@ -137,14 +137,20 @@ const baseTable = () => [
   [/^azd version/, ok('azd version 1.37.3 (commit abc)')],
 ];
 const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+// What Fabric answers: the capacities, the workspaces (one, FUAM), the semantic models of that workspace and the catalog search, for the models that are given as catalog entries.
 const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
   if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
   if (route === '/catalog/search') return { status: 200, json: { value: models } };
+  if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }] } };
+  if (route === `/workspaces/${WS}/items?type=SemanticModel`) return { status: 200, json: { value: models.map(({ id, displayName, type }) => ({ id, displayName, type })) } };
   return { status: 404, json: {} };
 };
-const preflight = (args, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(['--subscription', SUB, ...args]), {
+const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
   run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, ...deps,
 });
+// A run that names FUAM's workspace, unless the test names FUAM itself or goes without it: a run that does not name it fails its check (the tests of that are below).
+const namesFuam = (args) => (args.some((arg) => arg === '--skip-fuam' || arg.startsWith('--fuam-')) ? args : ['--fuam-workspace', 'FUAM', ...args]);
+const preflight = (args, deps) => checksOf(['--subscription', SUB, ...namesFuam(args)], deps);
 const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [entry.id, entry.status]));
 
 test('everything in place: every check is ok and the run may go on', async () => {
@@ -177,7 +183,8 @@ test('what is missing is reported with how to fix it, and a problem stops the ru
 
   const noFuam = await preflight([], { fabric: fabricStub({ models: [] }) });
   assert.equal(statusOf(noFuam).fuam, 'fail');
-  assert.match(noFuam.checks.find((entry) => entry.id === 'fuam').fix, /Deploy FUAM first.*--skip-fuam/s);
+  assert.match(noFuam.checks.find((entry) => entry.id === 'fuam').detail, /The workspace "FUAM" has no semantic model called "FUAM_Core_SM"/);
+  assert.match(noFuam.checks.find((entry) => entry.id === 'fuam').fix, /Check --fuam-workspace and --fuam-model.*deploy FUAM first.*--skip-fuam/s);
   assert.equal(statusOf(await preflight(['--skip-fuam'], { fabric: fabricStub({ models: [] }) })).fuam, 'warn', 'a deployment without FUAM is allowed, with a warning');
 
   const oldAzd = await preflight([], { table: [[/^azd version/, ok('azd version 1.30.0')], ...baseTable()] });
@@ -260,10 +267,11 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
     if (route === `/workspaces/${WS}/items/${MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'My FUAM' } };
     return { status: 404, json: {} };
   };
-  const named = await preflight(['--fuam-workspace-id', WS, '--fuam-model-id', MODEL], { fabric: request });
-  assert.match(named.checks.find((entry) => entry.id === 'fuam').detail, /My FUAM in "FUAM" \(the ids you gave\)/);
-  const missing = await preflight(['--fuam-workspace-id', MODEL, '--fuam-model-id', MODEL], { fabric: request });
+  const named = await preflight(['--fuam-workspace', WS, '--fuam-model', MODEL], { fabric: request });
+  assert.match(named.checks.find((entry) => entry.id === 'fuam').detail, /My FUAM in "FUAM" will be connected/);
+  const missing = await preflight(['--fuam-workspace', MODEL, '--fuam-model', MODEL], { fabric: request });
   assert.equal(statusOf(missing).fuam, 'fail');
+  assert.match(missing.checks.find((entry) => entry.id === 'fuam').detail, /is not available to this account \(HTTP 404\)/);
 
   const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
@@ -271,10 +279,39 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
   assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
 });
 
+test('a run that does not name FUAM fails its check and says where FUAM is readable, and picks nothing; a run that names it searches nothing', async () => {
+  const unnamed = await checksOf(['--subscription', SUB]);
+  const check = unnamed.checks.find((entry) => entry.id === 'fuam');
+  assert.equal(check.status, 'fail');
+  assert.equal(unnamed.ok, false, 'the run may not go on');
+  assert.match(check.detail, /the workspace of FUAM is not given.*does not look for FUAM by itself/);
+  assert.match(check.fix, /^FUAM_Core_SM is readable with this account in the workspace "FUAM"\. Give the workspace of FUAM with --fuam-workspace <name or id> \(and its core model with --fuam-model when it is not called FUAM_Core_SM\).*--skip-fuam\.$/);
+  assert.match(formatChecks(unnamed.checks), /\[FAIL\] FUAM +the workspace of FUAM is not given[^\n]*\n +-> FUAM_Core_SM is readable/);
+
+  const none = await checksOf(['--subscription', SUB], { fabric: fabricStub({ models: [] }) });
+  assert.match(none.checks.find((entry) => entry.id === 'fuam').fix, /^No semantic model called FUAM_Core_SM is readable with this account: FUAM has to be deployed in the tenant first/);
+  const unsearchable = async (method, route, body) => (route === '/catalog/search' ? { status: 500, json: {} } : fabricStub()(method, route, body));
+  const blind = await checksOf(['--subscription', SUB], { fabric: unsearchable });
+  assert.equal(statusOf(blind).fuam, 'fail');
+  assert.match(blind.checks.find((entry) => entry.id === 'fuam').fix, /^Where FUAM can be read could not be looked up here/);
+  assert.doesNotMatch(blind.checks.find((entry) => entry.id === 'fuam').fix, /No semantic model/, 'a search that failed does not say that there is no FUAM');
+
+  const asked = [];
+  const spy = async (method, route, body) => { asked.push(route); return fabricStub()(method, route, body); };
+  assert.equal(statusOf(await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM'], { fabric: spy })).fuam, 'ok');
+  assert.ok(!asked.includes('/catalog/search'), 'the catalog is searched only to tell a run that did not name FUAM where it is');
+  asked.length = 0;
+  assert.equal(statusOf(await checksOf(['--subscription', SUB, '--skip-fuam'], { fabric: spy })).fuam, 'warn');
+  assert.ok(!asked.some((route) => route === '/catalog/search' || route === '/workspaces' || route.includes('SemanticModel')), 'a run that goes without FUAM asks nothing about it');
+
+  const another = await preflight(['--fuam-workspace', ' fuam ', '--fuam-model', 'fuam_core_sm']);
+  assert.match(another.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/, 'names are matched whatever their letter case');
+});
+
 test('a what-if checks Azure only, and each step checks what it needs', async () => {
   const whatIf = await preflight(['--what-if']);
   assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
-  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB]), skipAzure: true, skipAgents: true }, {
+  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM']), skipAzure: true, skipAgents: true }, {
     run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false,
   });
   assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam']);

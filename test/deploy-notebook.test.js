@@ -77,7 +77,7 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.equal(parameters.length, 1, 'exactly one cell is tagged "parameters"');
   assert.equal(parameters[0], notebook.cells.find((cell) => cell.cell_type === 'code'), 'the parameters cell is the first code cell');
   const text = sourceOf(parameters[0]);
-  for (const name of ['mode', 'subscription_id', 'source_zip', 'repo', 'ref', 'github_token_secret', 'environment', 'location', 'model_capacity', 'fabric_capacity_name', 'workspace_name', 'fuam_workspace_id', 'fuam_model_id',
+  for (const name of ['mode', 'subscription_id', 'source_zip', 'repo', 'ref', 'github_token_secret', 'environment', 'location', 'model_capacity', 'fabric_capacity_name', 'workspace_name', 'fuam_workspace', 'fuam_model',
     'skip_fuam', 'capacity_metrics_workspace_id', 'capacity_metrics_model_id', 'capacity_events_uri', 'capacity_events_database', 'allowed_model_ids', 'foundry_endpoint', 'tenant_id', 'sp_client_id_secret', 'sp_client_secret_secret']) {
     assert.match(text, new RegExp(`^${name} = `, 'm'), `${name} is a parameter`);
   }
@@ -87,6 +87,8 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.match(text, /^repo = "aantonellims\/fabric-ai-capacity-planner-rayfin-foundry"/m);
   assert.match(text, /^ref = "main"/m);
   assert.match(text, /^skip_fuam = False/m);
+  assert.match(text, /^fuam_workspace = ""/m, 'FUAM\'s workspace is not guessed: it is blank until the person who deploys fills it in');
+  assert.match(text, /^fuam_model = "FUAM_Core_SM"/m);
 });
 
 test('every code cell is valid Python, and the cells are plain ASCII', withPython, () => {
@@ -170,9 +172,11 @@ const PARAMETER_PROBLEMS = [
   [{ model_capacity: 'lots' }, 'model_capacity'],
   [{ workspace_name: 'x'.repeat(257) }, 'workspace_name'],
   [{ workspace_name: 'two\nlines' }, 'workspace_name'],
-  [{ fuam_workspace_id: G(2) }, 'go together'],
-  [{ fuam_workspace_id: 'nope', fuam_model_id: G(3) }, 'fuam_workspace_id must be a GUID'],
-  [{ skip_fuam: true, fuam_workspace_id: G(2), fuam_model_id: G(3) }, 'skip_fuam cannot be combined'],
+  [{ mode: 'deploy', subscription_id: SUB }, 'deploy needs fuam_workspace'],
+  [{ mode: 'deploy', subscription_id: SUB, fuam_workspace: '   ' }, 'deploy needs fuam_workspace'],
+  [{ skip_fuam: true, fuam_workspace: 'FUAM' }, 'skip_fuam cannot be combined'],
+  [{ fuam_workspace: 'x'.repeat(257) }, 'fuam_workspace must be a name'],
+  [{ fuam_workspace: 'FUAM', fuam_model: 'two\nlines' }, 'fuam_model must be a name'],
   [{ capacity_metrics_model_id: G(3) }, 'go together'],
   [{ capacity_events_uri: 'https://example.com' }, 'capacity_events_uri'],
   [{ capacity_events_database: 'Capacity Utilization' }, 'needs capacity_events_uri'],
@@ -197,11 +201,15 @@ def problem(changes):
 result = {"defaults": problem({}), "bad": [problem(changes) for changes in json.loads(${JSON.stringify(JSON.stringify(PARAMETER_PROBLEMS.map(([changes]) => changes)))})],
           "good": problem({"mode": "deploy", "subscription_id": "${SUB}", "tenant_id": "contoso.onmicrosoft.com", "github_token_secret": "https://v.vault.azure.net/secrets/token/0123",
                            "fabric_capacity_name": "My Capacity", "capacity_events_uri": "https://abc.z1.kusto.fabric.microsoft.com/", "allowed_model_ids": "${G(2)}, ${G(3)}",
-                           "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x_1/"}),
+                           "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x_1/", "fuam_workspace": "FUAM Monitoring"}),
+          "without_fuam": problem({"mode": "deploy", "subscription_id": "${SUB}", "skip_fuam": True}),
+          "checked_blank": problem({"mode": "check", "subscription_id": "${SUB}"}),
           "flags": [read_parameters({**defaults, "skip_fuam": value})["skip_fuam"] for value in (True, "true", "Yes", "1", False, "no", "", None)]}
 `);
-  assert.equal(outcome.defaults, null, 'the parameters as shipped are valid');
+  assert.equal(outcome.defaults, null, 'the parameters as shipped are valid: the first run is a check, which says where FUAM is readable');
   assert.equal(outcome.good, null);
+  assert.equal(outcome.without_fuam, null, 'a deployment may go without FUAM when it says so');
+  assert.equal(outcome.checked_blank, null, 'a check does not need FUAM\'s workspace: it is what tells where FUAM is readable');
   assert.deepEqual(outcome.flags, [true, true, true, true, false, false, false, false]);
   PARAMETER_PROBLEMS.forEach(([changes, wanted], index) => {
     const message = outcome.bad[index] ?? '';
@@ -216,7 +224,7 @@ test('the options the notebook passes are the options the scripts accept, and th
 defaults = {name: globals()[name] for name in PARAMETER_NAMES}
 defaults["skip_fuam"] = skip_fuam
 full = read_parameters({**defaults, "mode": "deploy", "subscription_id": "${SUB}", "tenant_id": "contoso.onmicrosoft.com", "environment": "contoso", "location": "westeurope",
-                        "model_capacity": 300, "fabric_capacity_name": "My Capacity", "workspace_name": "My Planner Workspace", "fuam_workspace_id": "${G(2)}", "fuam_model_id": "${G(3)}",
+                        "model_capacity": 300, "fabric_capacity_name": "My Capacity", "workspace_name": "My Planner Workspace", "fuam_workspace": "FUAM Monitoring", "fuam_model": "My FUAM Core",
                         "capacity_metrics_workspace_id": "${G(4)}", "capacity_metrics_model_id": "${G(5)}", "capacity_events_uri": "https://abc.z1.kusto.fabric.microsoft.com",
                         "capacity_events_database": "Capacity Utilization", "allowed_model_ids": "${G(3)},${G(5)}", "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x"})
 without_fuam = read_parameters({**defaults, "subscription_id": "${SUB}", "skip_fuam": True})
@@ -233,21 +241,26 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   const { full, blank } = commands;
 
   const preflight = parseArgs(argv(full.preflight, 'preflight'));
-  assert.deepEqual([preflight.subscription, preflight.environment, preflight.location, preflight.modelCapacity, preflight.capacityName, preflight.fuamWorkspaceId, preflight.fuamModelId, preflight.capacityEventsUri],
-    [SUB, 'contoso', 'westeurope', '300', 'My Capacity', G(2), G(3), 'https://abc.z1.kusto.fabric.microsoft.com']);
+  assert.deepEqual([preflight.subscription, preflight.environment, preflight.location, preflight.modelCapacity, preflight.capacityName, preflight.fuamWorkspace, preflight.fuamModel, preflight.capacityEventsUri],
+    [SUB, 'contoso', 'westeurope', '300', 'My Capacity', 'FUAM Monitoring', 'My FUAM Core', 'https://abc.z1.kusto.fabric.microsoft.com']);
   assert.deepEqual(optionProblems(preflight), [], 'what the notebook passes is valid for the scripts');
   const provision = parseArgs(argv(full.provision, 'provision'), 'provision');
   assert.deepEqual([provision.subscription, provision.environment, provision.location, provision.modelCapacity, provision.modelCapacityAuto], [SUB, 'contoso', 'westeurope', '300', false]);
   const rayfin = parseArgs(argv(full['deploy-rayfin'], 'deploy-rayfin'), 'rayfin');
-  assert.deepEqual([rayfin.subscription, rayfin.environment, rayfin.capacityName, rayfin.workspaceName, rayfin.fuamWorkspaceId, rayfin.fuamModelId], [SUB, 'contoso', 'My Capacity', 'My Planner Workspace', G(2), G(3)]);
+  assert.deepEqual([rayfin.subscription, rayfin.environment, rayfin.capacityName, rayfin.workspaceName, rayfin.fuamWorkspace, rayfin.fuamModel], [SUB, 'contoso', 'My Capacity', 'My Planner Workspace', 'FUAM Monitoring', 'My FUAM Core']);
   assert.deepEqual([rayfin.capacityMetricsWorkspaceId, rayfin.capacityMetricsModelId, rayfin.capacityEventsUri, rayfin.capacityEventsDatabase, rayfin.allowedModels, rayfin.foundryEndpoint],
     [G(4), G(5), 'https://abc.z1.kusto.fabric.microsoft.com', 'Capacity Utilization', `${G(3)},${G(5)}`, 'https://aif-x.services.ai.azure.com/api/projects/x']);
-  assert.deepEqual(optionProblems(rayfin), []);
+  assert.deepEqual(optionProblems(rayfin, 'rayfin'), []);
   assert.ok(!argv(full.provision, 'provision').includes('--workspace-name') && !argv(full.preflight, 'preflight').includes('--workspace-name'), 'only step 2 takes the workspace name');
   assert.equal(parseAgentArgs(argv(full['deploy-agents'], 'deploy-agents')).environment, 'contoso');
   assert.equal(parseArgs(argv(commands.what_if, 'provision'), 'provision').whatIf, true);
   assert.equal(parseArgs(argv(commands.without_fuam['deploy-rayfin'], 'deploy-rayfin'), 'rayfin').skipFuam, true);
   assert.equal(parseArgs(argv(commands.without_fuam.preflight, 'preflight')).skipFuam, true);
+  for (const [script, phase] of [['preflight', 'all'], ['deploy-rayfin', 'rayfin']]) {
+    const words = argv(commands.without_fuam[script], script);
+    assert.ok(!words.some((word) => word.startsWith('--fuam-')), `${script}: a deployment without FUAM names no FUAM, even with the default model name of the parameters cell`);
+    assert.deepEqual(optionProblems(parseArgs(words, phase), phase), [], script);
+  }
 
   // Each step gets only the options of its own step, so the other step's refusal ("belongs to step 2") never happens.
   for (const option of argv(full.provision, 'provision').filter((word) => word.startsWith('--'))) assert.ok(!STEP_TWO_OPTIONS.includes(option.slice(2)), option);

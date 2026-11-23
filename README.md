@@ -49,7 +49,7 @@ More detail, including every identity and what it can reach: [docs/architecture.
 | You need | Details |
 | --- | --- |
 | <img src="docs/img/icons/fabric.svg" width="22" alt=""> **A Fabric capacity that is running** | An **active** Fabric capacity (F2 or larger, trial, or P1+) on which you can create workspaces and Rayfin apps, with Fabric Apps (Rayfin) available in your tenant. A paused capacity makes the app unreachable |
-| <img src="docs/img/icons/pipeline.svg" width="22" alt=""> **FUAM deployed in the tenant** | [Fabric Unified Admin Monitoring](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), with its pipelines run: the planner reads the capacity's load from its core model `FUAM_Core_SM`. The account that deploys, and each person who uses the app, need **read access** to that model. Without FUAM the app takes the numbers by hand (`--skip-fuam`) |
+| <img src="docs/img/icons/pipeline.svg" width="22" alt=""> **FUAM deployed in the tenant** | [Fabric Unified Admin Monitoring](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), with its pipelines run: the planner reads the capacity's load from its core model `FUAM_Core_SM`. The account that deploys, and each person who uses the app, need **read access** to that model. You **name the workspace that holds it** when you deploy (`fuam_workspace`, or `--fuam-workspace`): the deployment does not look for FUAM by itself, and does not start without it. Without FUAM the app takes the numbers by hand (`skip_fuam`, or `--skip-fuam`) |
 | <img src="docs/img/icons/foundry.svg" width="22" alt=""> **An Azure subscription where you are Owner** | Or Contributor plus User Access Administrator: the deployment creates a resource group, a Foundry account and a model deployment, and assigns a role |
 | <img src="docs/img/icons/foundry-models.svg" width="22" alt=""> **Model quota** | **About 600** (thousand tokens per minute) of `gpt-6.1-terra` **GlobalStandard** in the region (default Sweden Central); with less free, the deployment takes what is free, **200 at least** ([Model and quota](#model-and-quota)) |
 | <img src="docs/img/icons/eventhouse.svg" width="22" alt=""> **Optional: the Capacity Events accelerator** | To let the planner read the cost of its test queries: administrator of its *Capacity Utilization* KQL database, and the right to create an app registration in Microsoft Entra (for example the *Application Developer* role). Nothing is created in Entra without it |
@@ -86,8 +86,9 @@ You deploy with a notebook, and need nothing on your computer. **[The detailed g
    | --- | --- |
    | `mode` | `"check"` first: it creates nothing, and says what to fix. Then `"deploy"` |
    | `subscription_id` | The Azure subscription that will hold the Foundry resources |
+   | `fuam_workspace` | The name (or id) of the workspace that holds FUAM's core semantic model `FUAM_Core_SM`. **Needed to deploy**: leave it blank and `mode = "check"` tells you where your account can read it; or set `skip_fuam = True` to deploy without FUAM |
    | `source_zip` | `"builtin/<the name of your zip>"` for a private repository; blank downloads a public one from GitHub |
-   | more | `environment`, `location`, `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_workspace_id` and `fuam_model_id`, `skip_fuam`, `capacity_events_uri`, `allowed_model_ids`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
+   | more | `environment`, `location`, `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `allowed_model_ids`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
 
 4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate: one run took 11 minutes in its deploy cell, and the installs before it were not timed), and keep the tab open.
 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core model. The first message to the Advisor can take up to a minute: the agent loads its Skills.
@@ -108,18 +109,19 @@ az login          # the account that has the Azure and Fabric access above; add 
 If you use several Azure accounts on this machine, `az account show` has to be the one that owns your subscription: the preflight below stops, with the one command that fixes it (`az account set --subscription <id>`), when it is not, instead of looking at the wrong tenant.
 
 ```powershell
-node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps
+node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps, and where your account can read FUAM_Core_SM
 
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure + Microsoft Foundry + the Skills and the agent
-node scripts/deploy-rayfin.mjs                                    # step 2: the Fabric app, created and deployed with rayfin up
+node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin` do the same, and `node scripts/deploy.mjs --subscription <id>` runs both steps in one command.
+`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 ends with a check of the deployment ([Check a deployment](docs/deployment.md#check-a-deployment)); a problem it finds is the script's exit code.
 
 - **Step 1** takes `--location`, `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`).
 - **Step 2** reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1. If your Fabric account can use more than one active capacity, the script asks which one when you run it in a terminal; to choose without being asked,
-  add `--capacity-name <name>` or `--capacity-id <guid>`. To use a workspace you already have, add `--workspace-id <guid>`. FUAM is found by the name of its core model; give `--fuam-workspace-id` and `--fuam-model-id` when it is called something else, or `--skip-fuam`.
+  add `--capacity-name <name>` or `--capacity-id <guid>`. To use a workspace you already have, add `--workspace-id <guid>`. **FUAM must be named**: `--fuam-workspace <name or id>` is the workspace that holds its core model, which is `FUAM_Core_SM` unless you give `--fuam-model <name or id>`;
+  the deployment does not look for FUAM by itself, and stops before anything is created if you give neither that nor `--skip-fuam`.
 - **Optional.** `--capacity-events-uri <url>` connects the Capacity Events accelerator ([how](docs/deployment.md#connect-the-capacity-events-accelerator)); `--allowed-models <ids>` limits the models the app may read; `--foundry-endpoint <url>` uses a Foundry project you already have.
 - **Names.** Everything is named from `--environment` unless you say otherwise: the resource group, the Foundry account and project, the model deployment, the workspace and the app item each have an option, checked before anything is created ([Choosing names and the capacity](docs/deployment.md#choosing-names-and-the-capacity)).
   What each phase creates: [What the deployment creates](docs/deployment.md#what-the-deployment-creates).
@@ -195,8 +197,8 @@ Rules the agent follows, enforced by the app and checked by an eval suite (27 sc
 | I want to | Run |
 |---|---|
 | Update from the notebook | Upload the new zip (or set `ref`) and run the notebook again with the same parameters ([Update and remove](docs/deploy-from-notebook.md#update-and-remove)) |
-| Redeploy after pulling new code | `node scripts/provision.mjs --subscription <id>` then `node scripts/deploy-rayfin.mjs` (or `node scripts/deploy.mjs --subscription <id>`), with the options you used before (the recorded workspace, Skill versions and secrets are reused) |
-| Update only the app, not Azure or the agent | `node scripts/deploy-rayfin.mjs --environment <environment>` |
+| Redeploy after pulling new code | `node scripts/provision.mjs --subscription <id>` then `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"` (or `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"`), with the options you used before (the recorded workspace, Skill versions and secrets are reused; FUAM is named every time) |
+| Update only the app, not Azure or the agent | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>"` |
 | Update only the agent | `node scripts/deploy-agents.mjs --environment <environment>` (add `--azd-path <azd 1.37 or newer>` if the `azd` on your PATH is older) |
 | Check that a deployment still works | `node scripts/smoke.mjs --environment <environment>` |
 | Run a second environment | use another `--environment <name>` in both steps **and** another workspace |

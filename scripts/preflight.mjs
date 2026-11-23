@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Checks everything the deployment needs before it creates anything, and says how to fix what is missing.
-//   node scripts/preflight.mjs --subscription <id> [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]
+//   node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]
 // It accepts the options of scripts/deploy.mjs (see its --help), which cover both steps (scripts/provision.mjs and scripts/deploy-rayfin.mjs), and only reads: it never creates or changes a resource.
 import fs from 'node:fs';
 import path from 'node:path';
 import { azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
-import { describeSemanticModel, discoverFuamModel, FUAM_MODEL_NAME } from './lib/fuam.mjs';
+import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
 export const MIN_AZD = [1, 37, 0];
 export const MIN_AZ = [2, 50, 0];
@@ -393,25 +393,21 @@ export async function runPreflight(options, deps = {}) {
         : check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment (npm ci, a couple of minutes)');
     });
 
-    // FUAM is the default source of the planner and is not deployed from here. Ids that were given are checked; otherwise the catalog is searched for its core model.
+    // FUAM is the default source of the planner and is not deployed from here. It is checked where the options say it is: it is never looked for without being named, but a run that
+    // did not name it is told where this account can read it.
     if (options.skipFuam) {
       checks.push(check('fuam', 'FUAM', 'warn', 'skipped (--skip-fuam): the app will not read FUAM', 'Without it the app reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'));
     } else {
       await attempt('fuam', 'FUAM', async () => {
-        const fix = `Deploy FUAM first (https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), or give --fuam-workspace-id and --fuam-model-id, or use --skip-fuam.`;
-        if (options.fuamWorkspaceId) {
-          if (!GUID.test(options.fuamWorkspaceId) || !GUID.test(options.fuamModelId ?? '')) return check('fuam', 'FUAM', 'fail', '--fuam-workspace-id and --fuam-model-id must be the GUIDs of the workspace and of the semantic model', 'Use the two GUIDs in the address of the model in the Fabric portal.');
-          try {
-            const model = await describeSemanticModel(options.fuamWorkspaceId, options.fuamModelId, request);
-            return check('fuam', 'FUAM', 'ok', `${model.modelName} in "${model.workspaceName}" (the ids you gave)`);
-          } catch (error) {
-            return check('fuam', 'FUAM', 'fail', error instanceof Error ? error.message : String(error), 'Check the ids, and that this account can read the model.');
-          }
+        const fix = `Give the workspace of FUAM with --fuam-workspace <name or id> (and its core model with --fuam-model when it is not called ${FUAM_MODEL_NAME}), deploy FUAM first (${FUAM_URL}), or use --skip-fuam.`;
+        if (!String(options.fuamWorkspace ?? '').trim()) {
+          const where = await searchSemanticModels(FUAM_MODEL_NAME, request).catch(() => undefined);
+          return check('fuam', 'FUAM', 'fail', 'the workspace of FUAM is not given: the deployment does not look for FUAM by itself', `${fuamHint(where)} ${fix}`);
         }
-        const picked = await discoverFuamModel(request);
-        return picked.fuam
-          ? check('fuam', 'FUAM', 'ok', `${picked.fuam.modelName} in "${picked.fuam.workspaceName}" will be connected`)
-          : check('fuam', 'FUAM', 'fail', picked.reason.split('\n')[0], fix);
+        const found = await findFuam(options, request);
+        return found.model
+          ? check('fuam', 'FUAM', 'ok', `${found.model.modelName} in "${found.model.workspaceName}" will be connected`)
+          : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model. ${fix}`);
       });
     }
   }
@@ -442,7 +438,7 @@ async function main() {
   const { parseArgs } = await import('./deploy.mjs');
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created.');
+    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM.');
     return;
   }
   const result = await runPreflight(options);
