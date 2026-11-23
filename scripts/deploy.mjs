@@ -22,7 +22,7 @@ import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deployme
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
 import { describeSemanticModel, discoverFuamModel, findRefreshPipeline, frontendEnvText } from './lib/fuam.mjs';
-import { CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, capacityEventsProblems, connectCapacityEvents } from './lib/capacity-events.mjs';
+import { CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, capacityEventsProblems, connectCapacityEvents, ensureReaderApp } from './lib/capacity-events.mjs';
 import { describeCapacity, eligibleCapacities, findCapacityByName, formatChecks, listCapacities, ownsResourceGroup, pickCapacity, runPreflight } from './preflight.mjs';
 
 export const DEFAULT_ITEM_NAME = 'ai-capacity-planner';
@@ -405,6 +405,18 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   assertTenant();
   const env = rayfinEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });
 
+  // The service principal that reads the accelerator is made first: the KQL database must not be asked for a new principal during its first minutes (SETTLE_SECONDS in
+  // lib/capacity-events.mjs), and the deployment below takes longer than that. It is recorded at once, so that teardown finds it even if a later step fails.
+  const capacityEventsDatabase = options.capacityEventsDatabase ?? DEFAULT_DATABASE;
+  let reader;
+  if (options.capacityEventsUri) {
+    step('Preparing the service principal that reads the Capacity Events accelerator');
+    reader = ensureReaderApp({ displayName: options.servicePrincipal ?? state.capacityEvents?.displayName ?? `sp-${options.environment}-capevents` }, state.capacityEvents);
+    const { principalCreated, ...record } = reader;
+    state.capacityEvents = { ...record, queryUri: options.capacityEventsUri.replace(/\/$/, ''), database: capacityEventsDatabase };
+    saveState(options.environment, state);
+  }
+
   step('Finding what the planner reads (FUAM) and writing it into the app');
   const sources = await resolveSources(options);
   state.fuam = sources.fuam;
@@ -447,9 +459,8 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
     step('Connecting the app to the Capacity Events accelerator (a read-only service principal)');
     assertTenant();
     const connected = await connectCapacityEvents({
-      queryUri: options.capacityEventsUri, database: options.capacityEventsDatabase ?? DEFAULT_DATABASE,
-      displayName: options.servicePrincipal ?? state.capacityEvents?.displayName ?? `sp-${options.environment}-capevents`,
-    }, state.capacityEvents);
+      queryUri: options.capacityEventsUri, database: capacityEventsDatabase, displayName: reader.displayName,
+    }, state.capacityEvents, { ensureReaderApp: () => reader });
     state.capacityEvents = connected.record;
     saveState(options.environment, state);
     for (const [name, value] of Object.entries(connected.secrets)) setSecret(name, value);

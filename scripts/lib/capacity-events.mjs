@@ -20,6 +20,9 @@ export const KUSTO_RESOURCE = 'https://kusto.kusto.windows.net';
 // A short life is wise for a secret that only reads: when it expires the app says so and a rerun of the deployment makes a new one.
 export const SECRET_DAYS = 90;
 export const RENEW_BEFORE_DAYS = 14;
+// A KQL database that is asked for a principal before Microsoft Entra has published it answers HTTP 400 and kept answering it for more than 20 minutes (a command sent 4 seconds after the
+// creation failed this way; the first command sent 2.4 minutes after the creation of another app registration was accepted at once). So the first command waits until the service principal is this old.
+export const SETTLE_SECONDS = 240;
 
 // What is wrong with the two options that connect the accelerator, one sentence each. The database is "Capacity Utilization" unless it is named.
 export function capacityEventsProblems(options) {
@@ -110,7 +113,8 @@ export function ensureReaderApp({ displayName }, previous = {}, { run = { az, az
     secretExpires = secretEnd(now);
     clientSecret = retry(() => run.azTsv(['ad', 'app', 'credential', 'reset', '--id', appId, '--append', '--display-name', `capacity-events-${now.toISOString().slice(0, 10)}`, '--end-date', secretExpires, '--query', 'password']));
   }
-  return { displayName, tenantId, clientId: appId, objectId, clientSecret, secretExpires };
+  const principalCreated = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'createdDateTime'], { allowFailure: true }) || undefined;
+  return { displayName, tenantId, clientId: appId, objectId, clientSecret, secretExpires, principalCreated };
 }
 
 // Connects the app to the accelerator: the principal, its Viewer role on the database, and the five secrets (returned, never printed). `deps` replaces the calls for the tests.
@@ -118,11 +122,22 @@ export async function connectCapacityEvents({ queryUri, database, displayName },
   const say = deps.log ?? log;
   const token = (deps.token ?? (() => azureToken(KUSTO_RESOURCE)))();
   const management = deps.kusto ?? ((csl) => kustoManagement({ queryUri, database, csl, token }));
-  const reader = (deps.ensureReaderApp ?? ensureReaderApp)({ displayName }, previous);
+  const { principalCreated, ...reader } = (deps.ensureReaderApp ?? ensureReaderApp)({ displayName }, previous);
+  const created = Date.parse(principalCreated ?? '');
+  const age = Number.isFinite(created) ? Math.max(0, ((deps.now ?? Date.now)() - created) / 1000) : Infinity;
+  if (age < SETTLE_SECONDS) {
+    const seconds = Math.ceil(SETTLE_SECONDS - age);
+    say(`The app registration "${displayName}" was created ${Math.round(age)} s ago. Waiting ${seconds} s before the KQL database is asked for it: asked too early, it answers "bad request" and keeps answering it for a long time.`);
+    await (deps.wait ?? sleep)(seconds * 1000);
+  }
   say(`Giving "${displayName}" the Viewer role on the KQL database "${database}" (and nothing else)...`);
-  const added = await management(viewerCommand({ database, clientId: reader.clientId, tenantId: reader.tenantId }));
+  const command = viewerCommand({ database, clientId: reader.clientId, tenantId: reader.tenantId });
+  const added = await management(command);
   if (added.status === 401 || added.status === 403) {
-    throw new Error(`The KQL database refused the command (HTTP ${added.status}): the account that deploys has to be an administrator of the database "${database}". Ask one to run:\n  ${viewerCommand({ database, clientId: reader.clientId, tenantId: reader.tenantId })}\nthen run the deployment again.`);
+    throw new Error(`The KQL database refused the command (HTTP ${added.status}): the account that deploys has to be an administrator of the database "${database}". Ask one to run:\n  ${command}\nthen run the deployment again.`);
+  }
+  if (added.status === 400) {
+    throw new Error(`The KQL database does not accept the app registration "${displayName}" (HTTP 400, "Request is invalid"). A database that was asked for a principal before Microsoft Entra had published it answers this and kept doing so for more than 20 minutes; the deployment waits ${SETTLE_SECONDS / 60} minutes after it creates the app registration to avoid that, so this one was probably asked for too early (by an earlier run, or by hand). Wait and run the deployment again, or delete the app registration "${displayName}" in Microsoft Entra and run it again: the new one has an id the database was never asked for.`);
   }
   if (added.status >= 300) throw new Error(`The KQL database did not accept the command (HTTP ${added.status}): ${added.text.slice(0, 240)}`);
   const shown = await management(principalsQuery(database));

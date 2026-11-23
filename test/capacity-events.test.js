@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, RENEW_BEFORE_DAYS, SECRET_DAYS, capacityEventsProblems, connectCapacityEvents, daysLeft, ensureReaderApp, isViewer, kustoManagement, needsNewSecret,
-  principalsQuery, viewerCommand,
+  CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, RENEW_BEFORE_DAYS, SECRET_DAYS, SETTLE_SECONDS, capacityEventsProblems, connectCapacityEvents, daysLeft, ensureReaderApp, isViewer, kustoManagement,
+  needsNewSecret, principalsQuery, viewerCommand,
 } from '../scripts/lib/capacity-events.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from '../scripts/lib/model.mjs';
 import { nameProblems } from '../scripts/lib/names.mjs';
@@ -76,7 +76,7 @@ test('a secret is renewed when it is missing or ends within two weeks, and its d
 
 // A runner for az that answers from what has been "created" so far, the way az does: `ad sp show` fails (it does not answer empty) for a principal that is not there, and what was
 // created a moment ago can be missing for a few more lookups (Entra replicates). `spCreateFailures` makes `ad sp create` fail that many times with "does not exist".
-function azFake({ appExists = false, spExists = false, spCreateFailures = 0, spVisibleAfter = 0, spCreateError } = {}) {
+function azFake({ appExists = false, spExists = false, spCreateFailures = 0, spVisibleAfter = 0, spCreateError, spCreated = '2026-12-31T23:59:30Z' } = {}) {
   const calls = [];
   const state = { app: appExists, sp: spExists, failures: spCreateFailures, shows: 0 };
   const failure = (detail) => Object.assign(new Error('az ad failed (exit 3).'), { detail });
@@ -85,6 +85,7 @@ function azFake({ appExists = false, spExists = false, spCreateFailures = 0, spV
     if (args[0] === 'account') return TENANT;
     if (args[0] === 'ad' && args[1] === 'app' && args[2] === 'list') return state.app ? APP : '';
     if (args[0] === 'ad' && args[1] === 'app' && args[2] === 'create') { state.app = true; return APP; }
+    if (args[0] === 'ad' && args[1] === 'sp' && args[2] === 'show' && args.includes('createdDateTime')) return state.sp ? spCreated : '';
     if (args[0] === 'ad' && args[1] === 'sp' && args[2] === 'show') {
       state.shows += 1;
       if (state.sp && state.shows > spVisibleAfter) return 'object-1';
@@ -113,7 +114,7 @@ test('the reader is an app registration that is created once, found again by its
   const now = new Date('2027-01-01T00:00:00Z');
   const first = azFake();
   const created = ensureReaderApp({ displayName: 'sp-x-capevents' }, {}, { run: first.run, say: quiet, now });
-  assert.deepEqual(created, { displayName: 'sp-x-capevents', tenantId: TENANT, clientId: APP, objectId: 'object-1', clientSecret: 'a-new-secret', secretExpires: '2027-04-01' });
+  assert.deepEqual(created, { displayName: 'sp-x-capevents', tenantId: TENANT, clientId: APP, objectId: 'object-1', clientSecret: 'a-new-secret', secretExpires: '2027-04-01', principalCreated: '2026-12-31T23:59:30Z' });
   assert.ok(first.calls.some((call) => call.startsWith('ad app create --display-name sp-x-capevents --sign-in-audience AzureADMyOrg')));
   assert.ok(first.calls.some((call) => call.startsWith('ad sp create --id')));
   assert.match(first.calls.find((call) => call.includes('credential reset')), /--append .*--end-date 2027-04-01/, 'a new secret is added beside the others, never replacing them');
@@ -173,6 +174,42 @@ test('connecting the accelerator returns the five secrets and never says them, a
   await assert.rejects(() => connectCapacityEvents({ queryUri: URI, database: 'd', displayName: 'x' }, {}, {
     token: () => 't', kusto: async (csl) => (csl.startsWith('.add') ? { status: 200 } : { status: 200, json: { Tables: [{ Rows: [] }] } }), ensureReaderApp: () => reader, log: quiet,
   }), /is not listed as a viewer/);
+});
+
+test('the KQL database is asked for a new principal only when it is old enough, and a refusal of one that was asked for too early says what to do', async () => {
+  const reader = { displayName: 'sp-x-capevents', tenantId: TENANT, clientId: APP, objectId: 'o', clientSecret: 'the-secret', secretExpires: '2027-04-01' };
+  const now = Date.parse('2027-01-01T00:00:00Z');
+  const connect = async (principalCreated, kusto) => {
+    const events = [];
+    const spoken = [];
+    const accepted = async (csl) => {
+      events.push('kusto');
+      return csl.startsWith('.add') ? { status: 200 } : { status: 200, json: { Tables: [{ Rows: [['Database X Viewer', `aadapp=${APP};${TENANT}`]] }] } };
+    };
+    await connectCapacityEvents({ queryUri: URI, database: 'Capacity Utilization', displayName: 'sp-x-capevents' }, {}, {
+      token: () => 't', kusto: kusto ?? accepted, ensureReaderApp: () => ({ ...reader, principalCreated }), log: (line) => spoken.push(line), now: () => now, wait: async (ms) => { events.push(`wait ${ms}`); },
+    });
+    return { events, spoken };
+  };
+  assert.equal(SETTLE_SECONDS, 240);
+
+  const fresh = await connect('2026-12-31T23:59:50Z');
+  assert.deepEqual(fresh.events.slice(0, 2), ['wait 230000', 'kusto'], 'it waits what is missing of four minutes, and only then asks the database');
+  assert.match(fresh.spoken.join('\n'), /created 10 s ago\. Waiting 230 s before the KQL database is asked for it/);
+  assert.equal((await connect('2026-12-31T23:50:00Z')).events.some((event) => event.startsWith('wait')), false, 'an app registration of ten minutes ago is not waited for');
+  assert.equal((await connect(undefined)).events.some((event) => event.startsWith('wait')), false, 'an age that is not known is not waited for');
+
+  const rejected = connect('2026-12-31T23:50:00Z', async () => ({ status: 400, text: 'Bad request: Request is invalid and cannot be executed.' }));
+  await assert.rejects(() => rejected, /does not accept the app registration "sp-x-capevents" \(HTTP 400.*asked for too early.*Wait and run the deployment again, or delete the app registration "sp-x-capevents"/s);
+});
+
+test('the Capacity Events principal that a run created is kept in the deployment state without its age', async () => {
+  const reader = { displayName: 'sp-x-capevents', tenantId: TENANT, clientId: APP, objectId: 'o', clientSecret: 'the-secret', secretExpires: '2027-04-01' };
+  const connected = await connectCapacityEvents({ queryUri: URI, database: 'Capacity Utilization', displayName: 'sp-x-capevents' }, {}, {
+    token: () => 't', ensureReaderApp: () => ({ ...reader, principalCreated: '2020-01-01T00:00:00Z' }), log: quiet,
+    kusto: async (csl) => (csl.startsWith('.add') ? { status: 200 } : { status: 200, json: { Tables: [{ Rows: [['Viewer', `aadapp=${APP};${TENANT}`]] }] } }),
+  });
+  assert.deepEqual(Object.keys(connected.record).sort(), ['clientId', 'clientSecret', 'database', 'displayName', 'objectId', 'queryUri', 'secretExpires', 'tenantId']);
 });
 
 test('the secrets of the Capacity Events reader are the ones rayfin.yml declares and the function reads', () => {
