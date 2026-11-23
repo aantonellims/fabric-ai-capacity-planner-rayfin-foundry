@@ -223,7 +223,7 @@ Run the same command again to update. What a rerun does:
 | The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>"` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused. FUAM is named every time (or `--skip-fuam`) |
 | The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs`, then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published |
 | Anything in Azure (the model, the capacity, the region) | `node scripts/provision.mjs --subscription <id> --environment <environment>` with the new option | The names you chose and the capacity that is deployed are kept |
-| Everything | `node scripts/deploy.mjs --subscription <id>` | |
+| Everything | `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` | As for step 2, FUAM is named every time (or `--skip-fuam`) |
 | The secret of the accelerator reader | Step 2 again, with the same `--capacity-events-uri` | A new secret is made when the recorded one ends within 14 days, or none is recorded |
 
 A run on a **new machine, or in a new notebook session**, has no state: step 1 finds the resource group and the Foundry account by their names (the preflight looks for the model deployment in Azure and keeps its capacity), and step 2 finds the workspace by its name and updates the same app item.
@@ -285,7 +285,7 @@ The planner reads FUAM and never refreshes it, so the load it shows is as recent
 - **It can stop before today.** After the run of 8 days, FUAM's newest reading was the last day in the calendar of the Capacity Metrics semantic model, the day of its last successful refresh, although that model held later readings (its refresh of the next day had failed). The cause was not investigated further: when FUAM stays behind after a run, look at the refresh history of that model too.
 - **Nothing runs it by itself.** In the tenant tested, `Load_Capacity_Metrics_E2E` and FUAM's main pipeline, `Load_FUAM_Data_E2E`, had no schedule. The planner does not start it (its functions run as the app's owner, so a button would let anyone who opens the app start a job as the owner): add a schedule to `Load_Capacity_Metrics_E2E`, with the parameters above, if you want the load to stay recent.
 
-The deployment looks FUAM up where you name it, and does not read its data, and it does not check the parameters, the schedule or the last run of its pipeline.
+The deployment looks FUAM up where you name it. It does not read FUAM's data, and it does not check the parameters, the schedule or the last run of its pipeline.
 
 ### The app is unreachable or loading fails with a capacity message
 

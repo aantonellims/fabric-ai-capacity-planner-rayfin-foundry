@@ -139,7 +139,7 @@ One phase at a time, from a clean machine to a working app. Every phase is safe 
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](#prerequisites)) | You | n/a |
 | 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only and says what to fix, for both steps (notebook: `mode = "check"`) | Anyone who can sign in | yes |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Microsoft Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription | yes |
-| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs`: the Fabric workspace and the Rayfin app, FUAM as its connector, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity | yes |
+| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"`: the Fabric workspace and the Rayfin app, FUAM as its connector, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity | yes |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app | yes |
 
 Phases 1 to 3 are what the notebook runs for you: `mode = "check"` is phase 1, and `mode = "deploy"` runs phases 1 to 3 in one go.

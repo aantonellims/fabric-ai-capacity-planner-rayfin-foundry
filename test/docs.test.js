@@ -60,6 +60,19 @@ test('every script and npm command that the documentation tells you to run exist
   assert.deepEqual(problems, []);
 });
 
+test('every command that the documentation gives for step 2, or for both steps, names the workspace of FUAM or goes without it: the scripts refuse to start otherwise', () => {
+  const problems = [];
+  let checked = 0;
+  for (const doc of DOCS) {
+    for (const [command, args] of read(doc).matchAll(/\b(?:node (?:\.\/)?scripts\/deploy(?:-rayfin)?\.mjs|npm run deploy(?::rayfin)?(?![\w:-]))([^`\n]*)/g)) {
+      checked += 1;
+      if (!/--(?:help|fuam-workspace|skip-fuam)\b/.test(args)) problems.push(`${doc}: ${command.trim()}`);
+    }
+  }
+  assert.ok(checked >= 10, `only ${checked} commands were checked`);
+  assert.deepEqual(problems, []);
+});
+
 test('every option that a deployment script accepts is described in the deployment guide, and every parameter of the notebook in its guide', () => {
   const guide = read('docs/deployment.md');
   const options = new Set(['model-version', 'skip-rayfin', 'yes', 'delete-workspace', 'skip-azure', 'skip-entra', 'skip-fabric', 'keep-state']);
