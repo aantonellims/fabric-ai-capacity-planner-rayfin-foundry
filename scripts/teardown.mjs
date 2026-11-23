@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { az, azureToken, ensureTenant, fabric, isMain, loadState, log, root, statePaths } from './lib/cli.mjs';
+import { KUSTO_RESOURCE, dropViewerCommand, kustoManagement } from './lib/capacity-events.mjs';
 import { forgetRayfinRecord } from './lib/rayfin.mjs';
 
 const HELP = `Usage: node scripts/teardown.mjs --environment <name> [--yes] [options]
@@ -18,11 +19,11 @@ Deletes what the deployment of that environment created. Without --yes nothing i
   --delete-workspace     Also delete the Fabric workspace, when the deployment created it. By default only the app item inside it is
                          deleted, because other items you added to that workspace would be lost with it.
   --skip-azure           Keep the resource group (Foundry account, project, model deployment, agent and Skills).
-  --skip-entra           Keep the Microsoft Entra app registration of the Capacity Events reader (there is one only when you connected the accelerator).
+  --skip-entra           Keep the Microsoft Entra app registration of the Capacity Events reader (there is one only when you connected the accelerator), and its Viewer role.
   --skip-fabric          Keep the Rayfin app in Fabric.
   --keep-state           Keep the local deployment state afterwards (it contains the client secret of the Capacity Events reader).
 
-Never deleted: your semantic models and workspaces other than the one the deployment created, FUAM, the Capacity Events accelerator, Fabric capacities, and the Azure subscription.
+Never deleted: your semantic models and workspaces other than the one the deployment created, FUAM, the Capacity Events accelerator (only the Viewer role that the deployment gave its reader is dropped), Fabric capacities, and the Azure subscription.
 `;
 
 export function parseTeardownArgs(argv) {
@@ -61,6 +62,21 @@ export async function relatedItems(request, workspaceId, itemName, appItemId) {
     continuation = page.json.continuationToken;
   } while (continuation);
   return found;
+}
+
+// Takes the Viewer role of the Capacity Events reader away, before its app registration goes (afterwards nothing can say which principal it was). Best effort: an account that
+// is not an administrator of the database is told what to ask for, and the app registration is deleted all the same. Returns what to say.
+async function dropViewerRole(app, kusto) {
+  let command;
+  let answer;
+  try {
+    command = dropViewerCommand({ database: app.database, clientId: app.clientId, tenantId: app.tenantId });
+    answer = await kusto({ queryUri: app.queryUri, database: app.database, csl: command });
+  } catch (error) {
+    answer = { status: 0, text: error instanceof Error ? error.message : String(error) };
+  }
+  if (answer.status === 200) return `its Viewer role on the KQL database "${app.database}" was dropped`;
+  return `its Viewer role on the KQL database "${app.database}" could not be dropped (${answer.status ? `HTTP ${answer.status}` : answer.text}); an administrator of the database can run:\n    ${command ?? '.drop database [...] viewers (...)'}`;
 }
 
 export function planTeardown(state, options) {
@@ -140,20 +156,23 @@ export function planTeardown(state, options) {
   }
   if (!options.skipEntra && state.capacityEvents?.clientId) {
     const app = state.capacityEvents;
+    const database = app.queryUri && app.database ? app.database : undefined;
     steps.push({
-      id: 'entra-capacity-events', label: `Microsoft Entra app registration "${app.displayName ?? '?'}" (reader of the Capacity Events accelerator, client id ${app.clientId}); the KQL database itself is not touched`,
-      run: async ({ az: run }) => {
+      id: 'entra-capacity-events',
+      label: `Microsoft Entra app registration "${app.displayName ?? '?'}" (reader of the Capacity Events accelerator, client id ${app.clientId})${database ? `, after its Viewer role on the KQL database "${database}" is dropped (nothing else in the database is touched)` : '; the KQL database itself is not touched'}`,
+      run: async ({ az: run, kusto }) => {
         const shown = run(['ad', 'app', 'show', '--id', app.clientId, '--query', 'displayName', '-o', 'tsv']);
         if (shown.status !== 0) {
-          if (gone(shown)) return 'already gone';
+          if (gone(shown)) return database ? `already gone; ${await dropViewerRole(app, kusto)}` : 'already gone';
           throw new Error(`Could not read the app registration: ${first(shown)}`);
         }
         if (app.displayName && shown.stdout.trim() !== app.displayName) {
           throw new Error(`The app registration ${app.clientId} is now called "${shown.stdout.trim()}", not "${app.displayName}", so it is not deleted.`);
         }
+        const role = database ? await dropViewerRole(app, kusto) : undefined;
         const removed = run(['ad', 'app', 'delete', '--id', app.clientId]);
         if (removed.status !== 0 && !gone(removed)) throw new Error(`Deleting the app registration failed: ${first(removed)}`);
-        return 'deleted';
+        return role ? `deleted; ${role}` : 'deleted';
       },
     });
   }
@@ -182,6 +201,7 @@ export async function teardown(options, deps = {}) {
   checkTenant();
   const run = deps.az ?? ((args) => az(args, { allowFailure: true }));
   const request = deps.fabric ?? ((method, route) => fabric(method, route, undefined, { token: azureToken('https://api.fabric.microsoft.com') }));
+  const kusto = deps.kusto ?? (({ queryUri, database, csl }) => kustoManagement({ queryUri, database, csl, token: azureToken(KUSTO_RESOURCE) }));
   const results = [];
   for (const [index, planned] of steps.entries()) {
     say(`\n==> ${planned.label}`);
@@ -189,7 +209,7 @@ export async function teardown(options, deps = {}) {
       // The first step follows the check above. One step can take minutes (the resource group), which is time for an `az login` elsewhere, so each step after it is
       // checked again: the app registrations are the last to go, and another tenant would answer "does not exist" for them.
       if (index > 0) checkTenant();
-      const outcome = await planned.run({ az: run, fabric: request, say });
+      const outcome = await planned.run({ az: run, fabric: request, say, kusto });
       results.push({ id: planned.id, ok: true, outcome });
       say(`  ${outcome}`);
     } catch (error) {

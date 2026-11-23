@@ -42,6 +42,12 @@ export function viewerCommand({ database, clientId, tenantId }) {
 
 export const principalsQuery = (database) => `.show database ['${database}'] principals`;
 
+// The control command that takes that Viewer role away again (teardown). Dropping a principal that is not a viewer changes nothing and is answered with success.
+export function dropViewerCommand({ database, clientId, tenantId }) {
+  if (!DATABASE_NAME.test(database)) throw new Error('The database name has a character that cannot be put in a KQL command.');
+  return `.drop database ['${database}'] viewers ('aadapp=${clientId};${tenantId}')`;
+}
+
 // Sends a control command to the database (Kusto management API) with a token of the signed-in person, who has to be an administrator of the database. Both commands the deployment
 // sends can be sent again (a viewer that is already one stays one, the other only reads), so a dropped connection is retried.
 export async function kustoManagement({ queryUri, database, csl, token, request = fetch, attempts = 3, wait = sleep }) {

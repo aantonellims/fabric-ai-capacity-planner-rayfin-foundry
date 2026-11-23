@@ -129,6 +129,44 @@ test('a resource group that is not tagged as this deployment\'s, or an app regis
   assert.equal(renamed.azCalls.some((call) => call.includes('app delete')), false);
 });
 
+test('the Viewer role of the Capacity Events reader is dropped before its app registration is deleted, and a refusal is said without stopping the teardown', async () => {
+  const URI = 'https://abc-123.z1.kusto.fabric.microsoft.com';
+  const withDatabase = () => ({ ...fullState(), capacityEvents: { clientId: APP, displayName: 'sp-x-capevents', tenantId: TENANT, queryUri: URI, database: 'Capacity Utilization' } });
+  const spoken = [];
+  await teardown({ environment: 'cuplanner' }, { state: withDatabase(), log: (line) => spoken.push(line) });
+  assert.match(spoken.join('\n'), /app registration "sp-x-capevents".*after its Viewer role on the KQL database "Capacity Utilization" is dropped/);
+
+  const run = async (kusto, extra = {}) => {
+    const made = fakes();
+    const order = [];
+    const az = (args) => { order.push(`az ${args.slice(0, 3).join(' ')}`); return made.az(args); };
+    const result = await teardown({ environment: 'cuplanner', yes: true, skipAzure: true, skipFabric: true }, {
+      state: withDatabase(), log: quiet, az, tenant: () => TENANT, removeState: () => {}, ...extra,
+      kusto: async (request) => { order.push(`kusto ${request.queryUri} ${request.csl}`); return kusto(request); },
+    });
+    return { result, order };
+  };
+
+  const dropped = await run(async () => ({ status: 200 }));
+  assert.equal(dropped.result.ok, true);
+  assert.equal(dropped.result.results[0].outcome, 'deleted; its Viewer role on the KQL database "Capacity Utilization" was dropped');
+  assert.deepEqual(dropped.order, ['az ad app show', `kusto ${URI} .drop database ['Capacity Utilization'] viewers ('aadapp=${APP};${TENANT}')`, 'az ad app delete'], 'the role goes first: afterwards the principal cannot be named');
+
+  const refused = await run(async () => ({ status: 403, text: '' }));
+  assert.equal(refused.result.ok, true, 'a role that could not be dropped does not stop the app registration from being deleted');
+  assert.match(refused.result.results[0].outcome, /^deleted; its Viewer role .* could not be dropped \(HTTP 403\); an administrator of the database can run:\n {4}\.drop database \['Capacity Utilization'\] viewers/);
+  assert.ok(refused.order.includes('az ad app delete'));
+
+  const unreachable = await run(async () => { throw new Error('The KQL database did not answer (ENOTFOUND).'); });
+  assert.match(unreachable.result.results[0].outcome, /^deleted; .* could not be dropped \(The KQL database did not answer \(ENOTFOUND\)\.\)/);
+
+  const bare = fakes();
+  const kustoCalls = [];
+  const plain = await teardown({ environment: 'cuplanner', yes: true, skipAzure: true, skipFabric: true }, { state: fullState(), log: quiet, az: bare.az, tenant: () => TENANT, removeState: () => {}, kusto: async (request) => { kustoCalls.push(request); return { status: 200 }; } });
+  assert.equal(plain.results[0].outcome, 'deleted');
+  assert.deepEqual(kustoCalls, [], 'a state that does not name the database leaves it alone');
+});
+
 test('a sign-in that moved to another tenant stops the teardown before anything is mistaken for gone', async () => {
   const made = fakes();
   await assert.rejects(() => teardown({ environment: 'cuplanner', yes: true }, { state: fullState(), log: quiet, az: made.az, fabric: made.fabricRequest, tenant: () => 'ffffffff-6666-4666-8666-666666666666' }), /signed in to the tenant ffffffff.*belongs to the tenant eeeeeeee/s);

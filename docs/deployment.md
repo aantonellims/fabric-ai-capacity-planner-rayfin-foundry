@@ -172,12 +172,13 @@ Optional. It lets the planner read what its test queries cost, a few seconds aft
 
 **With the deployment**: add `--capacity-events-uri https://<name>.<zone>.kusto.fabric.microsoft.com` (the *Query URI* of the database, from its details in Fabric) to step 2, and `--capacity-events-database <name>` if it is not called `Capacity Utilization`. You must be an administrator of the database.
 The deployment creates the app registration `sp-<environment>-capevents` (or the name you give with `--service-principal`) with a **90-day** secret, gives it the *Viewer* role on that database only (`.add database ['Capacity Utilization'] viewers (...)`, checked afterwards with `.show database principals`), and sets the five secrets.
+It makes the app registration at the start of step 2 and asks the database for it only when its service principal is four minutes old (the rest of step 2 takes longer than that, so there is usually nothing to wait for). The wait matters: a KQL database that is asked for a new principal too early answers `HTTP 400, Request is invalid` and, in a test, kept refusing that principal for more than 20 minutes (a command sent 4 seconds after the creation failed; the first command sent 2.4 minutes after the creation of another app registration was accepted at once). If you see that refusal for an app registration that an earlier run made, delete the app registration in Microsoft Entra and run step 2 again: the new one has an id the database was never asked for (this was tested; how long a refused principal stays refused was not measured beyond 20 minutes).
 Run step 2 again before the secret expires: it makes a new one, and the app says when one is about to. The accelerator must be collecting (its Eventstream running) while the test queries run and for a few minutes after: it holds only what happened after it started.
 
 **By hand.** (Why not the app's own identity: Rayfin 2.0.0 documents a custom audience for the KQL service, but the deployed platform refuses it with `GenericConnectionCustomAudienceRequiresItemIdentity` unless the app runs as its own identity, which would change who every other server call runs as. Checked 18 Nov 2026.)
 
 1. In Microsoft Entra, register an application (single tenant) and add a client secret. A short life is wise (90 days): when it expires, the step and the advisor say so when they read the cost of test queries, and you set the secret again.
-2. Give it the *Viewer* role on that database only, with this command in the database's query editor (you need to be an admin of the database):
+2. Give it the *Viewer* role on that database only, with this command in the database's query editor (you need to be an admin of the database). Wait about four minutes after you created the app registration: a database that is asked for a new principal too early refuses it for a long time (see above).
 
    ```kql
    .add database ['Capacity Utilization'] viewers ('aadapp=<client id>;<tenant id>') 'AI Capacity Planner capacity events reader'
@@ -286,14 +287,14 @@ node scripts/teardown.mjs --environment <environment>          # shows what woul
 node scripts/teardown.mjs --environment <environment> --yes    # deletes it
 ```
 
-Teardown deletes the app item in Fabric (and any SQL database or functions item that Rayfin left beside it with the same name), the Azure resource group (and **purges the soft-deleted Foundry account**, which would otherwise hold its name and model quota), and the app registration of the accelerator reader, and
-it checks each resource against what the deployment recorded first: a resource group that is not tagged `workload=ai-capacity-planner` and `environment=<environment>`, or an app registration that was renamed, is not deleted. It never deletes your semantic models, FUAM, the accelerator, other workspaces, capacities or the subscription.
+Teardown deletes the app item in Fabric (and any SQL database or functions item that Rayfin left beside it with the same name), the Azure resource group (and **purges the soft-deleted Foundry account**, which would otherwise hold its name and model quota), and the app registration of the accelerator reader, after dropping the *Viewer* role that the deployment gave it on the accelerator's KQL database (an account that is not an administrator of the database is told the command to ask for, and the app registration is deleted all the same), and
+it checks each resource against what the deployment recorded first: a resource group that is not tagged `workload=ai-capacity-planner` and `environment=<environment>`, or an app registration that was renamed, is not deleted. It never deletes your semantic models, FUAM, the accelerator (only that Viewer role is dropped), other workspaces, capacities or the subscription.
 
 | Option | Effect |
 |---|---|
 | `--yes` | Actually delete (without it nothing is deleted) |
 | `--delete-workspace` | Also delete the Fabric workspace, but only one that the deployment created. By default only the app item is deleted, because other items you added to the workspace would be lost with it |
-| `--skip-azure`, `--skip-entra`, `--skip-fabric` | Keep the resource group, the app registration, or the app in Fabric |
+| `--skip-azure`, `--skip-entra`, `--skip-fabric` | Keep the resource group, the app registration (and its Viewer role), or the app in Fabric |
 | `--keep-state` | Keep the local state afterwards (it can hold the secret of the accelerator reader) |
 
 When the sign-in has moved to another tenant since the deployment, teardown stops before it deletes anything, with the command that fixes it, because a resource it cannot find would otherwise be taken for one that is already gone.
