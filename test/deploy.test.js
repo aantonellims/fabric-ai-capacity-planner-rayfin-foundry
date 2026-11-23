@@ -9,6 +9,7 @@ import {
   PHASES, agentName, agentSecrets, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
   nextStepAfterProvision, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv,
 } from '../scripts/deploy.mjs';
+import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -25,8 +26,8 @@ test('the defaults are the ones the documentation gives, and a model that is kno
   const options = parse();
   assert.equal(options.environment, 'cuplanner');
   assert.equal(options.location, 'swedencentral');
-  assert.equal(options.model, 'gpt-5.5');
-  assert.equal(options.modelVersion, '2026-04-24');
+  assert.equal(options.model, 'gpt-6.2-sol');
+  assert.equal(options.modelVersion, '2026-11-17');
   assert.equal(options.modelCapacity, '200');
   assert.equal(options.modelCapacityAuto, true, 'the default capacity may be lowered to the quota that is free');
   assert.equal(options.workspaceName, 'AI Capacity Planner');
@@ -93,7 +94,7 @@ test('options that cannot work together or are not in the shape Azure and Fabric
 test('the template is given a name only when one was chosen, and always the principal that gets the Azure AI User role', () => {
   const principal = { id: '66666666-6666-4666-8666-666666666666', type: 'User' };
   assert.deepEqual(azureParameters(parse(), principal), [
-    'environmentName=cuplanner', 'location=swedencentral', 'modelName=gpt-5.5', 'modelVersion=2026-04-24', 'modelCapacity=200',
+    'environmentName=cuplanner', 'location=swedencentral', 'modelName=gpt-6.2-sol', 'modelVersion=2026-11-17', 'modelCapacity=200',
     `deployerPrincipalId=${principal.id}`, 'deployerPrincipalType=User',
   ]);
   const named = azureParameters(parse('--resource-group', 'rg-x', '--foundry-name', 'acct-x', '--foundry-project', 'proj-x', '--model-deployment', 'dep-x'), { id: principal.id, type: 'ServicePrincipal' });
@@ -117,7 +118,7 @@ test('a name chosen on the first run is kept on the next, and another name for t
 });
 
 test('a rerun keeps the capacity that is deployed, a capacity that was asked for wins, and the quota that is free lowers only the default', () => {
-  const state = { azure: { modelCapacity: 120, modelDeploymentName: 'gpt-5.5' } };
+  const state = { azure: { modelCapacity: 120, modelDeploymentName: DEFAULT_MODEL } };
   assert.equal(rememberedCapacity(parse(), state), '120');
   assert.equal(rememberedCapacity(parse('--model-capacity', '300'), state), '300');
   assert.equal(rememberedCapacity(parse(), {}), '200');

@@ -141,6 +141,8 @@ test('the default model, its version and its quota are the ones the template car
   assert.equal(parameter('modelName'), DEFAULT_MODEL);
   assert.equal(parameter('modelVersion'), MODEL_VERSIONS[DEFAULT_MODEL]);
   assert.equal(Number(parameter('modelCapacity')), DEFAULT_CAPACITY);
+  const agentFile = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
+  assert.equal(agentFile.model, DEFAULT_MODEL, 'agent/azure.yaml (and so agent.json) names the default model');
   assert.equal(parameter('environmentName'), 'cuplanner');
   assert.equal(parameter('location'), 'swedencentral');
   assert.ok(MIN_CAPACITY < DEFAULT_CAPACITY);

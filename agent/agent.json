@@ -1,7 +1,7 @@
 {
   "kind": "prompt",
   "name": "cu-planner-advisor",
-  "model": "gpt-5.5",
+  "model": "gpt-6.2-sol",
   "harness": {
     "type": "microsoft_copilot_preview"
   },

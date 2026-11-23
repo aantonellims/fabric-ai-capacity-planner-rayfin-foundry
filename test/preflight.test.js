@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
+import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
 import {
   atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, nodeNewer, nodeSupported,
   ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
@@ -68,8 +69,8 @@ test('a resource group is the deployment\'s own only when it carries both tags, 
   assert.deepEqual(lookUpResourceGroup(() => ({ status: 1, stderr: 'AuthorizationFailed: nope' }), 'rg', SUB), { error: 'AuthorizationFailed: nope' });
 });
 
-const usage = (limit, used, name = 'OpenAI.GlobalStandard.gpt-5.5') => [{ name: { value: name }, limit, currentValue: used }];
-const quota = (usages, extra = {}) => quotaCheck(usages, { model: 'gpt-5.5', capacity: '200', location: 'swedencentral', ...extra });
+const usage = (limit, used, name = `OpenAI.GlobalStandard.${DEFAULT_MODEL}`) => [{ name: { value: name }, limit, currentValue: used }];
+const quota = (usages, extra = {}) => quotaCheck(usages, { model: DEFAULT_MODEL, capacity: '200', location: 'swedencentral', ...extra });
 
 test('quota: enough is ok, a default that does not fit is lowered when the app still works, and a capacity that was asked for is never changed', () => {
   assert.equal(quota(usage(2000, 1000)).status, 'ok');
@@ -85,7 +86,7 @@ test('quota: enough is ok, a default that does not fit is lowered when the app s
   assert.match(tooLittle.fix, /at least 100.*--model-capacity 50/s);
   assert.equal(quota(usage(2000, 0), { capacity: '50' }).status, 'warn', 'a request below the minimum is allowed with a warning');
   assert.equal(quota([], {}).status, 'warn', 'a model that is not listed is a warning: the deployment says');
-  assert.match(quota([]).detail, /no GlobalStandard quota is listed for gpt-5\.5 in swedencentral/);
+  assert.match(quota([]).detail, new RegExp(`no GlobalStandard quota is listed for ${DEFAULT_MODEL.replace(/\./g, '\\.')} in swedencentral`));
 });
 
 test('quota: the capacity the deployment already holds counts as free, and a rerun that was not asked for another keeps it', () => {
@@ -216,13 +217,13 @@ test('a resource group and a Foundry name that were chosen are checked, and only
 test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {
   const recorded = await runPreflight(parseArgs(['--subscription', SUB]), {
     run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true,
-    state: { azure: { modelDeploymentName: 'gpt-5.5', modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
+    state: { azure: { modelDeploymentName: DEFAULT_MODEL, modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
   });
   assert.match(recorded.checks.find((entry) => entry.id === 'quota').detail, /already deployed/);
   const inAzure = await preflight([], { table: [
     [/^az cognitiveservices usage list/, ok(usage(2000, 1950))],
     [/^az cognitiveservices account list/, ok([{ name: 'aif-one' }])],
-    [/^az cognitiveservices account deployment list/, ok([{ name: 'gpt-5.5', sku: { capacity: 150 }, properties: { model: { name: 'gpt-5.5' } } }])],
+    [/^az cognitiveservices account deployment list/, ok([{ name: DEFAULT_MODEL, sku: { capacity: 150 }, properties: { model: { name: DEFAULT_MODEL } } }])],
     ...baseTable(),
   ] });
   const found = inAzure.checks.find((entry) => entry.id === 'quota');

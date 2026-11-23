@@ -8,9 +8,9 @@ services:
     deployments:
       - model:
           format: OpenAI
-          name: gpt-5.5
-          version: "2026-04-24"
-        name: gpt-5.5
+          name: gpt-6.2-sol
+          version: "2026-11-17"
+        name: gpt-6.2-sol
         sku:
           capacity: 500
           name: GlobalStandard
@@ -37,7 +37,7 @@ services:
       - The margin on the AI's CU-seconds (aiMarginPct, 25% to start) is the admin's choice and is in every AI figure of a forecast: say so when you quote one. It makes the sizing safer, not the estimate more accurate. Change it only when the admin asks for a margin or gives one; never to change a verdict.
       - Refuse anything outside capacity planning for AI-generated DAX, and anything that would change Fabric items, capacities or permissions.
     kind: prompt
-    model: gpt-5.5
+    model: gpt-6.2-sol
     name: cu-planner-advisor
     project: .
     skills:

@@ -19,7 +19,7 @@ The deployment is two scripts that you can run on their own or together. **Every
 
 | Where | What | Created by |
 |---|---|---|
-| Azure | A resource group `rg-<environment>-foundry`, tagged `workload=ai-capacity-planner` and `environment=<environment>`. In it: a Microsoft Foundry account `aif-<environment>-<suffix>` (Microsoft Entra only, no API keys), a project `<environment>-project`, a model deployment named after the model (`gpt-5.5`, GlobalStandard, 200K tokens per minute by default), and the **Azure AI User** role of the person who deploys on the account | Step 1, with [`infra/main.bicep`](../infra/main.bicep) |
+| Azure | A resource group `rg-<environment>-foundry`, tagged `workload=ai-capacity-planner` and `environment=<environment>`. In it: a Microsoft Foundry account `aif-<environment>-<suffix>` (Microsoft Entra only, no API keys), a project `<environment>-project`, a model deployment named after the model (`gpt-6.2-sol`, GlobalStandard, 200K tokens per minute by default), and the **Azure AI User** role of the person who deploys on the account | Step 1, with [`infra/main.bicep`](../infra/main.bicep) |
 | Microsoft Foundry | The three Skills of `agent/skills/` as versioned Skills of the project, and the agent `cu-planner-advisor` on the Microsoft Copilot harness, with those versions pinned. A Skill or an agent whose content did not change is left as it is | Step 1, with [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs) and `azd` |
 | Fabric | A workspace `AI Capacity Planner` on your capacity (an existing one is used as it is), and in it the Rayfin app `ai-capacity-planner`: web site, functions, the connector `fuamcore` to FUAM (and `capacitymetrics`, only when you name the model) | Step 2, with the Rayfin CLI (`rayfin up`) |
 | The Rayfin app | The secrets `FOUNDRY_PROJECT_ENDPOINT` and `FOUNDRY_AGENT_NAME`; with `--allowed-models`, `ALLOWED_MODEL_IDS`; with `--capacity-events-uri`, the five `CAPACITY_EVENTS_*` secrets | Step 2 |
@@ -99,8 +99,8 @@ Every option is checked before anything is created; a wrong value or a combinati
 | `--subscription <id>` | 1 (and `deploy.mjs`) | The Azure subscription that will hold the Foundry resources. Step 2 reads it from the state |
 | `--environment <name>` | both | Resource name prefix, 3 to 20 lowercase letters or digits (default `cuplanner`). One environment per Fabric workspace; it selects the state |
 | `--location <region>` | 1 | Azure region (default `swedencentral`) |
-| `--model <name>` | 1 | The model to deploy (default `gpt-5.5`, the one every eval was run on). Another model needs `--model-version <version>` and has not been validated |
-| `--model-version <version>` | 1 | The version of the model; known for `gpt-5.5` (`2026-04-24`) |
+| `--model <name>` | 1 | The model to deploy (default `gpt-6.2-sol`, the one the evals were run on). A model that is not `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol` or `gpt-5.5` needs `--model-version <version>`; none but the default is validated |
+| `--model-version <version>` | 1 | The version of the model; known for `gpt-6.2-sol` (`2026-11-17`), `gpt-6.1-terra` (`2026-10-26`), `gpt-6.1-sol` (`2026-09-29`) and `gpt-5.5` (`2026-04-24`) |
 | `--model-capacity <n>` | 1 | Quota of the deployment in thousand tokens per minute. Default 200, **lowered to what is free** when that is less (100 at least); a number you give is never lowered ([Model and quota](#model-and-quota)) |
 | `--model-deployment <name>` | 1 | The name of the model deployment the agent uses (default: the name of the model) |
 | `--resource-group <name>` | 1 | The resource group to create (default `rg-<environment>-foundry`). Teardown deletes all of it, so it must be one only this deployment uses: an existing group that is not tagged as this deployment's is refused |
@@ -253,11 +253,11 @@ It expires 90 days after it was made. Run step 2 again with the same options, in
 ### Change the model, region or capacity
 
 `--model-capacity <n>` on step 1 changes the quota of the deployment in place; give the same number on later runs of step 1, or the recorded capacity is kept. A different `--model` (with `--model-version`) adds a new deployment beside the old one and moves the agent to it; the old one keeps its quota until you delete it.
-The agent's behavior was evaluated on `gpt-5.5`; another model has not been validated. A different `--location` for an existing environment would build a second set of resources: use another `--environment`.
+The agent's behavior is evaluated on `gpt-6.2-sol` (the default); another model has not been validated. A different `--location` for an existing environment would build a second set of resources: use another `--environment`.
 
 ### Model and quota
 
-The advisor runs on **`gpt-5.5`** (GlobalStandard). One round of a conversation is about 13,000 input tokens (instructions, Skills and nine tool schemas) and takes 4 to 8 seconds; the first round of a conversation about 30,000 to 40,000 tokens, while the three Skills load; a full
+The advisor runs on **`gpt-6.2-sol`** (GlobalStandard). One round of a conversation is about 13,000 input tokens (instructions, Skills and nine tool schemas) and takes 4 to 8 seconds; the first round of a conversation about 30,000 to 40,000 tokens, while the three Skills load; a full
 assess-plan-forecast conversation about 100,000 tokens ([agent/README.md](../agent/README.md#costs-and-limits)).
 
 | What | Thousand tokens per minute |

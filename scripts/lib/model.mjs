@@ -1,12 +1,15 @@
 // The model the advisor agent runs on, and the quota it needs. scripts/deploy.mjs, scripts/preflight.mjs and scripts/deploy-agents.mjs read it from here;
 // infra/main.bicep carries the same defaults, and a test keeps them equal.
 
-// The default model: the one the 26 evals of agent/scripts/eval.mjs and every measurement of the planner were run on. Another model can be asked for with
-// --model and --model-version, but it has not been validated.
-export const DEFAULT_MODEL = 'gpt-5.5';
+// The default model: the one the evals of agent/scripts/eval.mjs are run on (docs/deployment.md#model-and-quota says which models were). Another model can be asked
+// for with --model, and --model-version when it is not one of those below, but its behavior has not been validated.
+export const DEFAULT_MODEL = 'gpt-6.2-sol';
 
 // The versions of the models that are known by name, so that --model alone is enough for them. Any other model needs --model-version.
 export const MODEL_VERSIONS = {
+  'gpt-6.2-sol': '2026-11-17',
+  'gpt-6.1-terra': '2026-10-26',
+  'gpt-6.1-sol': '2026-09-29',
   'gpt-5.5': '2026-04-24',
 };
 

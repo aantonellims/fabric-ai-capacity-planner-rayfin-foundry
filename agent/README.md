@@ -51,7 +51,7 @@ reached by the app (the `fabricIq` function), not by the agent. This also keeps 
 (approvals, budgets, output trimming).
 
 The same stall happens, less often, when one model step mixes a **skill load** with an app tool call (seen in Application
-Insights: the `chat gpt-5.5` span of that step runs until the client gives up, with `execute_tool skill` and
+Insights, on `gpt-5.5`: the `chat gpt-5.5` span of that step runs until the client gives up, with `execute_tool skill` and
 `external_tool get_scenario` underneath). `instructions.md` therefore tells the agent to load all three skills together in
 one step before any other tool, once per conversation, and never in the same step as another tool.
 
@@ -112,5 +112,5 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
 
 - A conversation round costs about 13,000 input tokens (instructions, skills and nine tool schemas) and takes 4 to 8 seconds;
   the first round of a conversation about 30,000 to 40,000 tokens (three skills load). A full assess-plan-forecast conversation is
-  about 100,000 tokens. The deployment of this repository asks for 200K tokens per minute for the model deployment `gpt-5.5` by default (`--model-capacity` changes it, `infra/main.bicep`).
+  about 100,000 tokens. The deployment of this repository asks for 200K tokens per minute for the model deployment `gpt-6.2-sol` by default (`--model-capacity` changes it, `infra/main.bicep`).
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.
