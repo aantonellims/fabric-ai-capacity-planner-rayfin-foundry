@@ -17,8 +17,9 @@ const codeCells = notebook.cells.filter((cell) => cell.cell_type === 'code').map
 const G = (n) => `${String(n).repeat(8)}-${String(n).repeat(4)}-4${String(n).repeat(3)}-8${String(n).repeat(3)}-${String(n).repeat(12)}`;
 const SUB = G(1);
 
-// The Python that runs the cells, when there is one; the tests that need it are skipped otherwise.
-const python = ['python3', 'python'].find((name) => {
+// The Python that runs the cells, when there is one; the tests that need it are skipped otherwise. On Windows `python3` is often an alias of the Microsoft Store, which crashes
+// the Node.js 20 that tries to start it, so `python` is looked for first there.
+const python = (process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']).find((name) => {
   const probe = spawnSync(name, ['--version'], { encoding: 'utf8' });
   return probe.status === 0 && /^Python 3\./.test(`${probe.stdout}${probe.stderr}`);
 });
