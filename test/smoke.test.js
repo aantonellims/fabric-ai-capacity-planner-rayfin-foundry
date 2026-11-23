@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, networkCause, runSmoke, secretNames } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -232,6 +232,39 @@ test('the advisor is asked again while a new role or secret reaches the function
   const other = depsFor({ caller: async (name) => (name === 'capacityEventsStatus' ? { configured: false } : { status: 'failed', errorCode: 'not_found' }) });
   await runSmoke({ environment: 'cuplanner' }, other.deps);
   assert.equal(other.slept.filter((ms) => ms === 45_000).length, 0, 'an error that waiting cannot cure is reported at once');
+});
+
+test('the first read of the agent is asked again when the network drops it, and a lasting failure is reported with its cause instead of a bare "fetch failed"', async () => {
+  const dropped = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+  let reads = 0;
+  const flaky = async (url) => {
+    if (!String(url).startsWith(ENDPOINT)) return { status: 200 };
+    reads += 1;
+    if (reads < 3) throw dropped('ECONNRESET');
+    return { status: 200, json: async () => published() };
+  };
+  const recovering = depsFor({ fetch: flaky });
+  assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, recovering.deps)).agent, 'ok');
+  assert.equal(reads, 3, 'dropped twice, answered the third time');
+  assert.deepEqual(recovering.slept, [3000, 3000], 'asked again after 3 seconds each time');
+
+  let calls = 0;
+  const down = depsFor({ fetch: async (url) => { if (String(url).startsWith(ENDPOINT)) { calls += 1; throw dropped('ENOTFOUND'); } return { status: 200 }; } });
+  const result = await runSmoke({ environment: 'cuplanner' }, down.deps);
+  const advisorCheck = result.checks.find((entry) => entry.id === 'agent');
+  assert.equal(advisorCheck.status, 'fail');
+  assert.equal(advisorCheck.detail, 'the Foundry project did not answer (ENOTFOUND)');
+  assert.equal(calls, 3, 'asked three times, no more');
+  assert.equal(result.checks.some((entry) => entry.id === 'agent-answers'), false, 'an agent that could not be read is not asked a question');
+
+  const refused = depsFor({ fetch: fetchStub({ agentAnswer: { status: 403, json: async () => ({}) } }) });
+  assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, refused.deps)).agent, 'fail');
+  assert.deepEqual(refused.slept, [], 'an answer, even a refusal, is not asked again');
+
+  assert.equal(networkCause(dropped('ETIMEDOUT')), 'ETIMEDOUT');
+  assert.equal(networkCause(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), 'timed out');
+  assert.equal(networkCause(new Error('boom')), 'boom');
+  assert.equal(networkCause(undefined), 'network error');
 });
 
 test('the sign-in module of the pinned Rayfin CLI is found (a path that does not exist made the app check a warning on every deployment), and an older path is tried second', async () => {

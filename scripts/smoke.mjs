@@ -103,6 +103,22 @@ export function appCallProblems({ status, advisor }) {
 // ---------- the checks ----------
 const first = (result) => String(result.stderr || result.stdout || '').replace(/\r/g, '').split('\n').filter((line) => line.trim() && !/^WARNING/.test(line)).pop() ?? '';
 
+// Why a request that was dropped failed: Node's fetch only says "fetch failed" and keeps the reason (ENOTFOUND, ECONNRESET, a timeout) in error.cause.
+export const networkCause = (error) => error?.cause?.code ?? (error?.name === 'TimeoutError' ? 'timed out' : error?.message ?? 'network error');
+
+// A read that the network can drop. The first call to a Foundry project that was made minutes ago failed once with a bare "fetch failed" and answered when it was run again, so it is
+// asked three times, 3 seconds apart. An answer, whatever its status, is not asked again; what is still dropped after that is reported with its cause.
+export async function askAgain(call, wait, what) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt === 3) throw new Error(`${what} did not answer (${networkCause(error)})`);
+      await wait(3000);
+    }
+  }
+}
+
 export async function runSmoke(options, deps = {}) {
   const state = deps.state ?? loadState(options.environment);
   const run = deps.az ?? ((args) => az(args, { allowFailure: true }));
@@ -147,7 +163,7 @@ export async function runSmoke(options, deps = {}) {
     await attempt('agent', 'Advisor agent', async () => {
       if (!PROJECT_ENDPOINT.test(foundryEndpoint)) return check('agent', 'Advisor agent', 'fail', 'the recorded Foundry address is not a project address');
       const token = (deps.token ?? azureToken)('https://ai.azure.com');
-      const answer = await (deps.fetch ?? fetch)(`${foundryEndpoint.replace(/\/$/, '')}/agents/${agentName()}?api-version=v1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+      const answer = await askAgain(() => (deps.fetch ?? fetch)(`${foundryEndpoint.replace(/\/$/, '')}/agents/${agentName()}?api-version=v1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }), deps.sleep ?? sleep, 'the Foundry project');
       if (answer.status === 404) return check('agent', 'Advisor agent', 'fail', `the project has no agent called ${agentName()}`, 'Run node scripts/deploy-agents.mjs.');
       if (answer.status !== 200) return check('agent', 'Advisor agent', 'fail', `the project answered HTTP ${answer.status}`, answer.status === 403 || answer.status === 401 ? 'The signed-in person needs the Azure AI User role on the Foundry account.' : undefined);
       const published = await answer.json();

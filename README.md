@@ -72,7 +72,7 @@ Two ways to run the same two scripts, [`scripts/provision.mjs`](scripts/provisio
 or from a **terminal**. Every step is safe to run again: each one finds what exists and continues.
 
 > **Status of the deployment.** The scripts and the notebook follow the deployment of [semantic-model-checklist-rayfin-foundry](https://github.com/aantonellims/semantic-model-checklist-rayfin-foundry), which was tried end to end in a tenant. This repository's own deployment was run end to end on 23 November 2026, in one tenant: from a terminal with FUAM
-> and the Capacity Events accelerator, from a terminal without them, and from a Fabric notebook, each one then used in the Fabric portal and removed ([what ran, what it found, and what was not tried](docs/deploy-from-notebook.md#what-was-tested)). It also has unit tests that need no cloud (`npm run test:deploy`). Start with `mode = "check"`, which creates nothing.
+> and the Capacity Events accelerator, from a terminal without them, and from a Fabric notebook, each one then used in the Fabric portal and removed ([what ran, what it found, and what was not tried](docs/deploy-from-notebook.md#what-was-tested)). Once FUAM became an input that you name, a terminal deployment and a notebook deployment ran again the same day (with FUAM, without the accelerator). It also has unit tests that need no cloud (`npm run test:deploy`). Start with `mode = "check"`, which creates nothing.
 
 ### Deploy in 5 steps from a Fabric notebook (recommended)
 
