@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// Checks a deployed environment from the outside, with your own sign-ins, and says whether the app can work. It changes nothing.
+//   node scripts/smoke.mjs [--environment <name>] [--skip-app]
+// It reads infra/.deployment/<environment>/state.json (written by scripts/provision.mjs and scripts/deploy-rayfin.mjs), looks at the Azure resources, the agent in the Foundry project, the
+// Fabric workspace and app, and the web site, and reads which secrets the app has (names only). Then, when a token that carries the Item.Execute.All permission can be had (see below),
+// it asks the deployed app itself: it opens a session on the app, the token exchange the Fabric portal makes for a user, and calls two read-only functions, one of which sends one
+// short message to the advisor. That proves what no other check can: the secrets reached the functions, the person who owns the app can call the agent, and the agent answers.
+// scripts/deploy-rayfin.mjs runs this at the end.
+import fs from 'node:fs';
+import path from 'node:path';
+import { az, azureToken, exec, fabric, isMain, loadState, log, root, sameTenant, sleep } from './lib/cli.mjs';
+import { DEFAULT_ENVIRONMENT, PROJECT_ENDPOINT, agentName } from './deploy.mjs';
+import { rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
+
+// The app's token exchange accepts a delegated Power BI token that carries this permission (or AppBackend.Execute.All).
+export const APP_SCOPE = 'https://analysis.windows.net/powerbi/api/Item.Execute.All';
+export const APP_LOGIN = `az login --scope ${APP_SCOPE}`;
+// The secrets the functions read to reach the advisor (the others are optional).
+export const REQUIRED_SECRETS = ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME'];
+const AZURE_AI_USER = '53ca6127-db72-4b80-b1b0-d745d6d5456d';
+
+const HELP = `Usage: node scripts/smoke.mjs [--environment <name>] [--skip-app]
+
+Checks a deployed environment from the outside, with your own sign-ins, and says whether the app can work. Nothing is changed.
+
+  --environment <name>   The environment to check (default "${DEFAULT_ENVIRONMENT}"): the one given to scripts/provision.mjs and scripts/deploy-rayfin.mjs.
+  --skip-app             Do not ask the deployed app itself (no session is opened on it); check the cloud resources only.
+
+It checks the Azure resource group, the Foundry account and model deployment, the role of the person who owns the app, the agent in the Foundry project, the Fabric workspace and
+app, the web site, and that the app has the secrets the functions need (names only; values are never read). Then it opens a session on the app and calls two read-only functions,
+one of them sending one short message to the advisor. Opening that session needs a token with the Item.Execute.All permission: the Rayfin CLI's own sign-in ("rayfin login") or
+one interactive sign-in of the Azure CLI:  ${APP_LOGIN}
+
+The address of the app is behind Azure Front Door. A new one can take several minutes to start answering, so for 15 minutes after a deployment an address that does not answer is
+reported as a warning; later it is a failure. A role assignment made a moment ago can take a few minutes to reach Foundry: the advisor is asked again for up to six minutes.
+`;
+
+const check = (id, label, status, detail, fix) => ({ id, label, status, detail, ...(fix ? { fix } : {}) });
+
+// ---------- pure parts ----------
+// The names in what `rayfin --json secret list` printed (the CLI lists names and timestamps, never values). Whatever shape the list has, a name is found.
+export function secretNames(stdout) {
+  const text = String(stdout ?? '');
+  const start = text.search(/[[{]/);
+  if (start < 0) return [];
+  try {
+    const parsed = JSON.parse(text.slice(start));
+    const list = Array.isArray(parsed) ? parsed : (parsed.secrets ?? parsed.items ?? parsed.data ?? []);
+    return list.map((entry) => (typeof entry === 'string' ? entry : entry?.name)).filter((name) => typeof name === 'string');
+  } catch {
+    return [...text.matchAll(/"name"\s*:\s*"([A-Z][A-Z0-9_]+)"/g)].map((match) => match[1]);
+  }
+}
+
+// What the agent in the project says it is, against what the repository says it should be (agent/agent.json): the harness, the skills by name and the function tools the app answers.
+export function agentProblems(published, expected) {
+  const definition = published?.versions?.latest?.definition;
+  if (!definition) return ['the project has no version of the agent'];
+  const problems = [];
+  if (definition.kind !== 'prompt' || definition.harness?.type !== 'microsoft_copilot_preview') problems.push('it does not run on the Microsoft Copilot harness');
+  const skills = (definition.skills ?? []).map((skill) => skill.name).sort();
+  if (JSON.stringify(skills) !== JSON.stringify([...expected.skills].sort())) problems.push(`its Skills are ${skills.join(', ') || 'none'}, not ${[...expected.skills].sort().join(', ')}`);
+  const tools = (definition.tools ?? []).filter((tool) => tool.type === 'function').map((tool) => tool.name).sort();
+  const wanted = (expected.tools ?? []).filter((tool) => tool.type === 'function').map((tool) => tool.name).sort();
+  if (JSON.stringify(tools) !== JSON.stringify(wanted)) problems.push('its function tools are not the ones the app answers (the agent is out of date: run node scripts/deploy-agents.mjs)');
+  return problems;
+}
+
+// The web site answers behind Azure Front Door. A new address can take minutes: a failure to answer is a warning for 15 minutes after the deployment, a failure after that.
+export function hostingVerdict({ status, error }, deployedAt, now = Date.now()) {
+  const young = deployedAt && now - Date.parse(deployedAt) < 15 * 60_000;
+  if (!error && status >= 200 && status < 400) return { status: 'ok', detail: `the web site answers (HTTP ${status})` };
+  if (!error && (status === 401 || status === 403)) return { status: 'ok', detail: `the web site answers and asks for a sign-in (HTTP ${status}), as it should` };
+  const what = error ? `no answer (${error})` : `HTTP ${status}`;
+  return young
+    ? { status: 'warn', detail: `${what}, but the app was deployed less than 15 minutes ago: a new address can take that long`, fix: 'Check again in a few minutes: node scripts/smoke.mjs' }
+    : { status: 'fail', detail: what, fix: status === 404 ? 'A 404 from a Fabric app usually means its capacity is paused: resume it in the Azure portal.' : 'Open the app from its item in Fabric, and check the capacity is Active.' };
+}
+
+// What the two calls of the app answered: capacityEventsStatus must answer, and the advisor must reach a Foundry agent (its own errors are told apart).
+export function appCallProblems({ status, advisor }) {
+  const problems = [];
+  if (!status || typeof status.configured !== 'boolean') problems.push('the function capacityEventsStatus did not answer');
+  if (!advisor) problems.push('the function agentTurn did not answer');
+  else if (advisor.status === 'failed') {
+    const code = advisor.errorCode ?? 'error';
+    const why = {
+      not_configured: 'the secret FOUNDRY_PROJECT_ENDPOINT has not reached the functions yet (a new secret can take a few minutes), or was not set',
+      forbidden: 'the person who owns the app has no Azure AI User role on the Foundry project (a role assigned a moment ago can take a few minutes)',
+      unauthorized: 'Foundry rejected the sign-in of the app',
+      not_found: 'the agent was not found in the project (run node scripts/deploy-agents.mjs)',
+    }[code] ?? advisor.errorMessage ?? 'the advisor failed';
+    problems.push(`the advisor answered ${code}: ${why}`);
+  }
+  return problems;
+}
+
+// ---------- the checks ----------
+const first = (result) => String(result.stderr || result.stdout || '').replace(/\r/g, '').split('\n').filter((line) => line.trim() && !/^WARNING/.test(line)).pop() ?? '';
+
+export async function runSmoke(options, deps = {}) {
+  const state = deps.state ?? loadState(options.environment);
+  const run = deps.az ?? ((args) => az(args, { allowFailure: true }));
+  const request = deps.fabric ?? fabric;
+  const checks = [];
+  const attempt = async (id, label, body) => {
+    try { checks.push(await body()); } catch (error) { checks.push(check(id, label, 'fail', error instanceof Error ? error.message.split('\n')[0] : String(error))); }
+  };
+  if (!state.rayfin?.workspaceId && !state.azure) {
+    return { checks: [check('state', 'Deployment state', 'fail', `no deployment is recorded for "${options.environment}" on this machine`, `Run node scripts/provision.mjs and node scripts/deploy-rayfin.mjs first${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}.`)], ok: false };
+  }
+  checks.push(check('state', 'Deployment state', 'ok', `${options.environment}: ${state.azure ? 'Azure' : 'no Azure resources of its own'}, ${state.rayfin?.itemId ? 'app deployed' : 'app not deployed yet'}`));
+  const foundryEndpoint = state.rayfin?.foundryEndpoint ?? state.azure?.projectEndpoint;
+
+  if (state.azure?.resourceGroupName) {
+    const { resourceGroupName: group, subscription, accountName, modelDeploymentName } = state.azure;
+    await attempt('azure', 'Azure resources', async () => {
+      const shown = run(['group', 'show', '--name', group, '--subscription', subscription, '-o', 'json']);
+      if (shown.status !== 0) return check('azure', 'Azure resources', 'fail', `the resource group ${group} cannot be read: ${first(shown)}`, 'Run node scripts/provision.mjs again.');
+      const account = run(['cognitiveservices', 'account', 'show', '--name', accountName, '--resource-group', group, '--subscription', subscription, '-o', 'json']);
+      if (account.status !== 0) return check('azure', 'Azure resources', 'fail', `the Foundry account ${accountName} cannot be read: ${first(account)}`);
+      const deployment = run(['cognitiveservices', 'account', 'deployment', 'show', '--name', accountName, '--resource-group', group, '--deployment-name', modelDeploymentName, '--subscription', subscription, '-o', 'json']);
+      if (deployment.status !== 0) return check('azure', 'Azure resources', 'fail', `the model deployment ${modelDeploymentName} cannot be read: ${first(deployment)}`);
+      const state1 = JSON.parse(account.stdout).properties?.provisioningState;
+      const model = JSON.parse(deployment.stdout);
+      return state1 === 'Succeeded' && model.properties?.provisioningState === 'Succeeded'
+        ? check('azure', 'Azure resources', 'ok', `${group}: Foundry account ${accountName}, model ${modelDeploymentName} (${model.sku?.capacity}K tokens per minute)`)
+        : check('azure', 'Azure resources', 'fail', `the account is ${state1} and the model deployment ${model.properties?.provisioningState}`, 'Wait for the provisioning to end, or run node scripts/provision.mjs again.');
+    });
+    await attempt('role', 'Azure AI User role', async () => {
+      const me = run(['ad', 'signed-in-user', 'show', '--query', 'id', '-o', 'tsv']);
+      if (me.status !== 0) return check('role', 'Azure AI User role', 'warn', 'the signed-in user could not be read, so the role was not checked');
+      const listed = run(['role', 'assignment', 'list', '--assignee', me.stdout.trim(), '--scope', state.azure.accountResourceId, '--include-inherited', '--query', `[?ends_with(roleDefinitionId, '${AZURE_AI_USER}')].principalId`, '-o', 'json']);
+      if (listed.status !== 0) return check('role', 'Azure AI User role', 'warn', `the role assignments could not be read: ${first(listed)}`);
+      return JSON.parse(listed.stdout || '[]').length
+        ? check('role', 'Azure AI User role', 'ok', 'the signed-in person has it on the Foundry account (the app calls the agent as its owner)')
+        : check('role', 'Azure AI User role', 'fail', 'the signed-in person does not have it on the Foundry account', 'The deployment gives it to the person who deploys; give it to the owner of the app in the Azure portal (Access control).');
+    });
+  }
+
+  if (foundryEndpoint) {
+    await attempt('agent', 'Advisor agent', async () => {
+      if (!PROJECT_ENDPOINT.test(foundryEndpoint)) return check('agent', 'Advisor agent', 'fail', 'the recorded Foundry address is not a project address');
+      const token = (deps.token ?? azureToken)('https://ai.azure.com');
+      const answer = await (deps.fetch ?? fetch)(`${foundryEndpoint.replace(/\/$/, '')}/agents/${agentName()}?api-version=v1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+      if (answer.status === 404) return check('agent', 'Advisor agent', 'fail', `the project has no agent called ${agentName()}`, 'Run node scripts/deploy-agents.mjs.');
+      if (answer.status !== 200) return check('agent', 'Advisor agent', 'fail', `the project answered HTTP ${answer.status}`, answer.status === 403 || answer.status === 401 ? 'The signed-in person needs the Azure AI User role on the Foundry account.' : undefined);
+      const published = await answer.json();
+      const problems = agentProblems(published, JSON.parse(fs.readFileSync(path.join(root, 'agent', 'agent.json'), 'utf8')));
+      return problems.length
+        ? check('agent', 'Advisor agent', 'fail', problems.join('; '), 'Run node scripts/deploy-agents.mjs.')
+        : check('agent', 'Advisor agent', 'ok', `${agentName()} version ${published.versions.latest.version} on ${published.versions.latest.definition.model}, ${published.versions.latest.definition.skills.length} Skills`);
+    });
+  }
+
+  const rayfin = state.rayfin ?? {};
+  if (rayfin.workspaceId) {
+    await attempt('fabric', 'Fabric workspace and app', async () => {
+      const workspace = await request('GET', `/workspaces/${rayfin.workspaceId}`);
+      if (workspace.status !== 200) return check('fabric', 'Fabric workspace and app', 'fail', `the workspace ${rayfin.workspaceId} is not available (HTTP ${workspace.status})`);
+      const capacity = (await request('GET', '/capacities')).json?.value?.find((entry) => entry.id === workspace.json.capacityId);
+      if (capacity && capacity.state !== 'Active') return check('fabric', 'Fabric workspace and app', 'fail', `the workspace runs on ${capacity.displayName}, which is ${capacity.state}`, 'Resume the capacity in the Azure portal. A paused capacity makes the app unreachable.');
+      if (!rayfin.itemId) return check('fabric', 'Fabric workspace and app', 'fail', `the workspace "${workspace.json.displayName}" is there, but no app item is recorded`, 'Run node scripts/deploy-rayfin.mjs.');
+      const item = await request('GET', `/workspaces/${rayfin.workspaceId}/items/${rayfin.itemId}`);
+      return item.status === 200
+        ? check('fabric', 'Fabric workspace and app', 'ok', `"${item.json.displayName}" in "${workspace.json.displayName}"${capacity ? ` on ${capacity.displayName} (${capacity.sku})` : ''}`)
+        : check('fabric', 'Fabric workspace and app', 'fail', `the app item ${rayfin.itemId} is not available (HTTP ${item.status})`, 'Run node scripts/deploy-rayfin.mjs.');
+    });
+  }
+
+  if (rayfin.hostingUrl) {
+    await attempt('hosting', 'Web site', async () => {
+      let outcome;
+      for (let attemptNumber = 1; attemptNumber <= 3; attemptNumber++) {
+        try {
+          const answer = await (deps.fetch ?? fetch)(rayfin.hostingUrl, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+          outcome = { status: answer.status };
+        } catch (error) {
+          outcome = { error: error?.cause?.code ?? error?.message ?? 'network error' };
+        }
+        if (!outcome.error && outcome.status < 500) break;
+        await (deps.sleep ?? sleep)(3000);
+      }
+      const verdict = hostingVerdict(outcome, rayfin.deployedAt);
+      return check('hosting', 'Web site', verdict.status, verdict.detail, verdict.fix);
+    });
+  }
+
+  if (rayfin.itemId) {
+    await attempt('secrets', 'Rayfin secrets', async () => {
+      const cli = (deps.cli ?? rayfinCli)();
+      const result = (deps.exec ?? exec)(process.execPath, [cli, '--json', 'secret', 'list'], { cwd: root, env: deps.env ?? rayfinEnv({}, { tenant: state.azure?.tenantId }), allowFailure: true });
+      if (result.status !== 0 || /"status"\s*:\s*"error"/.test(result.stdout)) return check('secrets', 'Rayfin secrets', 'warn', `the secrets of the app could not be listed: ${first(result) || String(result.stdout).slice(0, 200)}`, 'The app may be paused or still starting.');
+      const names = secretNames(result.stdout);
+      const missing = REQUIRED_SECRETS.filter((name) => !names.includes(name));
+      return missing.length
+        ? check('secrets', 'Rayfin secrets', 'fail', `the app has no ${missing.join(', ')}`, `Run node scripts/deploy-rayfin.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}.`)
+        : check('secrets', 'Rayfin secrets', 'ok', `${names.length} set (${REQUIRED_SECRETS.join(', ')} among them; values are not read)`);
+    });
+  }
+
+  if (!options.skipApp && rayfin.apiUrl && rayfin.publishableKey && rayfin.itemId) {
+    await attempt('app', 'The app itself', async () => {
+      const token = await (deps.appToken ?? appToken)(state);
+      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${APP_LOGIN} (or rayfin login), then: node scripts/smoke.mjs`);
+      const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
+      const status = await caller('capacityEventsStatus', {});
+      let advisor;
+      // A role assigned a moment ago, or a secret set a moment ago, takes a few minutes to reach the function: the advisor is asked again.
+      for (let attemptNumber = 1; attemptNumber <= 8; attemptNumber++) {
+        advisor = await caller('agentTurn', { items: [{ kind: 'message', text: 'Reply with the single word ready. This is a deployment check, not a question.' }] });
+        if (advisor?.status !== 'failed' || !['forbidden', 'not_configured', 'unauthorized'].includes(advisor.errorCode)) break;
+        await (deps.sleep ?? sleep)(45_000);
+      }
+      const problems = appCallProblems({ status, advisor });
+      return problems.length
+        ? check('app', 'The app itself', 'fail', problems.join('; '))
+        : check('app', 'The app itself', 'ok', `the functions answer, the advisor answered (${advisor.inputTokens} input tokens)${status.configured ? `, and the Capacity Events database ${status.database} is connected` : ', and the Capacity Events accelerator is not connected (optional)'}`);
+    });
+  }
+  return { checks, ok: checks.every((entry) => entry.status !== 'fail') };
+}
+
+// A token for the app's session: the Azure CLI's when it carries the permission, else the Rayfin CLI's own sign-in. Undefined when neither does.
+async function appToken(state) {
+  const result = az(['account', 'get-access-token', '--scope', APP_SCOPE, '--query', 'accessToken', '-o', 'tsv'], { allowFailure: true });
+  if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
+  try {
+    const { getAuthenticatedToken } = await import('@microsoft/rayfin-cli/auth');
+    return (await getAuthenticatedToken([APP_SCOPE], { tenantId: state.azure?.tenantId })).token;
+  } catch {
+    return undefined;
+  }
+}
+
+// Calls a function of the deployed app the way the browser does: the token exchange of the Fabric portal, then POST functions/<name>/invoke.
+export async function callApp(rayfin, entraToken, name, body) {
+  const apiUrl = rayfin.apiUrl.endsWith('/') ? rayfin.apiUrl : `${rayfin.apiUrl}/`;
+  const common = { 'X-Publishable-Key': rayfin.publishableKey, 'x-ms-workload-resource-moniker': rayfin.itemId };
+  const brokered = await fetch(`${apiUrl}api/auth/v1/brokered/token`, { method: 'POST', headers: { authorization: `Bearer ${entraToken}`, ...common }, redirect: 'error', signal: AbortSignal.timeout(60_000) });
+  if (!brokered.ok) throw new Error(`the token exchange of the app failed (HTTP ${brokered.status})`);
+  const session = (await brokered.json()).accessToken;
+  const response = await fetch(`${apiUrl}functions/${name}/invoke`, { method: 'POST', headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json', ...common }, body: JSON.stringify(body), signal: AbortSignal.timeout(200_000) });
+  const json = await response.json().catch(() => undefined);
+  if (!response.ok) throw new Error(`the function ${name} answered HTTP ${response.status}`);
+  return json?.output ?? json;
+}
+
+const MARKS = { ok: '[ ok ]', warn: '[warn]', fail: '[FAIL]' };
+export function formatSmoke(checks) {
+  const width = Math.max(...checks.map((entry) => entry.label.length));
+  const lines = checks.map((entry) => {
+    const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
+    return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix}` : head;
+  });
+  const failed = checks.filter((entry) => entry.status === 'fail').length;
+  lines.push(failed ? `\n${failed} problem${failed > 1 ? 's' : ''} found.` : '\nNo problem found.');
+  return lines.join('\n');
+}
+
+function parseSmokeArgs(argv) {
+  const options = { environment: DEFAULT_ENVIRONMENT };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--help') options.help = true;
+    else if (argv[i] === '--skip-app') options.skipApp = true;
+    else if (argv[i] === '--environment') {
+      options.environment = argv[++i];
+      if (!options.environment || options.environment.startsWith('--')) throw new Error('Missing value for --environment');
+    } else throw new Error(`Unknown option: ${argv[i]}`);
+  }
+  if (!/^[a-z0-9]{3,20}$/.test(options.environment)) throw new Error('--environment must be 3-20 lowercase letters or digits.');
+  return options;
+}
+
+if (isMain(import.meta.url)) {
+  (async () => {
+    const options = parseSmokeArgs(process.argv.slice(2));
+    if (options.help) { console.log(HELP); return; }
+    const state = loadState(options.environment);
+    // The checks ask the Azure CLI, which signs in to the tenant of its default subscription: say so when that is not the tenant of the deployment.
+    const tenant = state.azure?.tenantId;
+    if (tenant) {
+      const current = az(['account', 'show', '--query', 'tenantId', '-o', 'tsv'], { allowFailure: true }).stdout.trim();
+      if (current && !sameTenant(current, tenant)) throw new Error(`The Azure CLI is signed in to the tenant ${current}, but "${options.environment}" belongs to ${tenant}: az login --tenant ${tenant}`);
+    }
+    const result = await runSmoke(options, { state });
+    log(formatSmoke(result.checks));
+    process.exitCode = result.ok ? 0 : 1;
+  })().catch((error) => { console.error(error instanceof Error ? error.message : 'The check failed.'); process.exitCode = 1; });
+}

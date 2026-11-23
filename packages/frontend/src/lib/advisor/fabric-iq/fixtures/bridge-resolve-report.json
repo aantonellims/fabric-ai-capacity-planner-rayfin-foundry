@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "code": "",
+  "message": "",
+  "text": "{\"fabricItemId\":\"fab1c00b-0000-4000-8000-00000000000b\",\"itemType\":\"Report\",\"workspaceId\":\"fab1c001-0000-4000-8000-000000000001\",\"instructions\":\"This is a Power BI report. Call GetReportMetadata with this fabricItemId, then ExecuteQuery to answer data questions.\"}",
+  "truncated": false
+}

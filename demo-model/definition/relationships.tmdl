@@ -1,0 +1,24 @@
+relationship Sales_Date
+	fromColumn: Sales.OrderDate
+	toColumn: Date.Date
+
+relationship Sales_Product
+	fromColumn: Sales.ProductKey
+	toColumn: Product.ProductKey
+
+relationship Sales_Customer
+	fromColumn: Sales.CustomerKey
+	toColumn: Customer.CustomerKey
+
+relationship Sales_Store
+	fromColumn: Sales.StoreKey
+	toColumn: Store.StoreKey
+
+relationship PromotionProduct_Promotion
+	fromColumn: PromotionProduct.PromotionKey
+	toColumn: Promotion.PromotionKey
+
+relationship PromotionProduct_Sales_ManyToMany
+	toCardinality: many
+	fromColumn: Sales.ProductKey
+	toColumn: PromotionProduct.ProductKey

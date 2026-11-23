@@ -1,0 +1,347 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import {
+  PHASES, agentName, agentSecrets, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
+  nextStepAfterProvision, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv,
+} from '../scripts/deploy.mjs';
+
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
+const MODEL = 'bbbbbbbb-2222-4222-8222-222222222222';
+const PIPE = 'cccccccc-3333-4333-8333-333333333333';
+const CAP = 'dddddddd-4444-4444-8444-444444444444';
+const SUB = 'eeeeeeee-5555-4555-8555-555555555555';
+
+const parse = (...args) => parseArgs(['--subscription', SUB, ...args]);
+const quiet = () => {};
+
+// ---------- the options ----------
+test('the defaults are the ones the documentation gives, and a model that is known by name needs no version', () => {
+  const options = parse();
+  assert.equal(options.environment, 'cuplanner');
+  assert.equal(options.location, 'swedencentral');
+  assert.equal(options.model, 'gpt-5.5');
+  assert.equal(options.modelVersion, '2026-04-24');
+  assert.equal(options.modelCapacity, '200');
+  assert.equal(options.modelCapacityAuto, true, 'the default capacity may be lowered to the quota that is free');
+  assert.equal(options.workspaceName, 'AI Capacity Planner');
+  assert.equal(parse('--model-capacity', '150').modelCapacityAuto, false, 'a capacity that was asked for is never lowered');
+  assert.equal(parse('--model', 'another-model').modelVersion, undefined, 'a model the scripts do not know needs --model-version');
+  assert.equal(parse('--model', 'another-model', '--model-version', '1').modelVersion, '1');
+  assert.deepEqual(optionProblems(parse()), []);
+});
+
+test('an unknown option, a missing value and a stray argument are refused with their name', () => {
+  assert.throws(() => parse('--no-such-option'), /Unknown option: --no-such-option/);
+  assert.throws(() => parse('--environment'), /Missing value for --environment/);
+  assert.throws(() => parse('--environment', '--skip-azure'), /Missing value for --environment/);
+  assert.throws(() => parse('stray'), /Unexpected argument: stray/);
+});
+
+test('each step refuses the options of the other, and says which script takes them', () => {
+  assert.throws(() => parseArgs(['--capacity-name', 'x'], 'provision'), /--capacity-name is not an option of scripts\/provision\.mjs.*deploy-rayfin\.mjs/s);
+  assert.throws(() => parseArgs(['--skip-fuam'], 'provision'), /belongs to step 2/);
+  assert.throws(() => parseArgs(['--model', 'gpt-5.5'], 'rayfin'), /--model is not an option of scripts\/deploy-rayfin\.mjs.*provision\.mjs/s);
+  assert.throws(() => parseArgs(['--skip-rayfin'], 'provision'), /only exists on scripts\/deploy\.mjs/);
+  assert.throws(() => parseArgs(['--skip-rayfin'], 'rayfin'), /only exists on scripts\/deploy\.mjs/);
+  assert.doesNotThrow(() => parseArgs(['--subscription', SUB, '--capacity-name', 'x', '--model', 'gpt-5.5', '--skip-rayfin'], 'all'));
+  assert.doesNotThrow(() => parseArgs(['--foundry-endpoint', 'https://a.services.ai.azure.com/api/projects/p'], 'rayfin'));
+});
+
+test('every option the help shows is accepted by the step it is shown for', () => {
+  for (const phase of Object.keys(PHASES)) {
+    const text = helpText(phase);
+    assert.match(text, new RegExp(`Usage: node scripts/${PHASES[phase].script.replace('.', '\\.')}`), `the usage line of ${phase}`);
+    const listed = [...text.matchAll(/^ {2}(--[a-z-]+)( <[^>]+>)?/gm)];
+    assert.ok(listed.length > 6, `${phase} lists its options`);
+    for (const [, flag, value] of listed) {
+      assert.doesNotThrow(() => parseArgs(value ? [flag, 'x'] : [flag], phase), `${flag} in the help of ${phase}`);
+    }
+  }
+  assert.match(helpText('all'), /--skip-rayfin/);
+  assert.doesNotMatch(helpText('provision'), /--capacity-name|--skip-rayfin|--foundry-endpoint/);
+  assert.doesNotMatch(helpText('rayfin'), /--model-capacity|--skip-azure|--what-if/);
+});
+
+test('options that cannot work together or are not in the shape Azure and Fabric accept are found before anything is created', () => {
+  const problems = (...args) => optionProblems(parse(...args)).join('\n');
+  assert.match(problems('--environment', 'Bad_Name'), /--environment must be 3-20 lowercase/);
+  assert.match(problems('--capacity-id', CAP, '--capacity-name', 'x'), /not both/);
+  assert.match(problems('--fuam-workspace-id', WS), /go together/);
+  assert.match(problems('--skip-fuam', '--fuam-workspace-id', WS, '--fuam-model-id', MODEL), /--skip-fuam cannot be combined/);
+  assert.match(problems('--capacity-metrics-model-id', MODEL), /go together/);
+  assert.match(problems('--fuam-workspace-id', 'nope', '--fuam-model-id', MODEL), /--fuam-workspace-id "nope" is not a GUID/);
+  assert.match(problems('--workspace-id', 'nope'), /--workspace-id "nope" is not a GUID/);
+  assert.match(problems('--allowed-models', `${MODEL},nope`), /--allowed-models must be semantic model ids/);
+  assert.equal(problems('--allowed-models', `${MODEL}, ${WS}`), '');
+  assert.match(problems('--foundry-endpoint', 'https://example.com/api/projects/p'), /not the address of a Foundry project/);
+  assert.equal(problems('--foundry-endpoint', 'https://acct-1.services.ai.azure.com/api/projects/my_project'), '');
+  assert.match(problems('--service-principal', '-bad'), /--service-principal must start/);
+  assert.match(problems('--capacity-events-database', 'db'), /needs --capacity-events-uri/);
+  assert.match(problems('--capacity-events-uri', 'https://example.com'), /not the query address of a Fabric KQL database/);
+  assert.equal(problems('--capacity-events-uri', 'https://abc-123.z4.kusto.fabric.microsoft.com'), '');
+  assert.match(problems('--resource-group', 'bad name'), /--resource-group "bad name" is not a valid name/);
+  assert.match(problems('--foundry-name', 'Upper'), /--foundry-name "Upper" is not a valid name/);
+});
+
+// ---------- Azure ----------
+test('the template is given a name only when one was chosen, and always the principal that gets the Azure AI User role', () => {
+  const principal = { id: '66666666-6666-4666-8666-666666666666', type: 'User' };
+  assert.deepEqual(azureParameters(parse(), principal), [
+    'environmentName=cuplanner', 'location=swedencentral', 'modelName=gpt-5.5', 'modelVersion=2026-04-24', 'modelCapacity=200',
+    `deployerPrincipalId=${principal.id}`, 'deployerPrincipalType=User',
+  ]);
+  const named = azureParameters(parse('--resource-group', 'rg-x', '--foundry-name', 'acct-x', '--foundry-project', 'proj-x', '--model-deployment', 'dep-x'), { id: principal.id, type: 'ServicePrincipal' });
+  for (const entry of ['resourceGroupName=rg-x', 'accountName=acct-x', 'projectName=proj-x', 'modelDeploymentName=dep-x', 'deployerPrincipalType=ServicePrincipal']) assert.ok(named.includes(entry), entry);
+});
+
+test('a name chosen on the first run is kept on the next, and another name for the same environment is refused', () => {
+  const state = { azure: { resourceGroupName: 'rg-x', accountName: 'acct-x', projectName: 'proj-x', chosen: { resourceGroup: 'rg-x', foundryName: 'acct-x', modelDeployment: 'dep-x' } } };
+  const again = parse();
+  applyRecordedNames(again, state);
+  assert.equal(again.resourceGroup, 'rg-x');
+  assert.equal(again.foundryName, 'acct-x');
+  assert.equal(again.modelDeployment, 'dep-x');
+  assert.equal(again.foundryProject, undefined, 'a name that was never chosen stays the template\'s');
+  const same = parse('--resource-group', 'rg-x');
+  assert.doesNotThrow(() => applyRecordedNames(same, state));
+  assert.throws(() => applyRecordedNames(parse('--resource-group', 'rg-y'), state), /already has the resource group "rg-x".*second set.*teardown/s);
+  assert.throws(() => applyRecordedNames(parse('--foundry-project', 'other'), state), /Foundry project "proj-x"/);
+  assert.deepEqual(chosenNames(parse('--resource-group', 'rg-x')), { resourceGroup: 'rg-x' });
+  assert.deepEqual(chosenNames(parse()), {});
+});
+
+test('a rerun keeps the capacity that is deployed, a capacity that was asked for wins, and the quota that is free lowers only the default', () => {
+  const state = { azure: { modelCapacity: 120, modelDeploymentName: 'gpt-5.5' } };
+  assert.equal(rememberedCapacity(parse(), state), '120');
+  assert.equal(rememberedCapacity(parse('--model-capacity', '300'), state), '300');
+  assert.equal(rememberedCapacity(parse(), {}), '200');
+  assert.equal(rememberedCapacity(parse('--model-deployment', 'other'), state), '200', 'a new model deployment is its own quota');
+  assert.equal(fittedCapacity(parse(), [{ id: 'quota', capacity: 150 }]), '150');
+  assert.equal(fittedCapacity(parse('--model-capacity', '300'), [{ id: 'quota', capacity: 150 }]), '300');
+  assert.equal(fittedCapacity(parse(), [{ id: 'quota' }, { id: 'tools', capacity: 5 }]), '200');
+  const record = azureRecord(parse('--resource-group', 'rg-x'), { resourceGroupName: 'rg-x', projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p' }, 'tenant-1');
+  assert.deepEqual(record, { subscription: SUB, tenantId: 'tenant-1', resourceGroupName: 'rg-x', projectEndpoint: 'https://a.services.ai.azure.com/api/projects/p', modelCapacity: 200, chosen: { resourceGroup: 'rg-x' } });
+  assert.equal('chosen' in azureRecord(parse(), {}, 't'), false);
+});
+
+test('a resource group that was chosen is only used when this deployment owns it, and a lookup that fails stops the run', () => {
+  const answer = (map) => (args) => map[args[1]] ?? { status: 1, stderr: 'unexpected' };
+  const options = parse('--resource-group', 'rg-x');
+  assert.doesNotThrow(() => ensureOwnResourceGroup(parse(), () => { throw new Error('nothing is looked up without the option'); }));
+  assert.doesNotThrow(() => ensureOwnResourceGroup(options, answer({ exists: { status: 0, stdout: 'false\n' } })), 'a group that does not exist is created');
+  assert.doesNotThrow(() => ensureOwnResourceGroup(options, answer({
+    exists: { status: 0, stdout: 'true\n' }, show: { status: 0, stdout: JSON.stringify({ tags: { workload: 'ai-capacity-planner', environment: 'cuplanner' } }) },
+  })));
+  assert.throws(() => ensureOwnResourceGroup(options, answer({
+    exists: { status: 0, stdout: 'true\n' }, show: { status: 0, stdout: JSON.stringify({ tags: { workload: 'something-else' } }) },
+  })), /not this deployment's.*workload=ai-capacity-planner.*choose another --resource-group/s);
+  assert.throws(() => ensureOwnResourceGroup(options, answer({ exists: { status: 0, stdout: 'true' }, show: { status: 0, stdout: '{}' } })), /not this deployment's/);
+  assert.throws(() => ensureOwnResourceGroup(options, answer({ exists: { status: 1, stderr: 'WARNING x\nAuthorizationFailed: no' } })), /Could not check.*AuthorizationFailed/s);
+  assert.throws(() => ensureOwnResourceGroup(options, answer({ exists: { status: 0, stdout: 'true' }, show: { status: 1, stderr: 'boom' } })), /Could not read the tags.*boom/s);
+});
+
+// ---------- the Fabric workspace ----------
+const capacity = (id, displayName, state = 'Active', sku = 'F8') => ({ id, displayName, state, sku, region: 'West Europe' });
+function fakeFabric({ capacities = [], workspaces = [], created } = {}) {
+  const calls = [];
+  const request = async (method, route, body, options) => {
+    calls.push({ method, route, body, options });
+    if (method === 'GET' && route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
+    if (method === 'GET' && route.startsWith('/workspaces')) return { status: 200, json: { value: workspaces } };
+    if (method === 'POST' && route === '/workspaces') return created ?? { status: 201, json: { id: WS } };
+    return { status: 404, json: {} };
+  };
+  return { request, calls };
+}
+
+test('a workspace that is named is used as it is, and one that has the name is found again instead of created', async () => {
+  const none = fakeFabric();
+  assert.deepEqual(await ensureWorkspace(parse('--workspace-id', WS), { fabric: none.request, log: quiet }), { id: WS, created: false });
+  assert.equal(none.calls.length, 0, 'nothing is asked of Fabric');
+
+  const existing = fakeFabric({ capacities: [capacity(CAP, 'cap')], workspaces: [{ id: WS, displayName: 'AI Capacity Planner' }, { id: MODEL, displayName: 'Other' }] });
+  assert.deepEqual(await ensureWorkspace(parse(), { fabric: existing.request, log: quiet }), { id: WS, name: 'AI Capacity Planner', created: false });
+  assert.equal(existing.calls.some((call) => call.method === 'POST'), false);
+
+  const twice = fakeFabric({ capacities: [capacity(CAP, 'cap')], workspaces: [{ id: WS, displayName: 'AI Capacity Planner' }, { id: MODEL, displayName: 'AI Capacity Planner' }] });
+  await assert.rejects(() => ensureWorkspace(parse(), { fabric: twice.request, log: quiet }), /More than one workspace has this name/);
+});
+
+test('a new workspace is created on the capacity that was named or is the only one usable, and the tenant is checked first with the token that creates it', async () => {
+  const order = [];
+  const fake = fakeFabric({ capacities: [capacity(CAP, 'Cap One'), capacity(WS, 'Paused', 'Inactive')] });
+  const spoken = [];
+  const made = await ensureWorkspace(parse(), { fabric: fake.request, log: (line) => spoken.push(line), assertTenant: () => order.push('tenant'), token: () => { order.push('token'); return 'the-token'; } });
+  assert.deepEqual(made, { id: WS, name: 'AI Capacity Planner', created: true });
+  assert.deepEqual(order, ['token', 'tenant'], 'the token is taken, then the tenant checked, then the workspace created');
+  const post = fake.calls.find((call) => call.method === 'POST');
+  assert.deepEqual(post.body, { displayName: 'AI Capacity Planner', capacityId: CAP });
+  assert.deepEqual(post.options, { token: 'the-token' });
+  assert.match(spoken.join('\n'), /Using the Fabric capacity "Cap One"/);
+
+  const byName = fakeFabric({ capacities: [capacity(CAP, 'Cap One'), capacity(MODEL, 'Cap Two')] });
+  await ensureWorkspace(parse('--capacity-name', 'cap two'), { fabric: byName.request, log: quiet, token: () => 't' });
+  assert.equal(byName.calls.find((call) => call.method === 'POST').body.capacityId, MODEL, 'the name is matched whatever its letter case');
+
+  const byId = fakeFabric({ capacities: [capacity(CAP, 'Cap One'), capacity(MODEL, 'Cap Two')] });
+  await ensureWorkspace(parse('--capacity-id', WS), { fabric: byId.request, log: quiet, token: () => 't' });
+  assert.equal(byId.calls.some((call) => call.route.startsWith('/capacities')), false, 'a capacity id needs no look-up');
+});
+
+test('with no capacity that can be used, or too many, the run stops and names the options that choose one', async () => {
+  const paused = fakeFabric({ capacities: [capacity(CAP, 'Cap One', 'Inactive')] });
+  await assert.rejects(() => ensureWorkspace(parse(), { fabric: paused.request, log: quiet }), /paused.*Cap One.*--capacity-name <name>, --capacity-id <id>/s);
+  const several = fakeFabric({ capacities: [capacity(CAP, 'Cap One'), capacity(MODEL, 'Cap Two')] });
+  await assert.rejects(() => ensureWorkspace(parse(), { fabric: several.request, log: quiet }), /More than one Fabric capacity is active.*--workspace-id/s);
+  await assert.rejects(() => ensureWorkspace(parse('--capacity-name', 'nope'), { fabric: several.request, log: quiet }), /No Fabric capacity you can use is called "nope"/);
+  const refused = fakeFabric({ capacities: [capacity(CAP, 'Cap One')], created: { status: 403, json: { error: 'no' } } });
+  await assert.rejects(() => ensureWorkspace(parse(), { fabric: refused.request, log: quiet, token: () => 't' }), /Creating the Fabric workspace failed \(HTTP 403\)/);
+});
+
+test('a person at the terminal is asked which capacity to use only when it is undecided and there is more than one', async () => {
+  const several = fakeFabric({ capacities: [capacity(CAP, 'B cap'), capacity(MODEL, 'A cap'), capacity(WS, 'Paused', 'Inactive')] });
+  const asked = [];
+  const ask = async (question, choices) => { asked.push(choices); return 0; };
+  assert.equal(await askForCapacity(parse(), { fabric: several.request, interactive: true, ask, log: quiet }), MODEL, 'the list is sorted by name and the first is chosen');
+  assert.equal(asked[0].length, 2, 'paused capacities are not offered');
+  assert.equal(await askForCapacity(parse(), { fabric: several.request, interactive: false, ask, log: quiet }), undefined, 'nobody to ask in a pipeline');
+  assert.equal(await askForCapacity(parse('--capacity-name', 'x'), { fabric: several.request, interactive: true, ask, log: quiet }), undefined);
+  assert.equal(await askForCapacity(parse('--workspace-id', WS), { fabric: several.request, interactive: true, ask, log: quiet }), undefined);
+  const one = fakeFabric({ capacities: [capacity(CAP, 'Only')] });
+  assert.equal(await askForCapacity(parse(), { fabric: one.request, interactive: true, ask, log: quiet }), undefined);
+  await assert.rejects(() => askForCapacity(parse(), { fabric: several.request, interactive: true, ask: async () => undefined, log: quiet }), /No Fabric capacity was chosen/);
+});
+
+test('a workspace is recorded as soon as it is known, and one the deployment created is still remembered as created on a rerun', async () => {
+  assert.deepEqual(recordWorkspace(undefined, { id: WS, created: true }), { workspaceId: WS, workspaceCreated: true });
+  assert.deepEqual(recordWorkspace({ workspaceId: WS, workspaceCreated: true }, { id: WS, created: false }), { workspaceId: WS, workspaceCreated: true });
+  assert.deepEqual(recordWorkspace({ workspaceId: MODEL, workspaceCreated: true }, { id: WS, created: false }), { workspaceId: WS, workspaceCreated: false }, 'another workspace is not this one');
+
+  const checks = [];
+  const state = {};
+  const saved = [];
+  const found = await resolveWorkspace(parse(), state, { assertTenant: () => checks.push('tenant'), ensure: async () => ({ id: WS, created: false }), save: (value) => saved.push(structuredClone(value)) });
+  assert.equal(found.id, WS);
+  assert.deepEqual(checks, ['tenant', 'tenant'], 'a workspace that was only looked up is checked before it is recorded');
+  assert.equal(saved.length, 1);
+  assert.equal(state.rayfin.workspaceId, WS);
+  checks.length = 0;
+  await resolveWorkspace(parse('--workspace-id', WS), {}, { assertTenant: () => checks.push('tenant'), ensure: async () => ({ id: WS, created: false }), save: quiet });
+  assert.deepEqual(checks, ['tenant'], 'nothing is looked up when the id is given');
+  checks.length = 0;
+  await resolveWorkspace(parse(), {}, { assertTenant: () => checks.push('tenant'), ensure: async () => ({ id: WS, created: true }), save: quiet });
+  assert.deepEqual(checks, ['tenant'], 'the check of a created workspace happens inside ensureWorkspace');
+});
+
+// ---------- what the app reads ----------
+function sourcesFabric({ models = [{ type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } }], pipelines = [{ displayName: 'Load_Capacity_Metrics_E2E', id: PIPE }] } = {}) {
+  return async (method, route) => {
+    if (method === 'POST' && route === '/catalog/search') return { status: 200, json: { value: models } };
+    if (route.startsWith(`/workspaces/${WS}/items?type=DataPipeline`)) return { status: 200, json: { value: pipelines } };
+    if (route === `/workspaces/${WS}`) return { status: 200, json: { displayName: 'FUAM' } };
+    if (route === `/workspaces/${WS}/items/${MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'FUAM_Core_SM' } };
+    return { status: 404, json: {} };
+  };
+}
+
+test('FUAM is found by the name of its core model, with the pipeline that refreshes it, or named by its ids, or left out', async () => {
+  const said = [];
+  const found = await resolveSources(parse(), { fabric: sourcesFabric(), log: (line) => said.push(line) });
+  assert.deepEqual(found.fuam, { workspaceId: WS, workspaceName: 'FUAM', modelId: MODEL, modelName: 'FUAM_Core_SM', pipelineId: PIPE });
+  assert.equal(found.capacityMetrics, undefined);
+  assert.match(said.join('\n'), /FUAM: FUAM_Core_SM in "FUAM", with its refresh pipeline/);
+
+  const noPipeline = await resolveSources(parse(), { fabric: sourcesFabric({ pipelines: [] }), log: (line) => said.push(line) });
+  assert.equal(noPipeline.fuam.pipelineId, undefined);
+  assert.match(said.at(-1), /Load_Capacity_Metrics_E2E was not found/);
+
+  const byIds = await resolveSources(parse('--fuam-workspace-id', WS, '--fuam-model-id', MODEL), { fabric: sourcesFabric({ models: [] }), log: quiet });
+  assert.equal(byIds.fuam.modelId, MODEL, 'ids given are used without a search');
+
+  const skipped = await resolveSources(parse('--skip-fuam'), { fabric: sourcesFabric(), log: (line) => said.push(line) });
+  assert.deepEqual(skipped, {});
+  assert.match(said.at(-1), /FUAM is skipped/);
+
+  const withMetrics = await resolveSources(parse('--skip-fuam', '--capacity-metrics-workspace-id', WS, '--capacity-metrics-model-id', MODEL), { fabric: sourcesFabric(), log: (line) => said.push(line) });
+  assert.equal(withMetrics.capacityMetrics.modelName, 'FUAM_Core_SM');
+  assert.match(said.at(-1), /a source that Microsoft does not support/);
+
+  await assert.rejects(() => resolveSources(parse(), { fabric: sourcesFabric({ models: [] }), log: quiet }), /No semantic model called FUAM_Core_SM is readable.*--skip-fuam/s);
+  await assert.rejects(() => resolveSources(parse('--fuam-workspace-id', MODEL, '--fuam-model-id', MODEL), { fabric: sourcesFabric(), log: quiet }), /is not available to this account/);
+});
+
+test('the frontend is told where FUAM is refreshed in a file git does not track, and the file goes when there is no FUAM', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cup-env-'));
+  try {
+    const file = join(dir, '.env.production.local');
+    writeFrontendEnv({ workspaceId: WS, pipelineId: PIPE }, file);
+    assert.equal(readFileSync(file, 'utf8').split('\n').filter((line) => line && !line.startsWith('#')).join('|'), `VITE_FUAM_WORKSPACE_ID=${WS}|VITE_FUAM_REFRESH_PIPELINE_ID=${PIPE}`);
+    writeFrontendEnv({ workspaceId: WS }, file);
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /PIPELINE/, 'a pipeline that was not found is not written');
+    writeFrontendEnv(undefined, file);
+    assert.equal(existsSync(file), false);
+    writeFrontendEnv(undefined, file);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- the secrets and what is said ----------
+test('the functions are given the project and the agent, the address without its closing slash, and the allow-list only when one was given', () => {
+  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p/', 'cu-planner-advisor'), {
+    FOUNDRY_PROJECT_ENDPOINT: 'https://a.services.ai.azure.com/api/projects/p', FOUNDRY_AGENT_NAME: 'cu-planner-advisor',
+  });
+  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p', 'x', ` ${MODEL.toUpperCase()}, ${WS} `), {
+    FOUNDRY_PROJECT_ENDPOINT: 'https://a.services.ai.azure.com/api/projects/p', FOUNDRY_AGENT_NAME: 'x', ALLOWED_MODEL_IDS: `${MODEL},${WS}`,
+  });
+  assert.equal(agentName(), 'cu-planner-advisor', 'the agent the app calls is the one of agent/agent.json');
+});
+
+test('what a run ends with tells where the app is, what it is connected to and how to update and remove it, with the environment when it is not the default', () => {
+  const result = { portalUrl: 'https://app.fabric.microsoft.com/example', foundryEndpoint: 'https://a.services.ai.azure.com/api/projects/p', fuam: { modelName: 'FUAM_Core_SM', workspaceName: 'FUAM' } };
+  const text = summaryLines(parse(), result).join('\n');
+  assert.match(text, /Open the app in Fabric:\nhttps:\/\/app\.fabric\.microsoft\.com\/example/);
+  assert.match(text, /Foundry project: https:\/\/a\.services\.ai\.azure\.com\/api\/projects\/p \(agent cu-planner-advisor\)/);
+  assert.match(text, /FUAM: FUAM_Core_SM in "FUAM"/);
+  assert.match(text, /Capacity Events: not connected \(add --capacity-events-uri/);
+  assert.match(text, /node scripts\/teardown\.mjs --yes/);
+  assert.doesNotMatch(text, /--environment/);
+
+  const other = summaryLines(parse('--environment', 'team'), { ...result, fuam: undefined, capacityEvents: { database: 'Capacity Utilization', expires: '2027-02-01' } }).join('\n');
+  assert.match(other, /FUAM: not connected \(--skip-fuam\)/);
+  assert.match(other, /KQL database "Capacity Utilization".*expires on 2027-02-01/);
+  assert.match(other, /node scripts\/teardown\.mjs --environment team --yes/);
+  assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team/);
+  assert.match(nextStepAfterProvision(parse()).join('\n'), /node scripts\/deploy-rayfin\.mjs\n/);
+});
+
+// ---------- the scripts, as they are started ----------
+const run = (script, ...args) => spawnSync(process.execPath, [join(repoRoot, 'scripts', script), ...args], { encoding: 'utf8', cwd: tmpdir(), timeout: 60_000 });
+
+test('the scripts refuse bad input before any call to Azure or Fabric, with a message and a non-zero exit', () => {
+  const help = run('deploy.mjs', '--help');
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Usage: node scripts\/deploy\.mjs/);
+  const bare = run('deploy.mjs');
+  assert.equal(bare.status, 1, 'step 1 and both steps need a subscription');
+  assert.match(bare.stdout, /Required/);
+  assert.equal(run('deploy-rayfin.mjs', '--help').status, 0);
+  assert.equal(run('provision.mjs', '--help').status, 0);
+
+  const model = run('deploy.mjs', '--subscription', SUB, '--model', 'another-model');
+  assert.equal(model.status, 1);
+  assert.match(model.stderr, /--model another-model needs --model-version <version>.*gpt-5\.5/s);
+  const mixed = run('provision.mjs', '--subscription', SUB, '--capacity-name', 'x');
+  assert.equal(mixed.status, 1);
+  assert.match(mixed.stderr, /belongs to step 2, scripts\/deploy-rayfin\.mjs/);
+  const bad = run('deploy.mjs', '--subscription', SUB, '--environment', 'NOT OK');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--environment must be 3-20 lowercase/);
+  const whatIf = run('deploy.mjs', '--subscription', SUB, '--skip-azure', '--what-if');
+  assert.equal(whatIf.status, 1);
+  assert.match(whatIf.stderr, /--what-if cannot be combined with --skip-azure/);
+});

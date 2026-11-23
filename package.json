@@ -1,0 +1,66 @@
+{
+  "name": "fabric-ai-cu-planner",
+  "description": "Forecasts the Fabric capacity (CU) that AI-generated DAX needs, as a Rayfin app with a Microsoft Foundry advisor agent. Deployed with a Fabric notebook or two scripts.",
+  "license": "MIT",
+  "author": "Microsoft",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0 <21.0.0 || >=22.0.0 <23.0.0 || >=24.0.0 <25.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "template": {
+    "name": "universal-app",
+    "displayName": "✨ Use default template",
+    "description": "A lean React + Vite starter that grows into anything. A built-in capability router reads what you ask for, then enables the right Rayfin services, installs the right modules, and activates the right skills — CRUD apps, functions, charts, or Fabric analytics dashboards.",
+    "hidden": true
+  },
+  "scripts": {
+    "dev": "rayfin dev",
+    "dev:frontend": "npm run -w @rayfin-app/frontend dev",
+    "build": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs && npm run -w @rayfin-app/functions build && npm run -w @rayfin-app/data build && npm run -w @rayfin-app/frontend build",
+    "build:fabric": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs && npm run -w @rayfin-app/functions build && npm run -w @rayfin-app/data build && npm run -w @rayfin-app/frontend build:fabric",
+    "lint": "npm run -w @rayfin-app/frontend lint",
+    "preview": "npm run -w @rayfin-app/frontend preview",
+    "test": "npm run -w @rayfin-app/frontend test && npm run -w @rayfin-app/functions test",
+    "test:watch": "npm run -w @rayfin-app/frontend test:watch",
+    "typecheck": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs && npm run -w @rayfin-app/functions build && tsc -b",
+    "pack:add": "node scripts/scaffold.mjs",
+    "test:template": "node scripts/run-template-tests.mjs",
+    "rayfin:up": "rayfin up",
+    "validate:visual": "node scripts/validate-visual.mjs",
+    "validate:visual:preview": "node scripts/validate-visual.mjs --allow-incomplete",
+    "functions:build": "npm run -w @rayfin-app/functions build",
+    "validate:functions": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "provision": "node scripts/provision.mjs",
+    "deploy:rayfin": "node scripts/deploy-rayfin.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "teardown": "node scripts/teardown.mjs",
+    "build:notebook": "node scripts/build-deploy-notebook.mjs",
+    "build:diagram": "node scripts/build-architecture-diagram.mjs",
+    "test:deploy": "node scripts/run-tests.mjs"
+  },
+  "devDependencies": {
+    "@microsoft/rayfin-cli": "2.0.0",
+    "@microsoft/rayfin-connectors": "2.0.0",
+    "@microsoft/rayfin-functions": "2.0.0",
+    "@microsoft/rayfin-guide": "2.0.0",
+    "typescript": "~5.7.2"
+  },
+  "rayfinScriptBases": {
+    "build": "npm run -w @rayfin-app/data build && npm run -w @rayfin-app/frontend build",
+    "build:fabric": "npm run -w @rayfin-app/data build && npm run -w @rayfin-app/frontend build:fabric",
+    "typecheck": "tsc -b"
+  },
+  "rayfinPacks": [
+    "analytics",
+    "connectors",
+    "functions",
+    "visuals"
+  ]
+}

@@ -1,0 +1,18 @@
+/// Contoso Retail (AI CU demo). Synthetic retail star schema (Sales fact with Date, Product, Customer and Store dimensions, plus a Promotion bridge) used to demonstrate and test the AI Capacity Planner advisor. All data is generated deterministically inside Power Query M, so no data source or credential is needed.
+model Model
+	culture: en-US
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	discourageImplicitMeasures
+	sourceQueryCulture: en-US
+	dataAccessOptions
+		legacyRedirects
+		returnErrorValuesAsNull
+
+ref table Sales
+ref table Date
+ref table Product
+ref table Customer
+ref table Store
+ref table Promotion
+ref table PromotionProduct
+ref table _Measures

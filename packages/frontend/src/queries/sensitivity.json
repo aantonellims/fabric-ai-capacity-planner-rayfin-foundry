@@ -1,0 +1,74 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
+  "description": "Change in the planning peak when each input moves by the sensitivity swing.",
+  "layer": [
+    {
+      "data": { "name": "rows" },
+      "mark": { "type": "bar", "height": 18, "cornerRadius": 2 },
+      "encoding": {
+        "y": {
+          "field": "label",
+          "type": "nominal",
+          "sort": { "field": "span", "order": "descending" },
+          "axis": { "title": null, "labelLimit": 220 }
+        },
+        "x": {
+          "field": "low",
+          "type": "quantitative",
+          "scale": { "padding": 44 },
+          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+        },
+        "x2": { "field": "high" },
+        "color": { "value": "#19a39d" }
+      }
+    },
+    {
+      "data": { "name": "rows" },
+      "mark": { "type": "text", "align": "right", "baseline": "middle", "dx": -6 },
+      "encoding": {
+        "y": {
+          "field": "label",
+          "type": "nominal",
+          "sort": { "field": "span", "order": "descending" }
+        },
+        "x": {
+          "field": "low",
+          "type": "quantitative",
+          "scale": { "padding": 44 },
+          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+        },
+        "text": { "field": "lowLabel", "type": "nominal" }
+      }
+    },
+    {
+      "data": { "name": "rows" },
+      "mark": { "type": "text", "align": "left", "baseline": "middle", "dx": 6 },
+      "encoding": {
+        "y": {
+          "field": "label",
+          "type": "nominal",
+          "sort": { "field": "span", "order": "descending" }
+        },
+        "x": {
+          "field": "high",
+          "type": "quantitative",
+          "scale": { "padding": 44 },
+          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+        },
+        "text": { "field": "highLabel", "type": "nominal" }
+      }
+    },
+    {
+      "data": { "name": "zero" },
+      "mark": { "type": "rule", "strokeDash": [3, 3] },
+      "encoding": {
+        "x": {
+          "field": "value",
+          "type": "quantitative",
+          "scale": { "padding": 44 },
+          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+        }
+      }
+    }
+  ]
+}

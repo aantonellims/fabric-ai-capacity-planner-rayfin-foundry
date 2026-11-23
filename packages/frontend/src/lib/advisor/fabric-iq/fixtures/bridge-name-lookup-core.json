@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "code": "",
+  "message": "",
+  "text": "{\"executionResult\":{\"tables\":[{\"columns\":[{\"name\":\"tables\",\"type\":\"Int64\"}],\"rows\":[[44]]}]},\"semanticModel\":{\"ArtifactId\":\"fab1c014-0000-4000-8000-000000000014\",\"Name\":\"FUAM_Core_SM\",\"Description\":\"Semantic Model in FUAM\",\"Url\":\"https://app.powerbi.com/groups/fab1c001-0000-4000-8000-000000000001/modeling/fab1c014-0000-4000-8000-000000000014/modelView\",\"IconUrl\":\"https://res.cdn.office.net/files/fabric-cdn-prod_20260917.001/assets/item-types/16/pbisemmodel.svg\"}}",
+  "truncated": false
+}

@@ -1,0 +1,55 @@
+/// Customer dimension with about 20,000 customers. Each customer has a segment, an age band, a loyalty tier and a home city and country. Use it to analyze who buys.
+table Customer
+
+	/// Surrogate key of the customer (1 to 20,000). Related to Sales customer keys.
+	column CustomerKey
+		dataType: int64
+		isHidden
+		isKey
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: CustomerKey
+
+	/// Customer display name (first name, middle initial and last name). Unique per customer.
+	column 'Customer Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Customer Name
+
+	/// Customer type: Consumer, Corporate or Small Business.
+	column Segment
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Segment
+
+	/// Age group of the customer: 18-24, 25-34, 35-44, 45-54, 55-64 or 65+.
+	column 'Age Band'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Age Band
+
+	/// Loyalty program tier of the customer: None, Silver, Gold or Platinum.
+	column 'Loyalty Tier'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Loyalty Tier
+
+	/// Country where the customer lives (home country, which can differ from the country of the store that sold to them).
+	column Country
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Country
+
+	/// City where the customer lives.
+	column City
+		dataType: string
+		summarizeBy: none
+		sourceColumn: City
+
+	partition Customer = m
+		mode: import
+		source =
+			let
+				Result = Table.RemoveColumns(CustomerBase, {"HomeStoreKey"})
+			in
+				Result

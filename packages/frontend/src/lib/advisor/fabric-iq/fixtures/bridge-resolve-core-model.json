@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "code": "",
+  "message": "",
+  "text": "{\"fabricItemId\":\"fab1c014-0000-4000-8000-000000000014\",\"itemType\":\"SemanticModel\",\"workspaceId\":\"fab1c001-0000-4000-8000-000000000001\",\"instructions\":\"This is a semantic model. Call GetSemanticModelSchema with this fabricItemId, then ExecuteQuery to answer data questions.\"}",
+  "truncated": false
+}

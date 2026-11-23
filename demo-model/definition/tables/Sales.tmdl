@@ -1,0 +1,182 @@
+/// Sales fact table with 300,000 order lines from about 120,000 orders placed between 2023-01-01 and 2025-12-31. Each row is one product on one order, sold to one customer in one store on one day. Quantity, unit price, unit cost and discount percentage are the base values; measure amounts in the Measures table are computed from them.
+table Sales
+
+	/// Order number. An order has between 1 and 4 lines, and every line of an order has the same date, customer and store.
+	column OrderId
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: OrderId
+
+	/// Line number of the product within its order (1 to 4).
+	column OrderLineNo
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: OrderLineNo
+
+	/// Date of the order. Key to the Date table: filter by Date[Date] and the other Date columns instead of this column.
+	column OrderDate
+		dataType: dateTime
+		isHidden
+		formatString: Short Date
+		summarizeBy: none
+		sourceColumn: OrderDate
+
+	/// Product sold on this line. Key to the Product table.
+	column ProductKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: ProductKey
+
+	/// Customer who placed the order. Key to the Customer table.
+	column CustomerKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: CustomerKey
+
+	/// Store that sold the order. Key to the Store table.
+	column StoreKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: StoreKey
+
+	/// Number of units of the product sold on this line (1 to 6).
+	column Quantity
+		dataType: int64
+		formatString: #,0
+		summarizeBy: none
+		sourceColumn: Quantity
+
+	/// Selling price of one unit in US dollars before the line discount. Follows the product list price with a small yearly increase.
+	column UnitPrice
+		dataType: decimal
+		formatString: \$#,0.00;(\$#,0.00);\$#,0.00
+		summarizeBy: none
+		sourceColumn: UnitPrice
+
+	/// Cost of one unit in US dollars. Follows the product standard cost with a small yearly increase.
+	column UnitCost
+		dataType: decimal
+		formatString: \$#,0.00;(\$#,0.00);\$#,0.00
+		summarizeBy: none
+		sourceColumn: UnitCost
+
+	/// Discount given on this line as a fraction of the unit price (0% to 25%).
+	column DiscountPct
+		dataType: double
+		formatString: 0%
+		summarizeBy: none
+		sourceColumn: DiscountPct
+
+	partition Sales = m
+		mode: import
+		source =
+			let
+				LineTotal = FactBlocks * 10,
+				OrderTotal = FactBlocks * 4,
+				DayTotal = Duration.Days(LastDate - FirstDate) + 1,
+				Customers = Table.Buffer(CustomerBase),
+				Products = Table.Buffer(ProductBase),
+				StoreTotal = Table.RowCount(StoreBase),
+				ListPrices = List.Buffer(Products[List Price]),
+				StdCosts = List.Buffer(Products[Standard Cost]),
+				HomeStores = List.Buffer(Customers[HomeStoreKey]),
+				Layouts = List.Buffer(
+					List.Transform(
+						{0 .. 3},
+						(r) =>
+							let
+								counts = List.Transform({0 .. 3}, (p) => Number.Mod(p + r, 4) + 1)
+							in
+								[
+									Order = List.Buffer(List.Combine(List.Transform({0 .. 3}, (p) => List.Repeat({p}, counts{p})))),
+									Line = List.Buffer(List.Combine(List.Transform({0 .. 3}, (p) => List.Numbers(1, counts{p}))))
+								]
+					)
+				),
+				DayWeights = List.Buffer(
+					List.Transform(
+						{0 .. DayTotal - 1},
+						(d) =>
+							let
+								dt = Date.AddDays(FirstDate, d),
+								monthIndex = (Date.Year(dt) - Date.Year(FirstDate)) * 12 + Date.Month(dt) - 1,
+								season = {0.85, 0.85, 0.95, 0.95, 1, 1, 0.95, 0.95, 1, 1.05, 1.35, 1.45}{Date.Month(dt) - 1},
+								weekday = {0.9, 0.9, 0.95, 1, 1.1, 1.25, 1.15}{Date.DayOfWeek(dt, Day.Monday)}
+							in
+								Number.Round(20 * (1 + 0.012 * monthIndex) * season * weekday)
+					)
+				),
+				DayPool = List.Buffer(
+					List.Combine(
+						List.Transform({0 .. DayTotal - 1}, (d) => List.Repeat({Date.AddDays(FirstDate, d)}, DayWeights{d}))
+					)
+				),
+				DayPoolSize = List.Count(DayPool),
+				ProdPool = List.Buffer(
+					List.Combine(
+						List.Transform(
+							Products[ProductKey],
+							(p) => List.Repeat({p}, {1, 1, 2, 2, 3, 3, 4, 6, 8, 12}{Number.Mod(Mix(p, 3), 10)})
+						)
+					)
+				),
+				ProdPoolSize = List.Count(ProdPool),
+				CustPool = List.Buffer(
+					List.Combine(
+						List.Transform(
+							Customers[CustomerKey],
+							(c) => List.Repeat({c}, {1, 1, 1, 1, 2, 2, 3, 5}{Number.Mod(Mix(c, 31), 8)})
+						)
+					)
+				),
+				CustPoolSize = List.Count(CustPool),
+				OrderIdx = {0 .. OrderTotal - 1},
+				OrderDate = List.Buffer(List.Transform(OrderIdx, (k) => DayPool{Number.Mod(Mix(k, 1), DayPoolSize)})),
+				OrderYear = List.Buffer(List.Transform(OrderDate, (d) => Date.Year(d) - Date.Year(FirstDate))),
+				OrderCust = List.Buffer(List.Transform(OrderIdx, (k) => CustPool{Number.Mod(Mix(k, 2), CustPoolSize)})),
+				OrderStore = List.Buffer(
+					List.Transform(
+						OrderIdx,
+						(k) => if Number.Mod(Mix(k, 3), 100) < 80 then HomeStores{OrderCust{k} - 1} else Number.Mod(Mix(k, 4), StoreTotal) + 1
+					)
+				),
+				LineIdx = {0 .. LineTotal - 1},
+				LineOrder = List.Buffer(
+					List.Transform(
+						LineIdx,
+						(i) =>
+							let
+								g = Number.IntegerDivide(i, 10)
+							in
+								g * 4 + Layouts{Number.Mod(g, 4)}[Order]{Number.Mod(i, 10)}
+					)
+				),
+				LineProduct = List.Buffer(List.Transform(LineIdx, (i) => ProdPool{Number.Mod(Mix(i, 5), ProdPoolSize)})),
+				Columns = {
+					List.Transform(LineOrder, (k) => 100001 + k),
+					List.Transform(LineIdx, (i) => Layouts{Number.Mod(Number.IntegerDivide(i, 10), 4)}[Line]{Number.Mod(i, 10)}),
+					List.Transform(LineOrder, (k) => OrderDate{k}),
+					LineProduct,
+					List.Transform(LineOrder, (k) => OrderCust{k}),
+					List.Transform(LineOrder, (k) => OrderStore{k}),
+					List.Transform(LineIdx, (i) => {1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6}{Number.Mod(Mix(i, 6), 12)}),
+					List.Transform(LineIdx, (i) => Number.Round(ListPrices{LineProduct{i} - 1} * (1 + 0.03 * OrderYear{LineOrder{i}}), 2)),
+					List.Transform(LineIdx, (i) => Number.Round(StdCosts{LineProduct{i} - 1} * (1 + 0.02 * OrderYear{LineOrder{i}}), 2)),
+					List.Transform(LineIdx, (i) => {0, 0, 0, 0, 0, 0, 0.05, 0.05, 0.1, 0.1, 0.15, 0.2, 0.25}{Number.Mod(Mix(i, 7), 13)})
+				},
+				Result = Table.TransformColumnTypes(
+					Table.Buffer(
+						Table.FromColumns(Columns, {"OrderId", "OrderLineNo", "OrderDate", "ProductKey", "CustomerKey", "StoreKey", "Quantity", "UnitPrice", "UnitCost", "DiscountPct"})
+					),
+					{{"OrderId", Int64.Type}, {"OrderLineNo", Int64.Type}, {"OrderDate", type date}, {"ProductKey", Int64.Type}, {"CustomerKey", Int64.Type}, {"StoreKey", Int64.Type}, {"Quantity", Int64.Type}, {"UnitPrice", Currency.Type}, {"UnitCost", Currency.Type}, {"DiscountPct", type number}}
+				)
+			in
+				Result

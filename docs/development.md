@@ -1,0 +1,78 @@
+# Develop
+
+How to work on the app, the agent and the deployment scripts. To deploy it, see [Deployment](deployment.md) or [Deploy from a Fabric notebook](deploy-from-notebook.md).
+
+## Run it locally
+
+Requires Node.js 20, 22 or 24 for the Rayfin CLI. Other versions print engine warnings.
+
+```sh
+npm install
+npx rayfin login      # local development signs in with the Rayfin CLI session
+npm run dev           # Rayfin services, local functions and the frontend
+```
+
+| Command | Purpose |
+| --- | --- |
+| `npm run typecheck` | Type-check the workspace (also validates the functions) |
+| `npm run build` | Build the app |
+| `npm run lint` | Lint the frontend |
+| `npm test` | Unit and component tests of the app, frontend then functions |
+| `npm run test:deploy` | Unit tests of the deployment scripts, the notebook, the diagram and the documentation (`test/*.test.js`, Node's own runner, nothing is created in the cloud) |
+| `npm run validate:visual` | Check the chart specs against the Vega-Lite schema |
+| `node agent/scripts/eval.mjs` | Behavior evals against the deployed agent (about 4 minutes) |
+
+Do not run the type-check and the build at the same time: they share a build-info file.
+
+**Connectors and `npm run dev`.** Starting `npx rayfin dev` clears the connector settings on the app's backend, so the browser's connector calls answer 404 ("not declared in this project's rayfin.config.yaml") until you run `npx rayfin up --workspace-id <guid> --item-name <name> --exclude-services staticHosting,functions`. It also means that a dev session on a deployed app removes the connectors from that deployed app: finish with a full `npx rayfin up`, or run the deployment again ([Deployment](deployment.md)).
+
+**`rayfin/rayfin.yml` and the connectors.** The committed file declares no connector: the ids of FUAM (and of the Capacity Metrics model) belong to one tenant. The app is wired to both connectors by name in `packages/frontend/src/lib/connectors.ts`, which holds no id. The deployment (`scripts/deploy-rayfin.mjs`) writes the connectors of the tenant it deploys to into `rayfin/rayfin.yml`, and `rayfin up` deploys from that file. In a clone that you will push, do not commit those lines.
+
+## Generated files
+
+Three files are generated and committed; a test of `npm run test:deploy` fails when one is out of date.
+
+| File | Built by | Rebuild with |
+| --- | --- | --- |
+| `agent/agent.json` and the agent block of `agent/azure.yaml` | `agent/scripts/build-azure-yaml.mjs`, from `agent/instructions.md`, the tool contracts of the app and `agent/skills.lock.json` | `node agent/scripts/build-azure-yaml.mjs` |
+| `deploy/Deploy_AI_Capacity_Planner.ipynb` | `scripts/build-deploy-notebook.mjs`, from `deploy/notebook/deploy.cells.py` (the readable source of the notebook) | `node scripts/build-deploy-notebook.mjs` |
+| `docs/img/architecture.svg` | `scripts/build-architecture-diagram.mjs`, from the agent, the functions of the app and the default model (the icons are in `docs/img/icons`) | `node scripts/build-architecture-diagram.mjs` |
+
+Change the source, build, and commit both.
+
+## Project layout
+
+```text
+packages/frontend/src/
+├── lib/planner/            Forecast engine in plain TypeScript, covered by planner.spec.ts
+├── lib/planner/planner.worker.ts   Runs the simulation off the main thread
+├── lib/advisor/            The Advisor
+│   ├── contracts.ts        Schemas of every tool payload (also generate the agent's tool definitions)
+│   ├── loop.ts, tools.ts   One message: model rounds and the nine tool executors
+│   ├── patch.ts, forecast.ts   Applying approved changes, summarizing a forecast
+│   ├── baseline/           Reading a capacity's load from FUAM (default) or the Capacity Metrics model (when chosen)
+│   ├── fabric-iq/          Finding and inspecting semantic models through the `fabricIq` function
+│   ├── model-profile.ts    Complexity score and risk flags from a model's structure
+│   ├── probes.ts, probe-runner.ts, probe-costs.ts   Probe plans, the approval gate, running and costing them
+│   └── services-live.ts    Wires the real services together; the tools only see `services.ts`
+├── lib/flow/               The model-first flow: models, history, patterns, confidence, readiness, services
+├── hooks/                  use-planner, use-advisor, use-flow
+├── components/             `flow/` (the four steps), inputs, results, Calibrate, Method, and `advisor/` (panel and cards)
+└── queries/                Vega-Lite specs for the day chart and the sensitivity chart
+packages/functions/src/     agentTurn, fabricIq, listCapacities, capacityEventsStatus and capacityEventOperations (Rayfin functions)
+agent/                      The Foundry agent: instructions, skills, agent.json, azure.yaml, eval harness
+demo-model/                 A demo semantic model and the scripts that create it
+rayfin/                     Rayfin project settings (rayfin.yml)
+infra/                      main.bicep and modules/foundry.bicep: the Azure resources of the deployment
+scripts/                    The deployment: provision.mjs and deploy-rayfin.mjs (the two steps; deploy.mjs holds both), preflight, deploy-agents, smoke, teardown,
+                            and the builders of the notebook and of the diagram
+deploy/                     The deployment notebook (and its source) for a Fabric workspace
+test/                       Unit tests of the deployment scripts, the notebook, the diagram and the documentation
+docs/                       The guides, and the architecture diagram with its icons
+```
+
+## Tests of the deployment
+
+`npm run test:deploy` runs every file of `test/` with Node's test runner (no package to install). They check, without any cloud call, the options of the scripts and how they refuse bad input, the choice of the capacity and of the names, the quota check, the FUAM discovery, the Rayfin connectors that are written into `rayfin/rayfin.yml`, the teardown plan, the checks of a deployed app (with every call replaced), the agent definition that is published, the notebook (its cells run in Python, with the same parsers as the scripts) and the diagram. What they cannot show, a deployment in a real tenant, is listed under [What was tested](deploy-from-notebook.md#what-was-tested).
+
+`.github/workflows/ci.yml` runs them on Node.js 20, 22 and 24, and the checks of the app (type-check, lint, tests, build) on Node.js 22.

@@ -1,0 +1,152 @@
+/// Calendar dimension with one row per day from 2023-01-01 to 2025-12-31 (three full calendar years). It is marked as the model date table and every time-intelligence measure uses it. Filter and group sales by these columns.
+table Date
+	dataCategory: Time
+
+	/// Calendar date, one row per day. Key of the date table; related to Sales order dates.
+	column Date
+		dataType: dateTime
+		isKey
+		formatString: Long Date
+		summarizeBy: none
+		sourceColumn: Date
+
+	/// Calendar year, for example 2024.
+	column Year
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Year
+
+	/// Calendar quarter number from 1 to 4. Used to sort the Quarter column.
+	column 'Quarter Number'
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Quarter Number
+
+	/// Calendar quarter label (Q1 to Q4), without the year.
+	column Quarter
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Quarter
+		sortByColumn: 'Quarter Number'
+
+	/// Year and quarter label that sorts chronologically, for example 2024 Q3.
+	column 'Year Quarter'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Year Quarter
+
+	/// Calendar month number from 1 to 12. Used to sort the month name columns.
+	column 'Month Number'
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Month Number
+
+	/// Full month name, for example March.
+	column 'Month Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Month Name
+		sortByColumn: 'Month Number'
+
+	/// Three-letter month name, for example Mar.
+	column 'Month Short'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Month Short
+		sortByColumn: 'Month Number'
+
+	/// Sortable year and month number such as 202403. Used to sort the Year Month column.
+	column 'Year Month Number'
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Year Month Number
+
+	/// Month label with the year, for example Mar 2024. Sorted chronologically.
+	column 'Year Month'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Year Month
+		sortByColumn: 'Year Month Number'
+
+	/// Week number of the year (weeks start on Monday).
+	column 'Week of Year'
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Week of Year
+
+	/// Day of the month from 1 to 31.
+	column 'Day of Month'
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Day of Month
+
+	/// Day of the week from 1 (Monday) to 7 (Sunday). Used to sort the Day Name column.
+	column 'Day of Week Number'
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Day of Week Number
+
+	/// Day name, for example Monday.
+	column 'Day Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Day Name
+		sortByColumn: 'Day of Week Number'
+
+	/// True for Saturday and Sunday, false for the other days.
+	column 'Is Weekend'
+		dataType: boolean
+		summarizeBy: none
+		sourceColumn: Is Weekend
+
+	hierarchy 'Date Hierarchy'
+
+		level Year
+			column: Year
+
+		level Quarter
+			column: Quarter
+
+		level 'Month Name'
+			column: 'Month Name'
+
+		level Date
+			column: Date
+
+	partition Date = m
+		mode: import
+		source =
+			let
+				Days = Duration.Days(LastDate - FirstDate) + 1,
+				Dates = List.Dates(FirstDate, Days, #duration(1, 0, 0, 0)),
+				Base = Table.TransformColumnTypes(
+					Table.FromList(Dates, Splitter.SplitByNothing(), {"Date"}, null, ExtraValues.Error),
+					{{"Date", type date}}
+				),
+				AddYear = Table.AddColumn(Base, "Year", each Date.Year([Date]), Int64.Type),
+				AddQuarterNumber = Table.AddColumn(AddYear, "Quarter Number", each Date.QuarterOfYear([Date]), Int64.Type),
+				AddQuarter = Table.AddColumn(AddQuarterNumber, "Quarter", each "Q" & Text.From([Quarter Number]), type text),
+				AddYearQuarter = Table.AddColumn(AddQuarter, "Year Quarter", each Text.From([Year]) & " Q" & Text.From([Quarter Number]), type text),
+				AddMonthNumber = Table.AddColumn(AddYearQuarter, "Month Number", each Date.Month([Date]), Int64.Type),
+				AddMonthName = Table.AddColumn(AddMonthNumber, "Month Name", each Date.MonthName([Date], "en-US"), type text),
+				AddMonthShort = Table.AddColumn(AddMonthName, "Month Short", each Text.Start([Month Name], 3), type text),
+				AddYearMonthNumber = Table.AddColumn(AddMonthShort, "Year Month Number", each [Year] * 100 + [Month Number], Int64.Type),
+				AddYearMonth = Table.AddColumn(AddYearMonthNumber, "Year Month", each [Month Short] & " " & Text.From([Year]), type text),
+				AddWeek = Table.AddColumn(AddYearMonth, "Week of Year", each Date.WeekOfYear([Date], Day.Monday), Int64.Type),
+				AddDayOfMonth = Table.AddColumn(AddWeek, "Day of Month", each Date.Day([Date]), Int64.Type),
+				AddDayOfWeekNumber = Table.AddColumn(AddDayOfMonth, "Day of Week Number", each Date.DayOfWeek([Date], Day.Monday) + 1, Int64.Type),
+				AddDayName = Table.AddColumn(AddDayOfWeekNumber, "Day Name", each Date.DayOfWeekName([Date], "en-US"), type text),
+				AddIsWeekend = Table.AddColumn(AddDayName, "Is Weekend", each [Day of Week Number] >= 6, type logical)
+			in
+				AddIsWeekend

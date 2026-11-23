@@ -1,0 +1,280 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseArgs } from '../scripts/deploy.mjs';
+import {
+  atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, nodeNewer, nodeSupported,
+  ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
+} from '../scripts/preflight.mjs';
+
+const SUB = '55555555-5555-4555-8555-555555555555';
+const TENANT = '66666666-6666-4666-8666-666666666666';
+const WS = '11111111-1111-4111-8111-111111111111';
+const MODEL = '22222222-2222-4222-8222-222222222222';
+const CAP = '44444444-4444-4444-8444-444444444444';
+
+const capacity = (id, displayName, state = 'Active', sku = 'F8') => ({ id, displayName, state, sku, region: 'West Europe' });
+
+test('versions are read from the text of the tools, and compared field by field', () => {
+  assert.deepEqual(parseVersion('azd version 1.37.3 (commit abc)'), [1, 37, 3]);
+  assert.equal(parseVersion('nothing here'), undefined);
+  assert.equal(atLeast([1, 37, 0], [1, 37, 0]), true);
+  assert.equal(atLeast([1, 36, 9], [1, 37, 0]), false);
+  assert.equal(atLeast([2, 0, 0], [1, 99, 99]), true);
+  assert.equal(atLeast(undefined, [1, 0, 0]), false);
+  assert.equal(nodeSupported('v20.11.0'), true);
+  assert.equal(nodeSupported('22.1.0'), true);
+  assert.equal(nodeSupported('v18.20.0'), false);
+  assert.equal(nodeSupported('v23.0.0'), false);
+  assert.equal(nodeNewer('v26.1.0'), true);
+  assert.equal(nodeNewer('v24.1.0'), false);
+});
+
+test('only active F, trial and P capacities can host the app, and the one that is named is found whatever its letter case', () => {
+  const all = [capacity(CAP, 'Cap One'), capacity(WS, 'Paused', 'Inactive'), capacity(MODEL, 'Embedded', 'Active', 'A4'), capacity('x', 'Trial', 'Active', 'FT1')];
+  assert.deepEqual(eligibleCapacities(all).map((entry) => entry.displayName), ['Cap One', 'Trial']);
+  assert.equal(describeCapacity(all[0]), 'Cap One (F8, West Europe)');
+  assert.equal(findCapacityByName(all, ' cap one ').capacity.id, CAP);
+  assert.match(findCapacityByName(all, 'Paused').reason, /Paused is Inactive\. Resume it/);
+  assert.match(findCapacityByName(all, 'Embedded').reason, /A4, which cannot host Fabric items/);
+  assert.match(findCapacityByName(all, 'nope').reason, /No Fabric capacity you can use is called "nope"\. The ones that can be used are:\n {2}- Cap One/);
+  assert.match(findCapacityByName([capacity(CAP, 'Dup'), capacity(WS, 'dup')], 'DUP').reason, /More than one Fabric capacity is called "DUP"/);
+  assert.equal(pickCapacity([all[0]]).capacity.id, CAP);
+  assert.match(pickCapacity(all).reason, /More than one Fabric capacity is active/);
+  assert.match(pickCapacity([all[1]]).reason, /paused.*Paused.*Resume one/s);
+  assert.match(pickCapacity([]).reason, /No Fabric capacity \(F SKU, trial or P1\+\) is available/);
+});
+
+test('the capacities are listed page after page, and a refusal is reported with its status', async () => {
+  const seen = [];
+  const request = async (method, route) => {
+    seen.push(route);
+    return route.includes('continuationToken=next%201')
+      ? { status: 200, json: { value: [capacity(WS, 'Two')] } }
+      : { status: 200, json: { value: [capacity(CAP, 'One')], continuationToken: 'next 1' } };
+  };
+  assert.deepEqual((await listCapacities(request)).map((entry) => entry.displayName), ['One', 'Two']);
+  assert.deepEqual(seen, ['/capacities', '/capacities?continuationToken=next%201']);
+  await assert.rejects(() => listCapacities(async () => ({ status: 401, json: {} })), /Could not list Fabric capacities \(HTTP 401\)/);
+});
+
+test('a resource group is the deployment\'s own only when it carries both tags, and a lookup says whether the group is missing or could not be read', () => {
+  assert.equal(ownsResourceGroup({ workload: 'ai-capacity-planner', environment: 'cuplanner' }, 'cuplanner'), true);
+  assert.equal(ownsResourceGroup({ workload: 'ai-capacity-planner', environment: 'other' }, 'cuplanner'), false);
+  assert.equal(ownsResourceGroup({ workload: 'other', environment: 'cuplanner' }, 'cuplanner'), false);
+  assert.equal(ownsResourceGroup(undefined, 'cuplanner'), false);
+  assert.deepEqual(lookUpResourceGroup(() => ({ status: 0, stdout: JSON.stringify({ tags: { a: 'b' } }) }), 'rg', SUB), { exists: true, tags: { a: 'b' } });
+  assert.deepEqual(lookUpResourceGroup(() => ({ status: 0, stdout: '{}' }), 'rg', SUB), { exists: true, tags: {} });
+  assert.deepEqual(lookUpResourceGroup(() => ({ status: 3, stderr: "WARNING x\nERROR: Resource group 'rg' could not be found." }), 'rg', SUB), { exists: false });
+  assert.deepEqual(lookUpResourceGroup(() => ({ status: 1, stderr: 'AuthorizationFailed: nope' }), 'rg', SUB), { error: 'AuthorizationFailed: nope' });
+});
+
+const usage = (limit, used, name = 'OpenAI.GlobalStandard.gpt-5.5') => [{ name: { value: name }, limit, currentValue: used }];
+const quota = (usages, extra = {}) => quotaCheck(usages, { model: 'gpt-5.5', capacity: '200', location: 'swedencentral', ...extra });
+
+test('quota: enough is ok, a default that does not fit is lowered when the app still works, and a capacity that was asked for is never changed', () => {
+  assert.equal(quota(usage(2000, 1000)).status, 'ok');
+  assert.equal(quota(usage(2000, 1000)).capacity, undefined);
+  const lowered = quota(usage(2000, 1850), { adjustable: true });
+  assert.equal(lowered.status, 'warn');
+  assert.equal(lowered.capacity, 150, 'what is free is what is deployed');
+  assert.equal(quota(usage(2000, 1850)).status, 'fail', 'a capacity that was asked for is not lowered');
+  assert.match(quota(usage(2000, 1850)).fix, /--model-capacity 150/);
+  assert.match(quota(usage(2000, 2000)).fix, /another --location/);
+  const tooLittle = quota(usage(2000, 1950), { adjustable: true });
+  assert.equal(tooLittle.status, 'fail');
+  assert.match(tooLittle.fix, /at least 100.*--model-capacity 50/s);
+  assert.equal(quota(usage(2000, 0), { capacity: '50' }).status, 'warn', 'a request below the minimum is allowed with a warning');
+  assert.equal(quota([], {}).status, 'warn', 'a model that is not listed is a warning: the deployment says');
+  assert.match(quota([]).detail, /no GlobalStandard quota is listed for gpt-5\.5 in swedencentral/);
+});
+
+test('quota: the capacity the deployment already holds counts as free, and a rerun that was not asked for another keeps it', () => {
+  const held = quota(usage(2000, 1950), { existing: 150 });
+  assert.equal(held.status, 'ok', '1950 used includes the 150 of this deployment, so 200 are free for it');
+  const rerun = quota(usage(2000, 1950), { adjustable: true, existing: 150 });
+  assert.equal(rerun.status, 'ok');
+  assert.equal(rerun.capacity, 150);
+  assert.match(rerun.detail, /already in place with 150/);
+});
+
+test('the model deployment of the environment is found in Azure by its name and model, so a rerun from another machine does not take it for new', () => {
+  const list = [{ name: 'gpt-5.5', sku: { capacity: 150 }, properties: { model: { name: 'gpt-5.5' } } }, { name: 'other', sku: { capacity: 10 }, properties: { model: { name: 'x' } } }];
+  assert.deepEqual(findModelDeployment(list, { deployment: 'gpt-5.5', model: 'gpt-5.5' }), { name: 'gpt-5.5', capacity: 150 });
+  assert.equal(findModelDeployment(list, { deployment: 'gpt-5.5', model: 'gpt-6' }), undefined, 'another model under the same name is not it');
+  assert.equal(findModelDeployment(list, { deployment: 'missing', model: 'gpt-5.5' }), undefined);
+  assert.equal(findModelDeployment('nope', { deployment: 'gpt-5.5', model: 'gpt-5.5' }), undefined);
+
+  const calls = [];
+  const run = (command, args) => {
+    calls.push(args.join(' '));
+    if (args.includes('list') && !args.includes('deployment')) return { status: 0, stdout: JSON.stringify([{ name: 'aif-one' }, { name: 'aif-two' }]) };
+    return { status: 0, stdout: JSON.stringify(args.includes('aif-two') ? list : []) };
+  };
+  assert.deepEqual(lookUpModelDeployment(run, { subscription: SUB, resourceGroup: 'rg-x', deployment: 'gpt-5.5', model: 'gpt-5.5' }), { account: 'aif-two', name: 'gpt-5.5', capacity: 150 });
+  assert.ok(calls.every((call) => call.includes('--resource-group rg-x')), 'only the group of the environment is looked in');
+  assert.equal(lookUpModelDeployment(() => { throw new Error('az is gone'); }, { resourceGroup: 'rg-x', deployment: 'a', model: 'b' }), undefined, 'a call that fails is "not there"');
+  assert.equal(lookUpModelDeployment(() => ({ status: 1 }), { resourceGroup: 'rg-x', foundryName: 'aif', deployment: 'a', model: 'b' }), undefined);
+});
+
+// ---------- the checks as a whole ----------
+const routed = (table) => (command, args) => {
+  const line = [command, ...args].join(' ');
+  for (const [pattern, answer] of table) if (pattern.test(line)) return typeof answer === 'function' ? answer(line) : answer;
+  return { status: 1, stderr: `unexpected call: ${line}` };
+};
+const ok = (value) => ({ status: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value) });
+const account = { name: 'Subscription', id: SUB, tenantId: TENANT, state: 'Enabled', user: { name: 'someone@example.com', type: 'user' } };
+const baseTable = () => [
+  [/^az version/, ok({ 'azure-cli': '2.80.0' })],
+  [/^az account show --subscription/, ok(account)],
+  [/^az account show/, ok(account)],
+  [/^az ad signed-in-user show/, ok('object-id\n')],
+  [/^az cognitiveservices usage list/, ok(usage(2000, 1000))],
+  [/^az cognitiveservices account/, ok([])],
+  [/^azd version/, ok('azd version 1.37.3 (commit abc)')],
+];
+const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
+  if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
+  if (route === '/catalog/search') return { status: 200, json: { value: models } };
+  return { status: 404, json: {} };
+};
+const preflight = (args, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(['--subscription', SUB, ...args]), {
+  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, ...deps,
+});
+const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [entry.id, entry.status]));
+
+test('everything in place: every check is ok and the run may go on', async () => {
+  const result = await preflight([]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok' });
+  assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
+  assert.match(formatChecks(result.checks), /Ready to deploy\./);
+});
+
+test('the quota that is free lowers the default capacity, and the check says what will be deployed', async () => {
+  const result = await preflight([], { table: [[/^az cognitiveservices usage list/, ok(usage(2000, 1850))], ...baseTable()] });
+  const quotaCheckResult = result.checks.find((entry) => entry.id === 'quota');
+  assert.equal(quotaCheckResult.status, 'warn');
+  assert.equal(quotaCheckResult.capacity, 150);
+  assert.equal(result.ok, true);
+  assert.match(formatChecks(result.checks), /Ready to deploy \(1 warning\)\./);
+});
+
+test('what is missing is reported with how to fix it, and a problem stops the run', async () => {
+  const paused = await preflight(['--capacity-name', 'Cap One'], { fabric: fabricStub({ capacities: [capacity(CAP, 'Cap One', 'Inactive')] }) });
+  assert.equal(paused.ok, false);
+  const fabricCheck = paused.checks.find((entry) => entry.id === 'fabric');
+  assert.equal(fabricCheck.status, 'fail');
+  assert.match(fabricCheck.detail, /Cap One is Inactive\. Resume it/);
+  assert.match(formatChecks(paused.checks), /1 problem to fix before deploying\./);
+
+  const noFuam = await preflight([], { fabric: fabricStub({ models: [] }) });
+  assert.equal(statusOf(noFuam).fuam, 'fail');
+  assert.match(noFuam.checks.find((entry) => entry.id === 'fuam').fix, /Deploy FUAM first.*--skip-fuam/s);
+  assert.equal(statusOf(await preflight(['--skip-fuam'], { fabric: fabricStub({ models: [] }) })).fuam, 'warn', 'a deployment without FUAM is allowed, with a warning');
+
+  const oldAzd = await preflight([], { table: [[/^azd version/, ok('azd version 1.30.0')], ...baseTable()] });
+  assert.equal(statusOf(oldAzd).azd, 'fail');
+  assert.equal(statusOf(await preflight(['--skip-agents'], { table: [[/^azd version/, { status: 1 }], ...baseTable()] })).azd, undefined, 'azd is not needed when the agent is skipped');
+
+  const oldNode = await preflight([], { nodeVersion: '18.19.0' });
+  assert.equal(statusOf(oldNode).node, 'fail');
+  assert.equal(statusOf(await preflight([], { nodeVersion: '26.0.0' })).node, 'warn');
+});
+
+test('a sign-in that cannot be used stops the checks at once, before any call would be made to another tenant', async () => {
+  const noAz = await preflight([], { table: [[/^az version/, { status: 1, stderr: 'not found' }]] });
+  assert.deepEqual(noAz.checks.map((entry) => entry.id), ['node', 'az']);
+  assert.equal(noAz.ok, false);
+  const signedOut = await preflight([], { table: [[/^az account show/, { status: 1, stderr: 'Please run az login' }], ...baseTable()] });
+  assert.deepEqual(signedOut.checks.map((entry) => entry.id), ['node', 'az', 'login']);
+  const elsewhere = await preflight([], { table: [[/^az account show --subscription/, ok({ ...account, tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })], ...baseTable()] });
+  assert.equal(elsewhere.ok, false);
+  assert.match(elsewhere.checks.at(-1).detail, /is in the tenant bbbbbbbb.*default subscription of the Azure CLI/);
+  assert.match(elsewhere.checks.at(-1).fix, /az account set --subscription/);
+  assert.equal(elsewhere.checks.some((entry) => entry.id === 'fabric'), false, 'nothing about Fabric is checked against the wrong tenant');
+  const disabled = await preflight([], { table: [[/^az account show --subscription/, ok({ ...account, state: 'Disabled' })], ...baseTable()] });
+  assert.match(disabled.checks.find((entry) => entry.id === 'subscription').detail, /is Disabled/);
+});
+
+test('a resource group and a Foundry name that were chosen are checked, and only those', async () => {
+  const mine = { tags: { workload: 'ai-capacity-planner', environment: 'cuplanner' } };
+  const foreign = { tags: { workload: 'something' } };
+  const group = (answer) => [/^az group show/, answer];
+  const free = [/^az rest/, ok({ isSubdomainAvailable: true })];
+  assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(mine)), ...baseTable()] })).group, 'ok');
+  assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(foreign)), ...baseTable()] })).group, 'fail');
+  assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 3, stderr: 'ResourceGroupNotFound' }), ...baseTable()] })).group, 'ok');
+  assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 1, stderr: 'AuthorizationFailed' }), ...baseTable()] })).group, 'fail');
+  assert.equal(statusOf(await preflight([])).group, undefined, 'the default group is made from the environment: nothing is looked up');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [free, ...baseTable()] }))['foundry-name'], 'ok');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, ok({ isSubdomainAvailable: false, reason: 'AlreadyExists' })], [/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'warn');
+});
+
+test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {
+  const recorded = await runPreflight(parseArgs(['--subscription', SUB]), {
+    run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true,
+    state: { azure: { modelDeploymentName: 'gpt-5.5', modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
+  });
+  assert.match(recorded.checks.find((entry) => entry.id === 'quota').detail, /already deployed/);
+  const inAzure = await preflight([], { table: [
+    [/^az cognitiveservices usage list/, ok(usage(2000, 1950))],
+    [/^az cognitiveservices account list/, ok([{ name: 'aif-one' }])],
+    [/^az cognitiveservices account deployment list/, ok([{ name: 'gpt-5.5', sku: { capacity: 150 }, properties: { model: { name: 'gpt-5.5' } } }])],
+    ...baseTable(),
+  ] });
+  const found = inAzure.checks.find((entry) => entry.id === 'quota');
+  assert.equal(found.status, 'ok');
+  assert.equal(found.capacity, 150, 'the deployment keeps what it holds');
+});
+
+test('a workspace that was named is checked for access and for a capacity that runs', async () => {
+  const request = (workspace, capacities = [capacity(CAP, 'Cap One')]) => async (method, route) => {
+    if (route === `/workspaces/${WS}`) return workspace;
+    if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
+    if (route === '/catalog/search') return { status: 200, json: { value: [fuamModel] } };
+    return { status: 404, json: {} };
+  };
+  const good = await preflight(['--workspace-id', WS], { fabric: request({ status: 200, json: { displayName: 'Mine', capacityId: CAP } }) });
+  assert.match(good.checks.find((entry) => entry.id === 'fabric').detail, /"Mine" on Cap One \(F8\)/);
+  assert.equal(statusOf(await preflight(['--workspace-id', WS], { fabric: request({ status: 403, json: {} }) })).fabric, 'fail');
+  assert.equal(statusOf(await preflight(['--workspace-id', WS], { fabric: request({ status: 200, json: { displayName: 'Mine' } }) })).fabric, 'fail', 'a workspace with no capacity cannot host the app');
+  const stopped = await preflight(['--workspace-id', WS], { fabric: request({ status: 200, json: { displayName: 'Mine', capacityId: CAP } }, [capacity(CAP, 'Cap One', 'Inactive')]) });
+  assert.match(stopped.checks.find((entry) => entry.id === 'fabric').detail, /which is Inactive/);
+  assert.equal(statusOf(await preflight(['--capacity-id', CAP])).fabric, 'ok');
+  assert.equal(statusOf(await preflight(['--capacity-id', WS])).fabric, 'fail');
+});
+
+test('FUAM named by its ids is checked as it is named, and the Capacity Events reader needs the right to read app registrations', async () => {
+  const request = async (method, route) => {
+    if (route.startsWith('/capacities')) return { status: 200, json: { value: [capacity(CAP, 'Cap One')] } };
+    if (route === `/workspaces/${WS}`) return { status: 200, json: { displayName: 'FUAM' } };
+    if (route === `/workspaces/${WS}/items/${MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'My FUAM' } };
+    return { status: 404, json: {} };
+  };
+  const named = await preflight(['--fuam-workspace-id', WS, '--fuam-model-id', MODEL], { fabric: request });
+  assert.match(named.checks.find((entry) => entry.id === 'fuam').detail, /My FUAM in "FUAM" \(the ids you gave\)/);
+  const missing = await preflight(['--fuam-workspace-id', MODEL, '--fuam-model-id', MODEL], { fabric: request });
+  assert.equal(statusOf(missing).fuam, 'fail');
+
+  const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
+  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
+  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], ...baseTable()] }))['entra-apps'], 'fail');
+  assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
+});
+
+test('a what-if checks Azure only, and each step checks what it needs', async () => {
+  const whatIf = await preflight(['--what-if']);
+  assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
+  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB]), skipAzure: true, skipAgents: true }, {
+    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false,
+  });
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam']);
+  assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
+  const stepOne = await preflight(['--skip-rayfin']);
+  assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
+  const noToken = await preflight([], { token: () => { throw new Error('no token'); } });
+  assert.match(noToken.checks.find((entry) => entry.id === 'fabric').fix, /az login --tenant/);
+});

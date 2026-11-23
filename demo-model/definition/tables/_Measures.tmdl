@@ -1,0 +1,123 @@
+/// Container table for all business measures of the model (sales, margin, orders, customers, time intelligence and ratios). Use these measures instead of summing columns.
+table _Measures
+
+	/// Net sales revenue in US dollars: quantity times unit price after the line discount. Use it for any question about sales, revenue or turnover.
+	measure 'Sales Amount' =
+			SUMX ( Sales, Sales[Quantity] * Sales[UnitPrice] * ( 1 - Sales[DiscountPct] ) )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Sales
+
+	/// Total number of units sold.
+	measure Quantity = SUM ( Sales[Quantity] )
+		formatString: #,0
+		displayFolder: Sales
+
+	/// Total cost of the units sold in US dollars: quantity times unit cost.
+	measure 'Cost Amount' =
+			SUMX ( Sales, Sales[Quantity] * Sales[UnitCost] )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Sales
+
+	/// Gross margin in US dollars: Sales Amount minus Cost Amount.
+	measure Margin = [Sales Amount] - [Cost Amount]
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Sales
+
+	/// Gross margin as a percentage of Sales Amount.
+	measure 'Margin %' = DIVIDE ( [Margin], [Sales Amount] )
+		formatString: 0.0%;-0.0%;0.0%
+		displayFolder: Ratios
+
+	/// Number of distinct orders (an order can have several lines).
+	measure Orders = DISTINCTCOUNT ( Sales[OrderId] )
+		formatString: #,0
+		displayFolder: Orders and customers
+
+	/// Number of distinct customers who placed orders.
+	measure Customers = DISTINCTCOUNT ( Sales[CustomerKey] )
+		formatString: #,0
+		displayFolder: Orders and customers
+
+	/// Average Sales Amount per order in US dollars.
+	measure 'Average Order Value' = DIVIDE ( [Sales Amount], [Orders] )
+		formatString: \$#,0.00;(\$#,0.00);\$#,0.00
+		displayFolder: Orders and customers
+
+	/// Sales Amount for the same period one year earlier. Needs a date from the Date table in the filter context.
+	measure 'Sales LY' =
+			CALCULATE ( [Sales Amount], SAMEPERIODLASTYEAR ( 'Date'[Date] ) )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Time intelligence
+
+	/// Year over year growth of Sales Amount compared with the same period one year earlier, as a percentage.
+	measure 'Sales YoY %' =
+			VAR CurrentSales = [Sales Amount]
+			VAR PriorSales = [Sales LY]
+			RETURN
+				DIVIDE ( CurrentSales - PriorSales, PriorSales )
+		formatString: 0.0%;-0.0%;0.0%
+		displayFolder: Time intelligence
+
+	/// Sales Amount from the start of the month up to the last date in the filter context (month to date).
+	measure 'Sales MTD' =
+			TOTALMTD ( [Sales Amount], 'Date'[Date] )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Time intelligence
+
+	/// Sales Amount from the start of the year up to the last date in the filter context (year to date).
+	measure 'Sales YTD' =
+			TOTALYTD ( [Sales Amount], 'Date'[Date] )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Time intelligence
+
+	/// Sales Amount of the last three months ending at the last date in the filter context (rolling three months).
+	measure 'Sales Rolling 3M' =
+			CALCULATE (
+				[Sales Amount],
+				DATESINPERIOD ( 'Date'[Date], MAX ( 'Date'[Date] ), -3, MONTH )
+			)
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Time intelligence
+
+	/// Share of the sales of the product category that this product, subcategory or brand represents, as a percentage. Equals 100% at category level.
+	measure 'Sales Share of Category' =
+			VAR CategorySales =
+				CALCULATE (
+					[Sales Amount],
+					ALL ( 'Product'[Subcategory], 'Product'[Product Name], 'Product'[Brand] )
+				)
+			RETURN
+				DIVIDE ( [Sales Amount], CategorySales )
+		formatString: 0.0%;-0.0%;0.0%
+		displayFolder: Ratios
+
+	/// Combined Sales Amount of the ten best selling products in the current filter context, so it answers questions about the top 10 products.
+	measure 'Top 10 Product Sales' =
+			CALCULATE (
+				[Sales Amount],
+				TOPN ( 10, ALLSELECTED ( 'Product'[Product Name] ), [Sales Amount], DESC )
+			)
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Ratios
+
+	/// Revenue given away in discounts in US dollars: quantity times unit price times discount percentage.
+	measure 'Discount Impact' =
+			SUMX ( Sales, Sales[Quantity] * Sales[UnitPrice] * Sales[DiscountPct] )
+		formatString: \$#,0;(\$#,0);\$#,0
+		displayFolder: Sales
+
+	/// Technical placeholder column so that the table can load. It is hidden and holds no business data.
+	column Placeholder
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: Placeholder
+
+	partition _Measures = m
+		mode: import
+		source =
+			let
+				Source = #table(type table [Placeholder = Int64.Type], {{1}})
+			in
+				Source

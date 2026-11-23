@@ -1,0 +1,91 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
+  "description": "Peak utilization of each day of a typical month on the selected capacity with AI added, busiest day first, with the planning ceiling, the full capacity and the existing load alone drawn across them.",
+  "layer": [
+    {
+      "data": { "name": "days" },
+      "mark": { "type": "bar", "cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2, "fillOpacity": 0.5 },
+      "encoding": {
+        "x": {
+          "field": "day",
+          "type": "ordinal",
+          "axis": {
+            "title": "Days of the month, busiest first",
+            "labelAngle": 0,
+            "labelExpr": "(datum.value == 1 || datum.value % 5 == 0) ? datum.value : ''"
+          }
+        },
+        "y": {
+          "field": "value",
+          "type": "quantitative",
+          "scale": { "domainMin": 0 },
+          "axis": { "title": "Utilization (% of capacity)" }
+        },
+        "color": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Within the ceiling",
+              "Above the ceiling",
+              "Over full capacity",
+              "100% of capacity",
+              "Planning ceiling",
+              "Existing load alone"
+            ],
+            "range": ["#19a39d", "#c77700", "#d13438", "#d13438", "#c77700", "#7a8a9a"]
+          },
+          "legend": null
+        },
+        "tooltip": [
+          { "field": "day", "type": "ordinal", "title": "Day" },
+          { "field": "value", "type": "quantitative", "title": "Peak utilization (% of capacity)", "format": ".1f" },
+          { "field": "series", "type": "nominal", "title": "Status" }
+        ]
+      }
+    },
+    {
+      "data": { "name": "lines" },
+      "mark": { "type": "rule", "strokeWidth": 2 },
+      "encoding": {
+        "y": { "field": "value", "type": "quantitative" },
+        "color": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Within the ceiling",
+              "Above the ceiling",
+              "Over full capacity",
+              "100% of capacity",
+              "Planning ceiling",
+              "Existing load alone"
+            ],
+            "range": ["#19a39d", "#c77700", "#d13438", "#d13438", "#c77700", "#7a8a9a"]
+          },
+          "legend": null
+        },
+        "strokeDash": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Within the ceiling",
+              "Above the ceiling",
+              "Over full capacity",
+              "100% of capacity",
+              "Planning ceiling",
+              "Existing load alone"
+            ],
+            "range": [[1, 0], [1, 0], [1, 0], [6, 4], [6, 4], [2, 3]]
+          },
+          "legend": null
+        },
+        "tooltip": [
+          { "field": "series", "type": "nominal", "title": "Line" },
+          { "field": "value", "type": "quantitative", "title": "Utilization (% of capacity)", "format": ".1f" }
+        ]
+      }
+    }
+  ]
+}

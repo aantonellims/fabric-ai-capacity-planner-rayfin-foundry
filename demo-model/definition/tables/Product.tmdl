@@ -1,0 +1,74 @@
+/// Product dimension with about 400 products. Each product belongs to one subcategory, one category and one brand. Use it to slice sales by what was sold.
+table Product
+
+	/// Surrogate key of the product (1 to 400). Related to Sales product keys.
+	column ProductKey
+		dataType: int64
+		isHidden
+		isKey
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: ProductKey
+
+	/// Stock keeping unit code of the product, for example SKU-0001.
+	column SKU
+		dataType: string
+		summarizeBy: none
+		sourceColumn: SKU
+
+	/// Product display name: brand, product type and series, for example Contoso Laptop Pro. Unique per product.
+	column 'Product Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Product Name
+
+	/// Brand that makes the product (20 brands).
+	column Brand
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Brand
+
+	/// Top level product group (8 categories such as Electronics, Computers or Furniture).
+	column Category
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Category
+
+	/// Product group within a category (5 subcategories per category, 40 in all).
+	column Subcategory
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Subcategory
+
+	/// Catalog list price of the product in US dollars, before discounts and before the yearly price drift.
+	column 'List Price'
+		dataType: decimal
+		formatString: \$#,0.00;(\$#,0.00);\$#,0.00
+		summarizeBy: none
+		sourceColumn: List Price
+
+	/// Standard unit cost of the product in US dollars, before the yearly cost drift.
+	column 'Standard Cost'
+		dataType: decimal
+		formatString: \$#,0.00;(\$#,0.00);\$#,0.00
+		summarizeBy: none
+		sourceColumn: Standard Cost
+
+	hierarchy 'Product Hierarchy'
+
+		level Category
+			column: Category
+
+		level Subcategory
+			column: Subcategory
+
+		level 'Product Name'
+			column: 'Product Name'
+
+	partition Product = m
+		mode: import
+		source =
+			let
+				Result = ProductBase
+			in
+				Result

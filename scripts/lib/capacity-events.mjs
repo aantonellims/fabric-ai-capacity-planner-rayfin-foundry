@@ -1,0 +1,115 @@
+// The optional connection of the app to the Capacity Events accelerator (the Fabric Platform Monitoring accelerator): what lets the planner read the cost of its test queries, with
+// FUAM or any other source. It needs a service principal that may only read the accelerator's "Capacity Utilization" KQL database, and five Rayfin secrets that name the database and
+// the principal (rayfin/rayfin.yml declares them; the functions capacity-events.ts read them). Why a service principal and not the app's own identity: see packages/functions/src/capacity-events.ts.
+import { az, azJson, azTsv, azureToken, log, odataString } from './cli.mjs';
+
+export const CAPACITY_EVENTS_SECRETS = {
+  queryUri: 'CAPACITY_EVENTS_QUERY_URI',
+  database: 'CAPACITY_EVENTS_DATABASE',
+  tenantId: 'CAPACITY_EVENTS_TENANT_ID',
+  clientId: 'CAPACITY_EVENTS_CLIENT_ID',
+  clientSecret: 'CAPACITY_EVENTS_CLIENT_SECRET',
+};
+
+// The same shapes that the function accepts (packages/functions/src/capacity-events.ts): the principal's token is good for every Kusto cluster it can read, so it must only go to the
+// one that was named, and the address is checked before anything is created.
+export const QUERY_URI = /^https:\/\/[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*\.kusto\.fabric\.microsoft\.com\/?$/i;
+export const DATABASE_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/;
+export const DEFAULT_DATABASE = 'Capacity Utilization';
+export const KUSTO_RESOURCE = 'https://kusto.kusto.windows.net';
+// A short life is wise for a secret that only reads: when it expires the app says so and a rerun of the deployment makes a new one.
+export const SECRET_DAYS = 90;
+export const RENEW_BEFORE_DAYS = 14;
+
+// What is wrong with the two options that connect the accelerator, one sentence each. The database is "Capacity Utilization" unless it is named.
+export function capacityEventsProblems(options) {
+  const problems = [];
+  const { capacityEventsUri: uri, capacityEventsDatabase: database } = options;
+  if (uri === undefined && database !== undefined) problems.push('--capacity-events-database needs --capacity-events-uri, the query address of the database.');
+  if (uri !== undefined && !QUERY_URI.test(uri)) problems.push(`--capacity-events-uri "${uri}" is not the query address of a Fabric KQL database (https://<name>.<zone>.kusto.fabric.microsoft.com, nothing after it).`);
+  if (database !== undefined && !DATABASE_NAME.test(database)) problems.push(`--capacity-events-database "${database}" is not a database name (letters, digits, spaces, periods, hyphens and underscores).`);
+  return problems;
+}
+
+// The control command that gives the principal the Viewer role on the database and nothing else. Adding a principal that is already a viewer changes nothing.
+export function viewerCommand({ database, clientId, tenantId }) {
+  if (!DATABASE_NAME.test(database)) throw new Error('The database name has a character that cannot be put in a KQL command.');
+  return `.add database ['${database}'] viewers ('aadapp=${clientId};${tenantId}') 'AI Capacity Planner capacity events reader'`;
+}
+
+export const principalsQuery = (database) => `.show database ['${database}'] principals`;
+
+// Sends a control command to the database (Kusto management API) with a token of the signed-in person, who has to be an administrator of the database.
+export async function kustoManagement({ queryUri, database, csl, token, request = fetch }) {
+  const response = await request(`${queryUri.replace(/\/$/, '')}/v1/rest/mgmt`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ db: database, csl }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = undefined; }
+  return { status: response.status, json, text: text.slice(0, 400) };
+}
+
+const flatRows = (answer) => (answer?.Tables?.[0]?.Rows ?? []).map((row) => row.map((cell) => String(cell ?? '')).join(' '));
+
+// Whether the principal is a viewer of the database, from the answer of `.show database principals`.
+export const isViewer = (answer, clientId) => flatRows(answer).some((row) => row.toLowerCase().includes(String(clientId).toLowerCase()) && /viewer/i.test(row));
+
+// The days until a secret expires, or undefined when it is not known.
+export const daysLeft = (expires, now = Date.now()) => (expires ? Math.floor((Date.parse(expires) - now) / 86_400_000) : undefined);
+
+// A new secret is needed when there is none recorded (a new session or machine has none), or the recorded one is about to expire.
+export const needsNewSecret = (record, now = Date.now()) => !record?.clientSecret || (daysLeft(record.secretExpires, now) ?? 0) < RENEW_BEFORE_DAYS;
+
+const secretEnd = (now = new Date()) => new Date(now.getTime() + SECRET_DAYS * 86_400_000).toISOString().slice(0, 10);
+
+// The app registration that reads the accelerator, created once and found again by its exact name. A secret is added when there is none that this run can use.
+export function ensureReaderApp({ displayName }, previous = {}, { run = { az, azJson, azTsv }, say = log, now = new Date() } = {}) {
+  const tenantId = run.azTsv(['account', 'show', '--query', 'tenantId']);
+  let appId = run.azTsv(['ad', 'app', 'list', '--filter', `displayName eq ${odataString(displayName)}`, '--query', '[0].appId']);
+  if (!appId) {
+    say(`Creating the Entra app registration "${displayName}"...`);
+    appId = run.azTsv(['ad', 'app', 'create', '--display-name', displayName, '--sign-in-audience', 'AzureADMyOrg', '--query', 'appId']);
+  }
+  let objectId = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id']);
+  if (!objectId) {
+    run.az(['ad', 'sp', 'create', '--id', appId]);
+    objectId = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id']);
+  }
+  let { clientSecret, secretExpires } = previous.clientId === appId ? previous : {};
+  if (needsNewSecret({ clientSecret, secretExpires }, now.getTime())) {
+    say(`Creating a client secret for "${displayName}" (valid ${SECRET_DAYS} days; the previous one, if any, is not stored locally)...`);
+    secretExpires = secretEnd(now);
+    clientSecret = run.azTsv(['ad', 'app', 'credential', 'reset', '--id', appId, '--append', '--display-name', `capacity-events-${now.toISOString().slice(0, 10)}`, '--end-date', secretExpires, '--query', 'password']);
+  }
+  return { displayName, tenantId, clientId: appId, objectId, clientSecret, secretExpires };
+}
+
+// Connects the app to the accelerator: the principal, its Viewer role on the database, and the five secrets (returned, never printed). `deps` replaces the calls for the tests.
+export async function connectCapacityEvents({ queryUri, database, displayName }, previous = {}, deps = {}) {
+  const say = deps.log ?? log;
+  const token = (deps.token ?? (() => azureToken(KUSTO_RESOURCE)))();
+  const management = deps.kusto ?? ((csl) => kustoManagement({ queryUri, database, csl, token }));
+  const reader = (deps.ensureReaderApp ?? ensureReaderApp)({ displayName }, previous);
+  say(`Giving "${displayName}" the Viewer role on the KQL database "${database}" (and nothing else)...`);
+  const added = await management(viewerCommand({ database, clientId: reader.clientId, tenantId: reader.tenantId }));
+  if (added.status === 401 || added.status === 403) {
+    throw new Error(`The KQL database refused the command (HTTP ${added.status}): the account that deploys has to be an administrator of the database "${database}". Ask one to run:\n  ${viewerCommand({ database, clientId: reader.clientId, tenantId: reader.tenantId })}\nthen run the deployment again.`);
+  }
+  if (added.status >= 300) throw new Error(`The KQL database did not accept the command (HTTP ${added.status}): ${added.text.slice(0, 240)}`);
+  const shown = await management(principalsQuery(database));
+  if (shown.status === 200 && !isViewer(shown.json, reader.clientId)) throw new Error(`The principal ${reader.clientId} is not listed as a viewer of "${database}" after the command, so the app could not read it.`);
+  return {
+    record: { ...reader, queryUri: queryUri.replace(/\/$/, ''), database },
+    secrets: {
+      [CAPACITY_EVENTS_SECRETS.queryUri]: queryUri.replace(/\/$/, ''),
+      [CAPACITY_EVENTS_SECRETS.database]: database,
+      [CAPACITY_EVENTS_SECRETS.tenantId]: reader.tenantId,
+      [CAPACITY_EVENTS_SECRETS.clientId]: reader.clientId,
+      [CAPACITY_EVENTS_SECRETS.clientSecret]: reader.clientSecret,
+    },
+  };
+}

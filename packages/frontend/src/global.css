@@ -1,0 +1,245 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark *));
+
+/* Bridged tokens — kept in `@theme static` so the CSS vars are always
+   emitted, not tree-shaken when no Tailwind utility consumes them.
+   Required because <VegaVisual> and <DataGrid> read these at runtime via
+   `useCssTheme()` and project them into a JS theme object (Vega's SVG output
+   cannot resolve `var()` references). */
+@theme static {
+  --color-brand: #0b6b7a; /* bar/area fills, button-like brand surfaces */
+  --color-brand-foreground: #0b6b7a; /* line/point marks, branded text & emphasis */
+  --color-hover: #edf2f5; /* row/cell hover surface in DataGrid + visuals */
+
+  /* Planner data colors. Each keeps at least 3:1 contrast on both the light and
+     dark page so series stay readable after the theme toggle. */
+  --color-series-baseline: #7a8a9a; /* existing capacity load */
+  --color-series-dax: #19a39d; /* DAX queries (interactive) */
+  --color-series-tokens: #8b7cf0; /* agent tokens (background) */
+  --color-ceiling: #c77700; /* planning ceiling */
+  --color-capacity: #d13438; /* 100% of capacity */
+  --color-series-planning: #3b82f6; /* the planning day */
+}
+
+@theme {
+  /* Color tokens — light theme
+     Usage: bg-*, text-*, border-* (e.g. bg-primary text-primary-foreground)
+     Each token has a -foreground pair for text on that surface. */
+  --color-background: #f3f6f8; /* page background */
+  --color-foreground: #14202b; /* default text */
+
+  --color-card: #ffffff; /* card surfaces */
+  --color-card-foreground: #14202b;
+
+  --color-popover: #ffffff; /* popover/dropdown surfaces */
+  --color-popover-foreground: #14202b;
+
+  --color-primary: #0b6b7a; /* primary actions & buttons */
+  --color-primary-foreground: #ffffff;
+
+  --color-secondary: #eaf0f4; /* secondary actions */
+  --color-secondary-foreground: #14202b;
+
+  --color-muted: #e8eef2; /* subtle backgrounds */
+  --color-muted-foreground: #4b5d6b; /* subdued text */
+
+  --color-accent: #def0f2; /* accent highlights */
+  --color-accent-foreground: #0a4f5b;
+
+  --color-destructive: #a81f15; /* errors & destructive actions */
+  --color-destructive-foreground: #ffffff;
+
+  --color-success: #17713f; /* within policy */
+  --color-warning: #874d00; /* tight, needs attention */
+
+  --color-border: #d3dce3; /* default border */
+  --color-input: #bccad4; /* input field borders */
+  --color-ring: #0b6b7a; /* focus rings */
+
+  --radius-none: 0;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+  --radius-3xl: 12px;
+  --radius-4xl: 16px;
+  --radius-5xl: 24px;
+  --radius-6xl: 32px;
+  --radius-full: 9999px;
+  --radius: 4px;
+
+  /* Spacing — 4px grid; use only these tokens, no interpolation. *-nudge = base − 2px.
+     Usage: p-*, m-*, gap-* (e.g. p-400 gap-300) */
+  --spacing-none: 0;
+  --spacing-100-nudge: 2px;
+  --spacing-100: 4px;
+  --spacing-200-nudge: 6px;
+  --spacing-200: 8px;
+  --spacing-300-nudge: 10px;
+  --spacing-300: 12px;
+  --spacing-400: 16px;
+  --spacing-500: 20px;
+  --spacing-600: 24px;
+  --spacing-700: 28px;
+  --spacing-800: 32px;
+
+  /* Font Sizes — 100-based scale 
+     Usage: text-* (e.g. text-300, text-hero-900) */
+  --text-100: 10px;
+  --text-200: 12px;
+  --text-300: 14px;
+  --text-400: 16px;
+  --text-500: 20px;
+  --text-600: 24px;
+  --text-hero-700: 28px;
+  --text-hero-800: 32px;
+  --text-hero-900: 40px;
+  --text-hero-1000: 68px;
+
+  /* Line Heights — paired with font sizes
+     Usage: leading-* (e.g. leading-300) */
+  --leading-100: 14px;
+  --leading-200: 16px;
+  --leading-300: 20px;
+  --leading-400: 22px;
+  --leading-500: 28px;
+  --leading-600: 32px;
+  --leading-hero-700: 36px;
+  --leading-hero-800: 40px;
+  --leading-hero-900: 52px;
+  --leading-hero-1000: 92px;
+
+  /* Font Weights
+     Usage: font-* (e.g. font-semibold) */
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  /* Font Families
+     Usage: font-* (e.g. font-heading, font-base)
+     IBM Plex is loaded in index.html; Segoe UI is the offline fallback. */
+  --font-heading:
+    'IBM Plex Sans Condensed', 'IBM Plex Sans', 'Segoe UI', -apple-system,
+    BlinkMacSystemFont, Roboto, 'Helvetica Neue', sans-serif;
+  --font-base:
+    'IBM Plex Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto,
+    'Helvetica Neue', sans-serif;
+  --font-monospace:
+    'IBM Plex Mono', Consolas, 'Courier New', Courier, monospace; /* code, pre-formatted text */
+  --font-numeric:
+    'IBM Plex Mono', Bahnschrift, 'Segoe UI', -apple-system, BlinkMacSystemFont,
+    Roboto, 'Helvetica Neue', sans-serif; /* KPI values, numeric displays */
+
+  /* Icon Sizes — 100-based scale
+     Usage: icon-size-* custom utility (e.g. icon-size-200) */
+  --icon-size-100: 12px;
+  --icon-size-200: 16px;
+  --icon-size-300: 20px;
+  --icon-size-400: 24px;
+  --icon-size-500: 28px;
+  --icon-size-600: 32px;
+  --icon-size-700: 48px;
+}
+
+@utility icon-size-* {
+  width: --value(--icon-size-*);
+  height: --value(--icon-size-*);
+}
+
+@layer base {
+  .dark {
+    /* Color tokens — dark theme */
+    --color-background: #0e171e;
+    --color-foreground: #e8eef2;
+
+    --color-card: #15222c;
+    --color-card-foreground: #e8eef2;
+
+    --color-popover: #15222c;
+    --color-popover-foreground: #e8eef2;
+
+    --color-primary: #17798a;
+    --color-primary-foreground: #ffffff;
+
+    --color-secondary: #1b2a35;
+    --color-secondary-foreground: #e8eef2;
+
+    --color-muted: #111d26;
+    --color-muted-foreground: #9db0bf;
+
+    --color-accent: #1d3a44;
+    --color-accent-foreground: #bfe6ee;
+
+    /* Light enough to read as text on the tinted surfaces of badges and highlighted rows. */
+    --color-destructive: #ff9a91;
+    --color-destructive-foreground: #2a0b09;
+
+    --color-success: #4ccb8a;
+    --color-warning: #f0a94a;
+
+    --color-border: #2c3e4b;
+    --color-input: #3b5160;
+    --color-ring: #5cc3d3;
+
+    --color-brand: #17798a;
+    --color-brand-foreground: #5cc3d3;
+    --color-hover: #1d2d39;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-base);
+    /* Faint graph-paper grid behind the content. */
+    background-image: radial-gradient(
+      color-mix(in srgb, var(--color-foreground) 10%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: 20px 20px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+  }
+
+  select,
+  input,
+  textarea,
+  button {
+    font-family: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Fixed-width numerals keep tables and KPIs from jittering as values change. */
+.tabular {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}

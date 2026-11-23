@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "code": "bad_request",
+  "message": "This semantic model is not on the list of models the app may read.",
+  "text": "",
+  "truncated": false
+}

@@ -1,0 +1,110 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
+  "description": "Utilization across a typical day on the selected capacity, stacked by source, with the planning-percentile day and the policy thresholds.",
+  "layer": [
+    {
+      "data": { "name": "stack" },
+      "mark": { "type": "area", "line": true },
+      "encoding": {
+        "x": {
+          "field": "hour",
+          "type": "quantitative",
+          "scale": { "domain": [0, 24], "nice": false },
+          "axis": {
+            "title": null,
+            "values": [0, 3, 6, 9, 12, 15, 18, 21, 24],
+            "labelExpr": "datum.value + ':00'"
+          }
+        },
+        "y": {
+          "field": "value",
+          "type": "quantitative",
+          "stack": "zero",
+          "scale": { "domainMin": 0 }
+        },
+        "order": { "field": "order", "type": "quantitative" },
+        "tooltip": [
+          { "field": "hour", "type": "quantitative", "title": "Hour of day", "format": "0" },
+          { "field": "series", "type": "nominal", "title": "Source" },
+          { "field": "value", "type": "quantitative", "title": "Utilization (% of capacity)", "format": ".1f" }
+        ],
+        "color": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Existing load",
+              "DAX queries",
+              "Data agent",
+              "Planning day",
+              "100% of capacity",
+              "Planning ceiling"
+            ],
+            "range": ["#7a8a9a", "#19a39d", "#8b7cf0", "#3b82f6", "#d13438", "#c77700"]
+          },
+          "legend": null
+        }
+      }
+    },
+    {
+      "data": { "name": "planning" },
+      "mark": { "type": "line", "strokeWidth": 2.5 },
+      "encoding": {
+        "x": {
+          "field": "hour",
+          "type": "quantitative",
+          "scale": { "domain": [0, 24], "nice": false }
+        },
+        "y": { "field": "value", "type": "quantitative" },
+        "tooltip": [
+          { "field": "hour", "type": "quantitative", "title": "Hour of day", "format": "0" },
+          { "field": "series", "type": "nominal", "title": "Line" },
+          { "field": "value", "type": "quantitative", "title": "Utilization (% of capacity)", "format": ".1f" }
+        ],
+        "color": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Existing load",
+              "DAX queries",
+              "Data agent",
+              "Planning day",
+              "100% of capacity",
+              "Planning ceiling"
+            ],
+            "range": ["#7a8a9a", "#19a39d", "#8b7cf0", "#3b82f6", "#d13438", "#c77700"]
+          },
+          "legend": null
+        }
+      }
+    },
+    {
+      "data": { "name": "thresholds" },
+      "mark": { "type": "rule", "strokeDash": [6, 4], "strokeWidth": 1.5 },
+      "encoding": {
+        "y": { "field": "value", "type": "quantitative" },
+        "tooltip": [
+          { "field": "series", "type": "nominal", "title": "Line" },
+          { "field": "value", "type": "quantitative", "title": "Utilization (% of capacity)", "format": ".1f" }
+        ],
+        "color": {
+          "field": "series",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "Existing load",
+              "DAX queries",
+              "Data agent",
+              "Planning day",
+              "100% of capacity",
+              "Planning ceiling"
+            ],
+            "range": ["#7a8a9a", "#19a39d", "#8b7cf0", "#3b82f6", "#d13438", "#c77700"]
+          },
+          "legend": null
+        }
+      }
+    }
+  ]
+}

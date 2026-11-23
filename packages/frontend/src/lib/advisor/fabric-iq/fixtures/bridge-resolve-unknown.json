@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "code": "tool_error",
+  "message": "{\"Answer\":\"The requested artifact could not be found, or you do not have access to it.\",\"Status\":\"error\",\"Error\":{\"Code\":\"ArtifactNotFound\",\"Source\":\"FabricAIHub\",\"HttpStatusCode\":404,\"Message\":\"The requested artifact could not be found, or you do not have access to it.\",\"IsRetryable\":false,\"IsUserE",
+  "text": "",
+  "truncated": false
+}

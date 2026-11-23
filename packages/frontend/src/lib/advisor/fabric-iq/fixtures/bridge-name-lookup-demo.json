@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "code": "",
+  "message": "",
+  "text": "{\"executionResult\":{\"tables\":[{\"columns\":[{\"name\":\"tables\",\"type\":\"Int64\"}],\"rows\":[[8]]}]},\"semanticModel\":{\"ArtifactId\":\"fab1c019-0000-4000-8000-000000000019\",\"Name\":\"Contoso Retail (AI CU demo)\",\"Description\":\"Semantic Model in AI CU Planner\",\"Url\":\"https://app.powerbi.com/groups/fab1c007-0000-4000-8000-000000000007/modeling/fab1c019-0000-4000-8000-000000000019/modelView\",\"IconUrl\":\"https://res.cdn.office.net/files/fabric-cdn-prod_20260917.001/assets/item-types/16/pbisemmodel.svg\"}}",
+  "truncated": false
+}

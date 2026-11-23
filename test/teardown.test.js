@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parseTeardownArgs, planTeardown, relatedItems, teardown } from '../scripts/teardown.mjs';
+
+const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
+const ITEM = 'bbbbbbbb-2222-4222-8222-222222222222';
+const APP = 'cccccccc-3333-4333-8333-333333333333';
+const SUB = 'dddddddd-4444-4444-8444-444444444444';
+const TENANT = 'eeeeeeee-5555-4555-8555-555555555555';
+const quiet = () => {};
+
+const fullState = () => ({
+  azure: { subscription: SUB, tenantId: TENANT, resourceGroupName: 'rg-x', accountName: 'aif-x', location: 'swedencentral' },
+  rayfin: { workspaceId: WS, workspaceCreated: true, itemId: ITEM, itemName: 'ai-capacity-planner' },
+  capacityEvents: { clientId: APP, displayName: 'sp-x-capevents', tenantId: TENANT },
+});
+
+test('the options are the ones of the help, the environment is checked, and anything else is refused', () => {
+  assert.deepEqual(parseTeardownArgs([]), { environment: 'cuplanner' });
+  assert.deepEqual(parseTeardownArgs(['--environment', 'team', '--yes', '--delete-workspace', '--skip-azure', '--skip-entra', '--skip-fabric', '--keep-state']), {
+    environment: 'team', yes: true, deleteWorkspace: true, skipAzure: true, skipEntra: true, skipFabric: true, keepState: true,
+  });
+  assert.throws(() => parseTeardownArgs(['--environment', 'NO']), /3-20 lowercase/);
+  assert.throws(() => parseTeardownArgs(['--environment']), /Missing value/);
+  assert.throws(() => parseTeardownArgs(['--force']), /Unknown option: --force/);
+  assert.throws(() => parseTeardownArgs(['cuplanner']), /Unexpected argument/);
+});
+
+test('what is deleted follows from what was recorded, in the order it is deleted, and the workspace only when it was created and asked for', () => {
+  const ids = (options) => planTeardown(fullState(), options).map((step) => step.id);
+  assert.deepEqual(ids({}), ['fabric-item', 'fabric-related', 'azure', 'entra-capacity-events']);
+  assert.deepEqual(ids({ deleteWorkspace: true }), ['fabric-item', 'fabric-related', 'fabric-workspace', 'azure', 'entra-capacity-events']);
+  assert.deepEqual(ids({ skipFabric: true, skipEntra: true }), ['azure']);
+  assert.deepEqual(ids({ skipAzure: true }), ['fabric-item', 'fabric-related', 'entra-capacity-events']);
+  const found = fullState();
+  found.rayfin.workspaceCreated = false;
+  assert.deepEqual(planTeardown(found, { deleteWorkspace: true }).map((step) => step.id), ['fabric-item', 'fabric-related', 'azure', 'entra-capacity-events'], 'a workspace that was found is never deleted');
+  assert.deepEqual(planTeardown({}, {}), []);
+  assert.deepEqual(planTeardown({ azure: { subscription: SUB } }, {}), [], 'no resource group recorded, nothing to delete');
+  const bare = fullState();
+  delete bare.rayfin.itemId;
+  assert.deepEqual(planTeardown(bare, {}).map((step) => step.id), ['azure', 'entra-capacity-events'], 'an app that was never deployed has no item to delete');
+});
+
+test('only the items Rayfin made for the app are found beside it, over every page', async () => {
+  const pages = [
+    { status: 200, json: { value: [{ id: ITEM, displayName: 'ai-capacity-planner', type: 'Rayfin' }, { id: APP, displayName: 'ai-capacity-planner', type: 'SQLDatabase' }, { id: SUB, displayName: 'other', type: 'SQLDatabase' }], continuationToken: 'next' } },
+    { status: 200, json: { value: [{ id: WS, displayName: 'ai-capacity-planner', type: 'UserDataFunction' }, { id: TENANT, displayName: 'ai-capacity-planner', type: 'SemanticModel' }] } },
+  ];
+  const found = await relatedItems(async () => pages.shift(), WS, 'ai-capacity-planner', ITEM);
+  assert.deepEqual(found.map((item) => item.id), [APP, WS], 'a semantic model with the same name is not touched');
+  await assert.rejects(() => relatedItems(async () => ({ status: 403, json: {} }), WS, 'x', ITEM), /Could not list the items of the Fabric workspace \(HTTP 403\)/);
+});
+
+function fakes({ tags = { workload: 'ai-capacity-planner', environment: 'cuplanner' }, appName = 'sp-x-capevents', deleted = [] } = {}) {
+  const azCalls = [];
+  const fabricCalls = [];
+  const az = (args) => {
+    azCalls.push(args.join(' '));
+    if (args[0] === 'group' && args[1] === 'show') return { status: 0, stdout: JSON.stringify({ tags }) };
+    if (args[0] === 'group' && args[1] === 'delete') return { status: 0, stdout: '' };
+    if (args[0] === 'cognitiveservices' && args[2] === 'list-deleted') return { status: 0, stdout: JSON.stringify(deleted) };
+    if (args[0] === 'cognitiveservices' && args[2] === 'purge') return { status: 0, stdout: '' };
+    if (args[0] === 'ad' && args[2] === 'show') return { status: 0, stdout: `${appName}\n` };
+    if (args[0] === 'ad' && args[2] === 'delete') return { status: 0, stdout: '' };
+    return { status: 1, stderr: `unexpected: ${args.join(' ')}` };
+  };
+  const fabricRequest = async (method, route) => {
+    fabricCalls.push(`${method} ${route}`);
+    if (method === 'GET') return { status: 200, json: { value: [{ id: APP, displayName: 'ai-capacity-planner', type: 'SQLDatabase' }] } };
+    return { status: 200, json: {} };
+  };
+  return { az, azCalls, fabricRequest, fabricCalls };
+}
+
+test('without --yes nothing is deleted: the plan is shown and the script stops', async () => {
+  const made = fakes();
+  const spoken = [];
+  const result = await teardown({ environment: 'cuplanner' }, { state: fullState(), log: (line) => spoken.push(line), az: made.az, fabric: made.fabricRequest, tenant: () => TENANT });
+  assert.deepEqual(result, { ok: true, results: [], dryRun: true });
+  assert.deepEqual([made.azCalls, made.fabricCalls], [[], []]);
+  const text = spoken.join('\n');
+  assert.match(text, /Rayfin app "ai-capacity-planner"/);
+  assert.match(text, /Azure resource group rg-x/);
+  assert.match(text, /app registration "sp-x-capevents".*the KQL database itself is not touched/);
+  assert.match(text, /was created by the deployment and is kept: add --delete-workspace/);
+  assert.match(text, /Nothing was deleted\. Run again with --yes/);
+  assert.match((await teardown({ environment: 'cuplanner' }, { state: {}, log: (line) => spoken.push(line) })).ok.toString(), /true/);
+  assert.match(spoken.at(-1), /No deployment state was found.*Nothing to remove/);
+});
+
+test('with --yes every step runs, the resource group is deleted and the soft-deleted account purged, and the local state is removed only after all of it worked', async () => {
+  const made = fakes({ deleted: [{ name: 'aif-x' }] });
+  const removed = [];
+  const record = mkdtempSync(join(tmpdir(), 'cup-td-'));
+  try {
+    const recordFile = join(record, '.deployments.json');
+    writeFileSync(recordFile, JSON.stringify({ active: 'a', deployments: { a: { fabricItemId: ITEM } } }));
+    const result = await teardown({ environment: 'cuplanner', yes: true }, {
+      state: fullState(), log: quiet, az: made.az, fabric: made.fabricRequest, tenant: () => TENANT.toUpperCase(), removeState: (environment) => removed.push(environment), rayfinRecord: recordFile,
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.results.map((entry) => [entry.id, entry.outcome]), [
+      ['fabric-item', 'deleted'], ['fabric-related', 'deleted SQLDatabase'], ['azure', 'deleted and purged'], ['entra-capacity-events', 'deleted'],
+    ]);
+    assert.deepEqual(made.fabricCalls, [`DELETE /workspaces/${WS}/items/${ITEM}`, `GET /workspaces/${WS}/items`, `DELETE /workspaces/${WS}/items/${APP}`]);
+    assert.ok(made.azCalls.includes('group delete --name rg-x --subscription ' + SUB + ' --yes'));
+    assert.ok(made.azCalls.some((call) => call.startsWith('cognitiveservices account purge --name aif-x --resource-group rg-x --location swedencentral')));
+    assert.deepEqual(removed, ['cuplanner']);
+    assert.equal(existsSync(recordFile), false, 'the project record of the deleted app is forgotten');
+  } finally { rmSync(record, { recursive: true, force: true }); }
+});
+
+test('a resource group that is not tagged as this deployment\'s, or an app registration that was renamed, is not deleted, and the state is kept', async () => {
+  const foreign = fakes({ tags: { workload: 'other' } });
+  const kept = [];
+  const result = await teardown({ environment: 'cuplanner', yes: true }, { state: fullState(), log: quiet, az: foreign.az, fabric: foreign.fabricRequest, tenant: () => TENANT, removeState: (environment) => kept.push(environment) });
+  assert.equal(result.ok, false);
+  assert.match(result.results.find((entry) => entry.id === 'azure').outcome, /not tagged as this deployment's.*so it is not deleted/);
+  assert.equal(foreign.azCalls.some((call) => call.startsWith('group delete')), false);
+  assert.deepEqual(kept, [], 'the state is kept so the run can be repeated');
+
+  const renamed = fakes({ appName: 'someone elses app' });
+  const second = await teardown({ environment: 'cuplanner', yes: true, skipAzure: true }, { state: fullState(), log: quiet, az: renamed.az, fabric: renamed.fabricRequest, tenant: () => TENANT, removeState: () => {} });
+  assert.match(second.results.find((entry) => entry.id === 'entra-capacity-events').outcome, /now called "someone elses app".*not deleted/);
+  assert.equal(renamed.azCalls.some((call) => call.includes('app delete')), false);
+});
+
+test('a sign-in that moved to another tenant stops the teardown before anything is mistaken for gone', async () => {
+  const made = fakes();
+  await assert.rejects(() => teardown({ environment: 'cuplanner', yes: true }, { state: fullState(), log: quiet, az: made.az, fabric: made.fabricRequest, tenant: () => 'ffffffff-6666-4666-8666-666666666666' }), /signed in to the tenant ffffffff.*belongs to the tenant eeeeeeee/s);
+  assert.deepEqual([made.azCalls, made.fabricCalls], [[], []]);
+
+  let calls = 0;
+  const spoken = [];
+  const moving = fakes();
+  const result = await teardown({ environment: 'cuplanner', yes: true }, {
+    state: fullState(), log: (line) => spoken.push(line), az: moving.az, fabric: moving.fabricRequest, tenant: () => { calls += 1; return calls < 3 ? TENANT : 'ffffffff-6666-4666-8666-666666666666'; }, removeState: () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.results.length < 4, 'the steps after the change were not run');
+  assert.match(spoken.join('\n'), /The steps after it were not run\./);
+});
+
+test('--keep-state and the --skip options keep the local state, which holds the only copy of the reader\'s secret', async () => {
+  const made = fakes();
+  const removed = [];
+  const run = (options) => teardown({ environment: 'cuplanner', yes: true, ...options }, { state: fullState(), log: quiet, az: made.az, fabric: made.fabricRequest, tenant: () => TENANT, removeState: (environment) => removed.push(environment), rayfinRecord: join(tmpdir(), 'cup-no-such-record.json') });
+  await run({ keepState: true });
+  await run({ skipEntra: true });
+  assert.deepEqual(removed, []);
+  await run({});
+  assert.deepEqual(removed, ['cuplanner']);
+});

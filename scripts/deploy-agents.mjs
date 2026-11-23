@@ -1,0 +1,324 @@
+#!/usr/bin/env node
+// Deploys the advisor agent to the Microsoft Foundry project that step 1 (scripts/provision.mjs) created: the three Skills (agent/skills/<name>/SKILL.md), registered with azd as
+// versioned Skills of the project, then the agent cu-planner-advisor on the Microsoft Copilot harness, with those versions pinned. What the agent is comes from agent/agent.json,
+// which agent/scripts/build-azure-yaml.mjs writes from agent/instructions.md and the tool contracts of the app. Everything is idempotent: a Skill whose files did not change and an agent
+// whose definition did not change are left as they are.
+//   node scripts/deploy-agents.mjs [--environment <name>] [--azd-path <executable>] [--skip-skills] [--republish] [--render-only]
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureTenant, isMain, root } from './lib/cli.mjs';
+
+export const agentDir = path.join(root, 'agent');
+// The azd project this script renders and deploys from. It is made here and not committed (agent/.gitignore): agent/azure.yaml is the project for working on the agent itself.
+export const renderDir = path.join(agentDir, '.deploy');
+export const AZD_EXTENSIONS = ['azure.ai.agents', 'azure.ai.skills'];
+
+export const readAgentDefinition = (file = path.join(agentDir, 'agent.json')) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+export function parseAgentArgs(args, defaults = {}) {
+  const options = { environment: 'cuplanner', azd: process.env.AZD_EXECUTABLE || 'azd', ...defaults };
+  const values = new Set(['environment', 'azd', 'azd-path']);
+  const flags = new Set(['render-only', 'skip-skills', 'republish', 'help']);
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i].slice(2);
+    if (!args[i].startsWith('--') || (!values.has(key) && !flags.has(key))) throw new Error(`Unknown option: ${args[i]}`);
+    const name = key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    if (flags.has(key)) options[name] = true;
+    else {
+      const value = args[++i];
+      if (!value || value.startsWith('--')) throw new Error(`Missing value for --${key}`);
+      options[name] = value;
+    }
+  }
+  // --azd-path is the name the deployment scripts give this option; --azd is the older one.
+  if (options.azdPath !== undefined) options.azd = options.azdPath;
+  if (!/^[a-z0-9]{3,20}$/.test(options.environment)) throw new Error('Invalid deployment environment name.');
+  return options;
+}
+
+// A Skill is a folder with a SKILL.md that has unquoted name and description front matter. Returns a hash of every file, which is how a changed Skill is told from an unchanged one.
+export function validateSkillPackage(name, directory) {
+  const hash = createHash('sha256');
+  const skill = fs.readFileSync(path.join(directory, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+  if (!skill.startsWith('---\n') || !new RegExp(`^name: ${name}$`, 'm').test(skill) || !/^description: (?!['"])\S/m.test(skill)) {
+    throw new Error(`Skill ${name} needs valid unquoted name/description front matter.`);
+  }
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile()) {
+        const content = fs.readFileSync(file);
+        hash.update(path.relative(directory, file).split(path.sep).join('/')).update(content);
+        if (!entry.name.endsWith('.md')) continue;
+        for (const match of content.toString('utf8').matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+          const target = match[1].split('#')[0];
+          if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+          const resolved = path.resolve(path.dirname(file), decodeURIComponent(target));
+          const relative = path.relative(directory, resolved);
+          if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative) || !fs.existsSync(resolved)) {
+            throw new Error(`Skill ${name} has a missing or out-of-package reference: ${path.relative(directory, file)} -> ${target}`);
+          }
+        }
+      } else throw new Error('Skill packages cannot contain symlinks or special files.');
+    }
+  };
+  walk(directory);
+  return hash.digest('hex');
+}
+
+// The agent as the Foundry project gets it: agent/agent.json with the immutable version of each Skill and the name of the model deployment of this project, and the azd project
+// that publishes it. azd gets the address of the project from the environment (FOUNDRY_PROJECT_ENDPOINT).
+export function renderAgentProject(agent, { skillVersions, modelDeployment }) {
+  if (!modelDeployment) throw new Error('No model deployment is recorded for this environment, so the agent has no model to run on.');
+  const skills = (agent.skills ?? []).map((name) => {
+    const version = skillVersions[name]?.version;
+    if (!/^[1-9]\d*$/.test(String(version))) throw new Error(`Skill ${name} has no resolved immutable version. Register it before rendering.`);
+    return { name, version: String(version) };
+  });
+  const definition = {
+    kind: agent.kind, name: agent.name, model: modelDeployment, harness: agent.harness, skills, instructions: agent.instructions, tools: agent.tools,
+  };
+  const config = {
+    name: `${agent.name}-deploy`,
+    infra: { provider: 'microsoft.foundry' },
+    services: {
+      'ai-project': { host: 'azure.ai.project', endpoint: '${FOUNDRY_PROJECT_ENDPOINT}' },
+      [agent.name]: { host: 'azure.ai.agent', project: '.', uses: ['ai-project'], $ref: `agents/${agent.name}.json` },
+    },
+  };
+  return { definition, config };
+}
+
+// What is published for an agent follows from this rendered definition (instructions, tools, pinned Skill versions).
+export const definitionHash = (definition) => createHash('sha256').update(JSON.stringify(definition)).digest('hex');
+
+const toolNames = (tools) => (tools ?? []).filter((tool) => tool?.type === 'function').map((tool) => tool.name).sort();
+const enabledBuiltins = (tools) => {
+  const toolset = (tools ?? []).find((tool) => tool?.type === 'microsoft_copilot_toolset_preview');
+  const configs = Array.isArray(toolset?.configs) ? toolset.configs : [];
+  return { fallback: (toolset?.default_config ?? toolset?.defaultConfig)?.enabled, enabled: configs.filter((config) => config.enabled !== false).map((config) => config.name).sort() };
+};
+
+// What the project says it runs, against what was rendered: the harness, the model deployment, the pinned Skills, the function tools and the built-ins. An agent that stayed on the
+// deployment of an earlier model, or on an earlier Skill, would otherwise be reported as unchanged.
+export function verifyPublishedDefinition(published, rendered) {
+  if (published?.kind !== 'prompt' || published.harness?.type !== 'microsoft_copilot_preview') throw new Error(`Published ${rendered.name} is missing the Microsoft Copilot harness.`);
+  if (published.model !== rendered.model) throw new Error(`Published ${rendered.name} runs on ${published.model ?? 'no model deployment'}, not on ${rendered.model}.`);
+  const expected = new Map(rendered.skills.map((skill) => [skill.name, String(skill.version)]));
+  if (!Array.isArray(published.skills) || published.skills.length !== expected.size || published.skills.some((skill) => expected.get(skill.name) !== String(skill.version))) {
+    throw new Error(`Published ${rendered.name} has incorrect Skill references.`);
+  }
+  if (JSON.stringify(toolNames(published.tools)) !== JSON.stringify(toolNames(rendered.tools))) throw new Error(`Published ${rendered.name} has other function tools than the app calls.`);
+  const wanted = enabledBuiltins(rendered.tools);
+  const actual = enabledBuiltins(published.tools);
+  if (actual.fallback !== wanted.fallback || JSON.stringify(actual.enabled) !== JSON.stringify(wanted.enabled)) throw new Error(`Published ${rendered.name} has other Copilot built-ins enabled than the definition says.`);
+}
+
+const blockingSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// azd prints a bare null, not [], for a list that is empty because nothing was created in the project yet.
+export function asList(value, label) {
+  const list = value === null ? [] : Array.isArray(value) ? value : value?.data;
+  if (!Array.isArray(list)) throw new Error(`Foundry returned an invalid ${label}.`);
+  return list;
+}
+const REFUSED = /\b(401|403)\b|Forbidden|Unauthorized|PermissionDenied|not authorized|AuthorizationFailed/i;
+const TRANSIENT = /AzureDeveloperCLICredential|AzureCLICredential|ECONNRESET|ETIMEDOUT|EAI_AGAIN|temporarily unavailable|\b(429|502|503|504)\b/i;
+const FOUNDRY_SCOPE = 'https://ai.azure.com/.default';
+
+// The first Foundry calls after the Azure phase can fail for reasons that clear by themselves. A role assignment made moments ago takes a few minutes to reach Foundry, so a
+// refusal (401/403) is waited for at length; a credential or network hiccup is retried a few times. Every other error is reported at once.
+export function retryTransient(run, { refusedAttempts = 24, transientAttempts = 5, waitMs = 20_000, transientWaitMs = 15_000, say = console.log, sleep = blockingSleep } = {}) {
+  let refused = 0;
+  let transient = 0;
+  for (; ;) {
+    try {
+      return run();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (REFUSED.test(message) && ++refused < refusedAttempts) {
+        say('  waiting for the Azure AI User role assignment to reach Foundry (this can take a few minutes)...');
+        sleep(waitMs);
+      } else if (!REFUSED.test(message) && TRANSIENT.test(message) && ++transient < transientAttempts) {
+        say('  the call failed in a way that usually clears by itself; trying again...');
+        sleep(transientWaitMs);
+      } else throw error;
+    }
+  }
+}
+
+// The Foundry extensions get their tokens by running `azd auth token` themselves, with ten seconds to answer. The first run for a subscription has to find the subscription's tenant,
+// which azd then remembers in its profile. On a slow machine that first run takes longer than ten seconds, is cut off before it can remember anything, and fails again every time.
+// The same request is made once here, with no time limit, before the first Foundry call.
+export function warmAzdToken(command, scope = FOUNDRY_SCOPE) {
+  try {
+    command(['auth', 'token', '--scope', scope, '--output', 'json', '--no-prompt']);
+    return true;
+  } catch {
+    return false; // a real credential problem is reported, with its cause, by the Foundry call that follows
+  }
+}
+
+// Publishing an agent (`azd deploy <agent>`, about a minute) makes azd ask for a token again and again, and one request that is cut off at its ten seconds ends the whole publication
+// with "AzureDeveloperCLICredential: exit status 1", although the next try works. Publishing is safe to repeat (an agent that is already there is replaced by the same definition),
+// so it is tried once more before the step stops.
+export function publishWithRetry(run, { attempts = 2, waitMs = 15_000, say = console.log, sleep = blockingSleep } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return run();
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      say('  publishing the agent failed; it is safe to repeat, so it is tried once more...');
+      sleep(waitMs);
+    }
+  }
+}
+
+// The extensions run whichever `azd` comes first on PATH to get that token, so when a particular azd was chosen (--azd-path, for a PATH that only has an older one) it is put
+// first there too: the version this script checked is then the one that signs the extensions in.
+export function withAzdOnPath(env, azd) {
+  if (!/[\\/]/.test(azd)) return env;
+  const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+  const directory = path.resolve(path.dirname(azd));
+  return { ...env, [key]: [directory, ...String(env[key] ?? '').split(path.delimiter).filter((entry) => entry && entry !== directory)].join(path.delimiter) };
+}
+
+// Signs azd in with the Azure CLI account (the one that created the Azure resources and runs the rest of the deployment) and installs the extensions the Foundry commands come
+// from. Both are idempotent and only touch the azd profile directory.
+export function prepareAzd(command, profileDir) {
+  fs.mkdirSync(profileDir, { recursive: true });
+  command(['config', 'set', 'auth.useAzCliAuth', 'true']);
+  const installed = command(['extension', 'list', '--installed']);
+  for (const extension of AZD_EXTENSIONS) {
+    if (new RegExp(`^\\s*${extension.replace(/\./g, '\\.')}\\s`, 'm').test(installed)) continue;
+    console.log(`Installing the azd extension ${extension}...`);
+    command(['extension', 'install', extension, '--no-prompt']);
+  }
+}
+
+// azd only runs inside a project. The full configuration is rendered further down, once the Skill versions are known; a fresh clone has no azure.yaml in the render folder yet,
+// so a minimal one lets the azd environment be created first.
+export function ensureAzdProject(directory, name = 'cu-planner-advisor-deploy') {
+  const file = path.join(directory, 'azure.yaml');
+  if (fs.existsSync(file)) return false;
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ name, infra: { provider: 'microsoft.foundry' } }, null, 2));
+  return true;
+}
+
+export function deployAgent(args = process.argv.slice(2)) {
+  const options = parseAgentArgs(args);
+  if (options.help) {
+    console.log('Usage: node scripts/deploy-agents.mjs [--environment <name>] [--azd-path <executable>] [--skip-skills] [--republish] [--render-only]\n  --azd-path     azd 1.37+, if the one on PATH is older (--azd is the same option under its earlier name)\n  --skip-skills  Use the Skill versions already recorded or published, and register no Skill\n  --republish    publish the agent again even when its rendered definition is unchanged\n  --render-only  Render the azd project without any cloud call');
+    return;
+  }
+  const stateFile = path.join(root, 'infra', '.deployment', options.environment, 'state.json');
+  if (!fs.existsSync(stateFile)) throw new Error('Deploy the Azure Foundry resources first; no private deployment state was found.');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  if (!state.azure?.projectEndpoint || !state.azure?.projectResourceId) throw new Error('Deploy the Azure Foundry resources first.');
+  const agent = readAgentDefinition();
+  const nativeState = state.native ?? { skills: {} };
+  nativeState.skills ??= {};
+  const azdEnvironment = `${options.environment}-agent`;
+  const deploy = !options.renderOnly;
+  const save = () => {
+    state.native = nativeState;
+    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
+  };
+  // azd keeps its own profile for this deployment, so the operator's global azd configuration is never changed.
+  const azdConfigDir = process.env.AZD_CONFIG_DIR || path.join(root, 'infra', '.deployment', 'azd');
+  function command(commandArgs, capture = true, extraEnv = {}) {
+    const result = spawnSync(options.azd, commandArgs, {
+      cwd: renderDir, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+      env: withAzdOnPath({ ...process.env, AZD_CONFIG_DIR: azdConfigDir, AZD_ALPHA_ENABLE_AGENTS_MANAGED_HARNESS: 'true', ...extraEnv }, options.azd),
+      stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`azd ${commandArgs.slice(0, 3).join(' ')} failed: ${(result.stderr || result.stdout || '').trim().slice(-1200)}`);
+    return capture ? result.stdout : '';
+  }
+  const json = (commandArgs) => JSON.parse(command([...commandArgs, '--output', 'json']));
+  const hashes = Object.fromEntries(agent.skills.map((name) => [name, validateSkillPackage(name, path.join(agentDir, 'skills', name))]));
+  const tenantId = state.azure.tenantId;
+  const endpoint = state.azure.projectEndpoint;
+  if (deploy) {
+    // Run on its own (to change the agent only), azd takes its tokens from the default account of the Azure CLI, which another sign-in may have changed since step 1.
+    ensureTenant(tenantId, { environment: options.environment, subscription: state.azure.subscription });
+    ensureAzdProject(renderDir);
+    const version = /\bversion (\d+)\.(\d+)\.(\d+)/i.exec(command(['version']));
+    if (!version || Number(version[1]) < 1 || (Number(version[1]) === 1 && Number(version[2]) < 37)) {
+      throw new Error('Deploying the agent requires azd 1.37+ and current microsoft.foundry extensions. Use --azd-path to select a compatible CLI.');
+    }
+    prepareAzd(command, azdConfigDir);
+    if (!fs.existsSync(path.join(renderDir, '.azure', azdEnvironment, '.env'))) {
+      command(['env', 'new', azdEnvironment, '--subscription', state.azure.subscription, '--no-prompt']);
+    }
+    // The hooks of the azd extensions resolve azd's default environment, not the one --environment names. Without this, the last one that was created is used for every other.
+    command(['env', 'select', azdEnvironment]);
+    for (const [name, value] of Object.entries({
+      FOUNDRY_PROJECT_ENDPOINT: endpoint,
+      AZURE_AI_PROJECT_ENDPOINT: endpoint,
+      AZURE_AI_PROJECT_ID: state.azure.projectResourceId,
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: state.azure.modelDeploymentName,
+      AZURE_SUBSCRIPTION_ID: state.azure.subscription,
+      ...(tenantId ? { AZURE_TENANT_ID: tenantId } : {}),
+    })) command(['env', 'set', name, value, '--environment', azdEnvironment]);
+    // The environment the extensions run in, so that the token request below resolves the same subscription and tenant they will.
+    warmAzdToken((tokenArgs) => command(tokenArgs, true, { AZURE_SUBSCRIPTION_ID: state.azure.subscription, ...(tenantId ? { AZURE_TENANT_ID: tenantId } : {}), AZURE_ENV_NAME: azdEnvironment }));
+    const parents = asList(retryTransient(() => json(['ai', 'skill', 'list', '--project-endpoint', endpoint])), 'Skill list');
+    for (const name of agent.skills) {
+      const parent = parents.find((skill) => skill.name === name);
+      if (options.skipSkills) {
+        const version = nativeState.skills[name]?.version ?? parent?.default_version;
+        if (!parent || !/^[1-9]\d*$/.test(String(version))) throw new Error(`Cannot skip unregistered Skill ${name}.`);
+        nativeState.skills[name] ??= { version: String(version) };
+        continue;
+      }
+      if (parent && nativeState.skills[name]?.hash === hashes[name]) continue;
+      const skill = json(['ai', 'skill', parent ? 'update' : 'create', name, '--file', path.join(agentDir, 'skills', name), '--project-endpoint', endpoint]);
+      if (!/^[1-9]\d*$/.test(String(skill.version))) throw new Error(`Skill ${name} returned no immutable version.`);
+      nativeState.skills[name] = { version: String(skill.version), hash: hashes[name] };
+      save();
+      console.log(`Skill ${name}: version ${skill.version}`);
+    }
+    save();
+  }
+  const rendered = renderAgentProject(agent, { skillVersions: nativeState.skills, modelDeployment: state.azure.modelDeploymentName });
+  fs.mkdirSync(path.join(renderDir, 'agents'), { recursive: true });
+  fs.writeFileSync(path.join(renderDir, 'agents', `${agent.name}.json`), JSON.stringify(rendered.definition, null, 2));
+  fs.writeFileSync(path.join(renderDir, 'azure.yaml'), JSON.stringify(rendered.config, null, 2));
+  if (deploy) {
+    const hash = definitionHash(rendered.definition);
+    let unchanged = false;
+    if (!options.republish && nativeState.agent?.definitionHash === hash) {
+      // Publishing the agent takes about a minute, so one whose rendered definition has not changed is left alone, after checking that what is published still matches it.
+      try {
+        const current = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
+        verifyPublishedDefinition(current.versions?.latest?.definition, rendered.definition);
+        console.log(`${agent.name}: unchanged (version ${current.versions?.latest?.version}), not published again.`);
+        unchanged = true;
+      } catch { /* it is missing or no longer matches (another model deployment included): publish it again below */ }
+    }
+    if (!unchanged) {
+      console.log(`Deploying ${agent.name} with the Microsoft Copilot harness and ${rendered.definition.skills.length} Skills...`);
+      publishWithRetry(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false));
+      const published = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
+      verifyPublishedDefinition(published.versions?.latest?.definition, rendered.definition);
+      nativeState.agent = { name: agent.name, version: published.versions?.latest?.version, definitionHash: hash };
+      save();
+    }
+  }
+  console.log(deploy ? 'The Skills and the advisor agent are deployed.' : 'The agent project was rendered without cloud writes.');
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    deployAgent();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Deploying the agent failed.');
+    process.exitCode = 1;
+  }
+}

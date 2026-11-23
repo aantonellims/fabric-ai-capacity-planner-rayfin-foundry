@@ -1,0 +1,26 @@
+// The model the advisor agent runs on, and the quota it needs. scripts/deploy.mjs, scripts/preflight.mjs and scripts/deploy-agents.mjs read it from here;
+// infra/main.bicep carries the same defaults, and a test keeps them equal.
+
+// The default model: the one the 26 evals of agent/scripts/eval.mjs and every measurement of the planner were run on. Another model can be asked for with
+// --model and --model-version, but it has not been validated.
+export const DEFAULT_MODEL = 'gpt-5.5';
+
+// The versions of the models that are known by name, so that --model alone is enough for them. Any other model needs --model-version.
+export const MODEL_VERSIONS = {
+  'gpt-5.5': '2026-04-24',
+};
+
+// Thousand tokens per minute. One round of a conversation with the advisor is about 13K input tokens (about 35K for the first one, while the three Skills load) and a
+// full conversation about 100K (agent/README.md), so 200 serves several admins at once. The minimum is where a busy minute is rate limited: the app waits and asks again.
+export const DEFAULT_CAPACITY = 200;
+export const MIN_CAPACITY = 100;
+
+// The version of a model that is named without one, or undefined when it is not one of the models above.
+export const versionOf = (model) => MODEL_VERSIONS[model];
+
+// The name of the model deployment a run uses: the one that was chosen, else the name of the model, as infra/modules/foundry.bicep makes it.
+export const deploymentNameFor = ({ model, modelDeployment }) => modelDeployment ?? String(model);
+
+// Whether the environment already holds a model deployment that is not the one this run would use: the run then adds a new one beside it, which needs its own quota,
+// and moves the agent to it.
+export const movesToAnotherDeployment = (options, state) => Boolean(state?.azure?.modelDeploymentName) && state.azure.modelDeploymentName !== deploymentNameFor(options);

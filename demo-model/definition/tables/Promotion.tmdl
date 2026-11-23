@@ -1,0 +1,91 @@
+/// Promotion dimension with 30 marketing promotions (10 seasonal campaigns in each of the three years). A promotion applies to a set of products listed in the PromotionProduct bridge table, so sales by promotion use a many-to-many relationship through the product key.
+table Promotion
+
+	/// Surrogate key of the promotion (1 to 30). Related to the PromotionProduct bridge table.
+	column PromotionKey
+		dataType: int64
+		isHidden
+		isKey
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: PromotionKey
+
+	/// Promotion name with its year, for example Summer Sale 2024. Unique per promotion.
+	column 'Promotion Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Promotion Name
+
+	/// Kind of promotion: Seasonal, Event, Loyalty, Clearance or Bundle.
+	column 'Promotion Type'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Promotion Type
+
+	/// Advertised discount of the promotion as a percentage of list price (not the discount actually given on sales lines).
+	column 'Discount Pct'
+		dataType: double
+		formatString: 0%
+		summarizeBy: none
+		sourceColumn: Discount Pct
+
+	/// First day of the promotion.
+	column 'Start Date'
+		dataType: dateTime
+		formatString: Short Date
+		summarizeBy: none
+		sourceColumn: Start Date
+
+	/// Last day of the promotion.
+	column 'End Date'
+		dataType: dateTime
+		formatString: Short Date
+		summarizeBy: none
+		sourceColumn: End Date
+
+	partition Promotion = m
+		mode: import
+		source =
+			let
+				Themes = {
+					{"New Year Kickoff", "Seasonal", 1, 2, 14, 0.1},
+					{"Valentine Gifts", "Event", 2, 1, 14, 0.12},
+					{"Spring Refresh", "Seasonal", 3, 15, 21, 0.15},
+					{"Back to Work", "Loyalty", 4, 10, 14, 0.08},
+					{"Summer Sale", "Seasonal", 6, 15, 30, 0.2},
+					{"Midyear Clearance", "Clearance", 7, 15, 14, 0.25},
+					{"Back to School", "Event", 8, 15, 21, 0.12},
+					{"Fall Savings", "Loyalty", 10, 1, 7, 0.15},
+					{"Black Friday", "Event", 11, 22, 5, 0.3},
+					{"Holiday Bundle", "Bundle", 12, 1, 24, 0.18}
+				},
+				Years = {Date.Year(FirstDate) .. Date.Year(LastDate)},
+				Rows = List.Combine(
+					List.Transform(
+						List.Positions(Years),
+						(y) =>
+							List.Transform(
+								List.Positions(Themes),
+								(t) =>
+									let
+										th = Themes{t},
+										yr = Years{y},
+										first = #date(yr, th{2}, th{3})
+									in
+										[
+											PromotionKey = y * 10 + t + 1,
+											#"Promotion Name" = th{0} & " " & Text.From(yr),
+											#"Promotion Type" = th{1},
+											#"Discount Pct" = th{5},
+											#"Start Date" = first,
+											#"End Date" = Date.AddDays(first, th{4} - 1)
+										]
+							)
+					)
+				),
+				Result = Table.TransformColumnTypes(
+					Table.FromRecords(Rows),
+					{{"PromotionKey", Int64.Type}, {"Promotion Name", type text}, {"Promotion Type", type text}, {"Discount Pct", type number}, {"Start Date", type date}, {"End Date", type date}}
+				)
+			in
+				Result

@@ -1,0 +1,49 @@
+/// Store dimension with 60 physical stores in 24 cities. Use it to slice sales by where the sale happened (region, country, city or store format).
+table Store
+
+	/// Surrogate key of the store (1 to 60). Related to Sales store keys.
+	column StoreKey
+		dataType: int64
+		isHidden
+		isKey
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: StoreKey
+
+	/// Store display name, for example Contoso Chicago 02. Unique per store.
+	column 'Store Name'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Store Name
+
+	/// Sales region of the store: North America, Europe, Asia Pacific or Latin America.
+	column Region
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Region
+
+	/// Country where the store is located.
+	column Country
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Country
+
+	/// City where the store is located.
+	column City
+		dataType: string
+		summarizeBy: none
+		sourceColumn: City
+
+	/// Store format: Flagship, Standard, Outlet or Express.
+	column Format
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Format
+
+	partition Store = m
+		mode: import
+		source =
+			let
+				Result = StoreBase
+			in
+				Result

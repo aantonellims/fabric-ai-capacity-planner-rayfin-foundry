@@ -1,0 +1,42 @@
+/// Bridge table that lists which products take part in which promotion (about 20 products per promotion). A product can be in several promotions and a promotion covers many products. It is related to Promotion (one-to-many) and to Sales on the product key (many-to-many), the one intentionally awkward relationship of this model.
+table PromotionProduct
+
+	/// Promotion that the product takes part in. Related to Promotion.
+	column PromotionKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: PromotionKey
+
+	/// Product that takes part in the promotion. Related to Sales product keys with a many-to-many relationship.
+	column ProductKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: ProductKey
+
+	partition PromotionProduct = m
+		mode: import
+		source =
+			let
+				ProductTotal = Table.RowCount(ProductBase),
+				Rows = List.Combine(
+					List.Transform(
+						{1 .. 30},
+						(p) =>
+							let
+								first = Number.Mod(Mix(p, 41), ProductTotal),
+								s0 = 2 * Number.Mod(Mix(p, 42), 60) + 1,
+								stride = if Number.Mod(s0, 5) = 0 then s0 + 2 else s0
+							in
+								List.Transform({0 .. 19}, (j) => [PromotionKey = p, ProductKey = Number.Mod(first + j * stride, ProductTotal) + 1])
+					)
+				),
+				Result = Table.TransformColumnTypes(
+					Table.FromRecords(Rows),
+					{{"PromotionKey", Int64.Type}, {"ProductKey", Int64.Type}}
+				)
+			in
+				Result

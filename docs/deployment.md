@@ -1,0 +1,330 @@
+# Deployment guide
+
+How the AI Capacity Planner is deployed, in depth: what each step creates, what it needs, every option, how to run it again, check it and remove it. The short version is in the [README](../README.md#deploy-it-in-your-tenant); the same two scripts
+run from a Fabric notebook, which needs nothing installed on your computer ([Deploy from a Fabric notebook](deploy-from-notebook.md)).
+
+The deployment is two scripts that you can run on their own or together. **Every step is safe to run again**: each one finds what exists and continues.
+
+| Script | Step | What it does |
+|---|---|---|
+| [`scripts/preflight.mjs`](../scripts/preflight.mjs) | 0 | Reads only. Checks the tools, the sign-ins, the permissions, the quota, the Fabric capacity and FUAM, and says how to fix what is missing |
+| [`scripts/provision.mjs`](../scripts/provision.mjs) | 1 | Azure and Microsoft Foundry: the resource group, the Foundry account, project and model deployment, the **Azure AI User** role of the person who deploys, then the three Skills and the agent `cu-planner-advisor` |
+| [`scripts/deploy-rayfin.mjs`](../scripts/deploy-rayfin.mjs) | 2 | The Fabric app: the workspace, FUAM found and written into the app as its connector, `rayfin up`, the secrets that tell the functions where the advisor is, the optional Capacity Events reader, and a check of the result |
+| [`scripts/deploy.mjs`](../scripts/deploy.mjs) | 1 + 2 | Both steps, in one command |
+| [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs) | | Only the Skills and the agent (step 1 runs it) |
+| [`scripts/smoke.mjs`](../scripts/smoke.mjs) | | Checks a deployed environment from the outside, with your own sign-ins (step 2 runs it) |
+| [`scripts/teardown.mjs`](../scripts/teardown.mjs) | | Removes what the deployment created |
+
+## What the deployment creates
+
+| Where | What | Created by |
+|---|---|---|
+| Azure | A resource group `rg-<environment>-foundry`, tagged `workload=ai-capacity-planner` and `environment=<environment>`. In it: a Microsoft Foundry account `aif-<environment>-<suffix>` (Microsoft Entra only, no API keys), a project `<environment>-project`, a model deployment named after the model (`gpt-5.5`, GlobalStandard, 200K tokens per minute by default), and the **Azure AI User** role of the person who deploys on the account | Step 1, with [`infra/main.bicep`](../infra/main.bicep) |
+| Microsoft Foundry | The three Skills of `agent/skills/` as versioned Skills of the project, and the agent `cu-planner-advisor` on the Microsoft Copilot harness, with those versions pinned. A Skill or an agent whose content did not change is left as it is | Step 1, with [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs) and `azd` |
+| Fabric | A workspace `AI Capacity Planner` on your capacity (an existing one is used as it is), and in it the Rayfin app `ai-capacity-planner`: web site, functions, the connector `fuamcore` to FUAM (and `capacitymetrics`, only when you name the model) | Step 2, with the Rayfin CLI (`rayfin up`) |
+| The Rayfin app | The secrets `FOUNDRY_PROJECT_ENDPOINT` and `FOUNDRY_AGENT_NAME`; with `--allowed-models`, `ALLOWED_MODEL_IDS`; with `--capacity-events-uri`, the five `CAPACITY_EVENTS_*` secrets | Step 2 |
+| Microsoft Entra and KQL | Only with `--capacity-events-uri`: the app registration `sp-<environment>-capevents` with a 90-day secret, and its *Viewer* role on the accelerator's KQL database | Step 2 |
+| Your computer | `infra/.deployment/<environment>/state.json` (git-ignored), `agent/.deploy/` (the rendered agent project, git-ignored), `packages/frontend/.env.production.local` (git-ignored) and, in `rayfin/rayfin.yml`, the connectors of your tenant | Both steps |
+
+Nothing else is created: no Azure compute, no database, no storage. What each part is and which identity it runs as: [Architecture](architecture.md).
+
+## Prerequisites in depth
+
+### Tools
+
+For the **notebook** none: it installs what it needs in its own session. For a **terminal**:
+
+| Tool | Version | Notes |
+|---|---|---|
+| [Node.js](https://nodejs.org) | 20, 22 or 24 LTS | A newer one works, with a warning. The Rayfin CLI declares these lines |
+| [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) | 2.50 or newer | `az login` with the account that has the Azure and Fabric access below; add `--tenant <tenant id>` if you have several |
+| [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) | 1.37 or newer | Only for the agent. The script installs the extensions it needs (`azure.ai.agents`, `azure.ai.skills`) in a profile of its own (`infra/.deployment/azd`), so your own azd settings are not touched. `--azd-path <executable>` uses one that is not first on the PATH |
+| Git | any | To clone the repository |
+
+The Rayfin CLI is a dependency of the project: the deployment runs `npm ci` at the root of the repository on its first run (a few minutes) and uses that copy. The npm packages come from `ms-feed-25.pkgs.visualstudio.com`.
+
+If you use several Azure accounts on one machine, `az account show` has to be the one that owns your subscription: the deployment selects the subscription you give first, and stops with the one command that fixes it (`az account set --subscription <id>`)
+when the sign-in is in another tenant, instead of looking at the wrong one. It looks again after each long step, because an `az login` in any terminal changes the tenant of every `az` command.
+
+### Permissions
+
+| For | You need |
+|---|---|
+| The Azure resources | **Owner** of the subscription, or Contributor plus User Access Administrator: the deployment creates a resource group, a Foundry account and a model deployment, and **assigns a role** |
+| The Fabric app | A Fabric **capacity that is running** on which you can create a workspace (or contribute to the one you name) and a Rayfin app. A paused capacity cannot host the app and makes it unreachable |
+| FUAM | **Read** access to the core semantic model `FUAM_Core_SM` of [FUAM](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), deployed in the tenant with its pipelines run. The deployment finds it by name; the app reads it as each person who uses the app, so each of them needs the same (with a valid data-source credential on it) |
+| The Capacity Events accelerator (optional) | Administrator of its *Capacity Utilization* KQL database (the deployment gives a read-only service principal the *Viewer* role on it), and the right to create an app registration in Microsoft Entra (for example the *Application Developer* role). Nothing is created in Entra without `--capacity-events-uri` |
+| The app's functions | The person who deploys owns the app, and the functions run as that person: `fabricIq` and `listCapacities` need read access to the semantic models and `Capacity.Read.All` (without it `listCapacities` answers `no-permission` and the app falls back to asking), and the Fabric IQ and Power BI APIs must be open to that person. If a tenant setting blocks them, finding and profiling models fails and the app says why |
+| People who use the app | A Fabric account that can open the app, read access to FUAM's core model, and read access to the models they plan for |
+
+The deployer's token reaches the Foundry project only: the function sends it to an address of the shape `https://<account>.services.ai.azure.com/api/projects/<project>` and to nothing else.
+
+### Capacity and quota
+
+- **A Fabric capacity** F2 or larger, a trial, or P1 or larger, in the **Active** state. Power BI Embedded and Premium Per User capacities cannot host Fabric items. With more than one active capacity, a terminal asks which; to choose without being asked, pass `--capacity-name <name>` or `--capacity-id <guid>`, or name a workspace with `--workspace-id <guid>`.
+- **Model quota.** [Model and quota](#model-and-quota) below.
+
+## Running the deployment
+
+### The plan at a glance, and the two ways to run it
+
+```powershell
+git clone https://github.com/aantonellims/fabric-ai-capacity-planner-rayfin-foundry.git
+cd fabric-ai-capacity-planner-rayfin-foundry
+az login          # add --tenant <tenant id> if you have several
+
+node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps
+node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure, Microsoft Foundry, the Skills and the agent
+node scripts/deploy-rayfin.mjs                                    # step 2: the Fabric app, created and deployed with rayfin up
+```
+
+`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin` do the same, and `node scripts/deploy.mjs --subscription <id>` (or `npm run deploy -- --subscription <id>`) runs both steps in one command.
+Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1.
+Add `--what-if` to step 1 to preview the Azure part without creating anything.
+
+| # | Phase | What happens | Who can do it |
+|---|---|---|---|
+| 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](../README.md#prerequisites)) | You |
+| 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only (notebook: `mode = "check"`) | Anyone who can sign in |
+| 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription |
+| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
+| 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app |
+
+### Options
+
+Every option is checked before anything is created; a wrong value or a combination that cannot work stops the script with one sentence for each problem. Each script refuses an option that belongs to the other step and says which script takes it (`scripts/deploy.mjs` takes all of them).
+
+| Option | Step | What it does |
+|---|---|---|
+| `--subscription <id>` | 1 (and `deploy.mjs`) | The Azure subscription that will hold the Foundry resources. Step 2 reads it from the state |
+| `--environment <name>` | both | Resource name prefix, 3 to 20 lowercase letters or digits (default `cuplanner`). One environment per Fabric workspace; it selects the state |
+| `--location <region>` | 1 | Azure region (default `swedencentral`) |
+| `--model <name>` | 1 | The model to deploy (default `gpt-5.5`, the one every eval was run on). Another model needs `--model-version <version>` and has not been validated |
+| `--model-version <version>` | 1 | The version of the model; known for `gpt-5.5` (`2026-04-24`) |
+| `--model-capacity <n>` | 1 | Quota of the deployment in thousand tokens per minute. Default 200, **lowered to what is free** when that is less (100 at least); a number you give is never lowered ([Model and quota](#model-and-quota)) |
+| `--model-deployment <name>` | 1 | The name of the model deployment the agent uses (default: the name of the model) |
+| `--resource-group <name>` | 1 | The resource group to create (default `rg-<environment>-foundry`). Teardown deletes all of it, so it must be one only this deployment uses: an existing group that is not tagged as this deployment's is refused |
+| `--foundry-name <name>` | 1 | The Foundry account (default `aif-<environment>-<suffix>`). It starts the endpoint address, so it must be unique across Azure |
+| `--foundry-project <name>` | 1 | The Foundry project (default `<environment>-project`) |
+| `--azd-path <path>` | 1 | The `azd` executable (1.37 or newer), when the one on the PATH is older |
+| `--skip-azure`, `--skip-agents` | 1 | Skip the Azure resources, or the Skills and the agent |
+| `--what-if` | 1 | Preview the Azure deployment only |
+| `--capacity-id <guid>`, `--capacity-name <name>` | 2 | The Fabric capacity on which a new workspace is created, by id or by name (any letter case). Not both |
+| `--workspace-id <guid>` | 2 | Deploy into an existing workspace instead of creating one. A rerun reuses the workspace recorded for the environment |
+| `--workspace-name <name>` | 2 | The workspace to create or reuse (default `AI Capacity Planner`) |
+| `--item-name <name>` | 2 | The name of the Rayfin app item (default `ai-capacity-planner`, or the one recorded) |
+| `--fuam-workspace-id <guid>`, `--fuam-model-id <guid>` | 2 | The workspace and the id of the FUAM core model, when it is not found by name. They go together |
+| `--skip-fuam` | 2 | Deploy without the connector to FUAM. Not with `--fuam-workspace-id` |
+| `--capacity-metrics-workspace-id <guid>`, `--capacity-metrics-model-id <guid>` | 2 | Optional, and **not supported by Microsoft**: the Fabric Capacity Metrics model, to let the planner read it. They go together |
+| `--allowed-models <ids>` | 2 | Comma-separated model ids: the only models the app may read (the `ALLOWED_MODEL_IDS` secret) |
+| `--capacity-events-uri <url>`, `--capacity-events-database <name>`, `--service-principal <name>` | 2 | Connect the Capacity Events accelerator ([below](#connect-the-capacity-events-accelerator)). The database is `Capacity Utilization` unless named; the service principal is `sp-<environment>-capevents` unless named |
+| `--foundry-endpoint <url>` | 2 | Use a Foundry project you already have ([below](#use-a-foundry-project-you-already-have)). Step 1 is then not needed |
+| `--skip-smoke` | 2 | Do not check the deployed app at the end |
+| `--rayfin-login` | 2 | Use your own `rayfin login` session instead of authenticating the Rayfin CLI with your Azure CLI sign-in |
+| `--skip-rayfin` | `deploy.mjs` | Run step 1 only |
+| `--skip-preflight` | both | Do not run the prerequisite checks first |
+
+`node scripts/deploy.mjs --help`, `node scripts/provision.mjs --help` and `node scripts/deploy-rayfin.mjs --help` print the options of each script.
+
+### Choosing names and the capacity
+
+Everything is named from `--environment` unless you say otherwise. A name you choose on the first run is **kept on every later run**, and another name for the same environment is refused, because it would build a second set of resources beside the first.
+
+```powershell
+# Step 1: your own names for the Azure resources
+node scripts/provision.mjs --subscription <id> --environment team --location westeurope --resource-group rg-planner --foundry-name aif-planner-team --foundry-project planner
+
+# Step 2: the capacity, by name, and the name of the workspace that is created on it
+node scripts/deploy-rayfin.mjs --environment team --capacity-name "My Capacity" --workspace-name "Capacity Planner (team)"
+```
+
+To run a second environment, use another `--environment` in both steps **and** another workspace.
+
+### What each phase does
+
+**Step 1, `provision.mjs`.**
+
+1. The prerequisite checks of Azure and the agent: the tools, the sign-in and the subscription, your directory identity, the model quota, and the names you chose (a resource group that exists must be this deployment's own; a Foundry name must be free).
+2. `az deployment sub create` of `infra/main.bicep`: the resource group and the Foundry resources. The outputs (the project endpoint, the account and project names, the model deployment) are recorded.
+3. [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs): the Skills are registered with `azd ai skill create` or `update`, the agent definition is rendered from [`agent/agent.json`](../agent/agent.json) with the version of each Skill pinned and the model deployment of this project,
+   published with `azd deploy`, and compared with what the project then says it runs (harness, model, Skills, tools). The first Foundry calls after the role assignment can be refused for a few minutes: the script waits and tries again, for up to about eight minutes.
+
+**Step 2, `deploy-rayfin.mjs`.**
+
+1. The prerequisite checks of the Fabric side: the sign-in, the capacity (or workspace), the Rayfin CLI, and FUAM.
+2. The workspace: the one you name, the one recorded for the environment, or one found by its name, or created on the capacity. A workspace that the deployment created is remembered as such, so that teardown can tell.
+3. FUAM and what the app reads: `FUAM_Core_SM` is found by name in the Fabric catalog (or taken from your ids), with its refresh pipeline `Load_Capacity_Metrics_E2E`. The ids are written into `rayfin/rayfin.yml` as the connector `fuamcore` (and `capacitymetrics`, when you named that model),
+   and the ids of FUAM's workspace and pipeline into `packages/frontend/.env.production.local`, which only builds the link of step 2 of the planner to the pipeline.
+4. `rayfin up --dry-run`, then `rayfin up --yes`: creates or updates the app (web site, functions, connectors). The hosting URL that Rayfin adds to `rayfin.yml` is taken out again.
+5. The secrets, with `rayfin secret set <name> --stdin` (values are never printed): the Foundry project and agent, and what you asked for.
+6. With `--capacity-events-uri`: the reader of the accelerator ([below](#connect-the-capacity-events-accelerator)).
+7. [`scripts/smoke.mjs`](../scripts/smoke.mjs): a check of the deployed app. A problem it finds is the script's exit code.
+
+### Use a Foundry project you already have
+
+With `--foundry-endpoint https://<account>.services.ai.azure.com/api/projects/<project>` only the Fabric app is deployed, against that project: step 1 is not needed, and the preflight leaves out the checks of Azure and the agent. The agent `cu-planner-advisor` must already be there
+([`agent/README.md`](../agent/README.md) shows how to publish it), and the person who deploys needs the **Azure AI User** role on that Foundry account. In the notebook this is the parameter `foundry_endpoint`.
+
+### Connect the Capacity Events accelerator
+
+Optional. It lets the planner read what its test queries cost, a few seconds after they ran, from the *Capacity Utilization* KQL database of the Fabric Platform Monitoring (Capacity Events) accelerator. Without it, test queries are offered only when the Capacity Metrics app is the source
+(FUAM keeps daily totals, from which a few queries cannot be read back); the history in step 4 of the planner does not need it.
+
+**With the deployment**: add `--capacity-events-uri https://<name>.<zone>.kusto.fabric.microsoft.com` (the *Query URI* of the database, from its details in Fabric) to step 2, and `--capacity-events-database <name>` if it is not called `Capacity Utilization`. You must be an administrator of the database.
+The deployment creates the app registration `sp-<environment>-capevents` (or the name you give with `--service-principal`) with a **90-day** secret, gives it the *Viewer* role on that database only (`.add database ['Capacity Utilization'] viewers (...)`, checked afterwards with `.show database principals`), and sets the five secrets.
+Run step 2 again before the secret expires: it makes a new one, and the app says when one is about to. The accelerator must be collecting (its Eventstream running) while the test queries run and for a few minutes after: it holds only what happened after it started.
+
+**By hand.** (Why not the app's own identity: Rayfin 2.0.0 documents a custom audience for the KQL service, but the deployed platform refuses it with `GenericConnectionCustomAudienceRequiresItemIdentity` unless the app runs as its own identity, which would change who every other server call runs as. Checked 18 Nov 2026.)
+
+1. In Microsoft Entra, register an application (single tenant) and add a client secret. A short life is wise (90 days): when it expires, the step and the advisor say so when they read the cost of test queries, and you set the secret again.
+2. Give it the *Viewer* role on that database only, with this command in the database's query editor (you need to be an admin of the database):
+
+   ```kql
+   .add database ['Capacity Utilization'] viewers ('aadapp=<client id>;<tenant id>') 'AI Capacity Planner capacity events reader'
+   ```
+
+3. Set the five secrets: the query address (*Query URI*) and the name of the database, from the database details in Fabric, then the tenant id, the client id and the secret's *value* (not its id):
+
+   ```sh
+   echo "https://<name>.<zone>.kusto.fabric.microsoft.com" | npx rayfin secret set CAPACITY_EVENTS_QUERY_URI --stdin
+   echo "Capacity Utilization" | npx rayfin secret set CAPACITY_EVENTS_DATABASE --stdin
+   echo "<tenant id>" | npx rayfin secret set CAPACITY_EVENTS_TENANT_ID --stdin
+   echo "<client id>" | npx rayfin secret set CAPACITY_EVENTS_CLIENT_ID --stdin
+   npx rayfin secret set CAPACITY_EVENTS_CLIENT_SECRET
+   ```
+
+   The last one asks for the value with a masked prompt, so it stays out of your shell history. Rotate it by running the command again with a new value. The CLI records each secret's name (and description, if you give one) in `rayfin/rayfin.yml`: give `--describe` a plain string, and check afterwards that no value ended up in that file.
+
+The function accepts only a `*.kusto.fabric.microsoft.com` address with nothing after it, because the principal's token is good for every Kusto cluster it can read and must only go to the one you named; the client secret goes only to Microsoft Entra and never comes back to the browser. A deployed function can take a few minutes to see a new secret.
+
+### Running the Rayfin step by hand
+
+Without the script, from a clone and a signed-in Rayfin CLI (`npx rayfin login`):
+
+1. `npm ci` at the root of the repository.
+2. Declare the connectors in `rayfin/rayfin.yml`: find FUAM's core model with `npx rayfin connector search "FUAM"` and add it as `fuamcore`: `npx rayfin connector add --type fabric-semanticmodel --name fuamcore --workspace-id <guid> --item-id <guid>` (the Capacity Metrics model is optional, as `capacitymetrics`). Note that `connector add`
+   also rewrites `packages/frontend/src/lib/connectors.ts` from the connectors it finds; the deployment script writes only `rayfin.yml`. The app is wired to both connectors by name, so a connector that is not declared is reported as not connected.
+3. For the refresh link of step 2 of the planner, set `VITE_FUAM_WORKSPACE_ID` (the workspace of FUAM) and `VITE_FUAM_REFRESH_PIPELINE_ID` (its `Load_Capacity_Metrics_E2E` pipeline) in `packages/frontend/.env.production.local`: they are not secrets, they only build the link, and without them the app says which pipeline to run instead.
+4. `npx rayfin up --workspace-id <workspace guid> --item-name ai-capacity-planner`. `npx rayfin up functions deploy` redeploys only the functions. After adding a connector, run the full `npx rayfin up` (add `--exclude-services staticHosting,functions` to apply only the settings).
+5. The secrets: `echo "<project endpoint>" | npx rayfin secret set FOUNDRY_PROJECT_ENDPOINT --stdin`, and `echo "cu-planner-advisor" | npx rayfin secret set FOUNDRY_AGENT_NAME --stdin`.
+6. Give the app owner **Azure AI User** on the Foundry account.
+
+### Re-running
+
+Run the same command again to update. What a rerun does:
+
+| You change | Run | Notes |
+|---|---|---|
+| The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment>` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused |
+| The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs`, then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published |
+| Anything in Azure (the model, the capacity, the region) | `node scripts/provision.mjs --subscription <id> --environment <environment>` with the new option | The names you chose and the capacity that is deployed are kept |
+| Everything | `node scripts/deploy.mjs --subscription <id>` | |
+| The secret of the accelerator reader | Step 2 again, with the same `--capacity-events-uri` | A new secret is made when the recorded one ends within 14 days, or none is recorded |
+
+A run on a **new machine, or in a new notebook session**, has no state: step 1 finds the resource group and the Foundry account by their names (the preflight looks for the model deployment in Azure and keeps its capacity), and step 2 finds the workspace by its name and updates the same app item.
+A different subscription for an existing environment is refused: use another `--environment`.
+
+### Where state lives
+
+`infra/.deployment/<environment>/state.json` records what the steps need to find each other: the Azure outputs and the tenant, the Skill versions and the agent that were published, the workspace (and whether the deployment created it), the app item and its address, FUAM's ids,
+and the accelerator reader. It is written with permissions for you only and git ignores it. **It can hold the client secret of the accelerator reader: do not commit, share or attach it.** Keep it if you want to redeploy or tear down later; without it, the scripts find what exists by name.
+
+## After the deployment
+
+### Check a deployment
+
+Step 2 ends with `node scripts/smoke.mjs`; run it on its own at any time: `node scripts/smoke.mjs --environment <environment>` (add `--skip-app` to check the cloud resources only). It changes nothing. It checks the resource group and the Foundry account and model deployment, that the person who is signed in has the
+Azure AI User role, that the agent in the project is the one in `agent/agent.json` (harness, Skills, tools), the Fabric workspace and app and that its capacity is active, that the web site answers, and that the app has the secrets the functions need (names only; values are never read).
+Then it asks the deployed app itself: it opens a session on it, the token exchange the Fabric portal makes for a user, and calls two read-only functions, one of which sends one short message to the advisor. That proves what no other check can: the secrets reached the functions, the owner can call the agent, and the agent answers.
+That last step needs a token that carries the `Item.Execute.All` permission: `rayfin login`, or one interactive sign-in of the Azure CLI, `az login --scope https://analysis.windows.net/powerbi/api/Item.Execute.All`. Without it the step is a warning.
+
+Two things are told apart from failures. The address of the app is behind Azure Front Door, and a new one can take several minutes to start answering: for 15 minutes after a deployment an address that does not answer is a warning. A role assigned a moment ago can take a few minutes to reach Foundry: the advisor is asked again for up to six minutes.
+
+### Open the app
+
+Open the link the script printed, or the app item in its workspace in Fabric ([Opening the app](usage.md#opening-the-app)). The first message to the Advisor can take up to a minute, because the agent loads its three Skills before it answers.
+
+## Operations
+
+### Rotate the secret of the accelerator reader
+
+It expires 90 days after it was made. Run step 2 again with the same options, including `--capacity-events-uri`: when the recorded secret ends within 14 days (or there is none), a new one is added beside the old one and set as `CAPACITY_EVENTS_CLIENT_SECRET`.
+
+### Change the model, region or capacity
+
+`--model-capacity <n>` on step 1 changes the quota of the deployment in place; give the same number on later runs of step 1, or the recorded capacity is kept. A different `--model` (with `--model-version`) adds a new deployment beside the old one and moves the agent to it; the old one keeps its quota until you delete it.
+The agent's behavior was evaluated on `gpt-5.5`; another model has not been validated. A different `--location` for an existing environment would build a second set of resources: use another `--environment`.
+
+### Model and quota
+
+The advisor runs on **`gpt-5.5`** (GlobalStandard). One round of a conversation is about 13,000 input tokens (instructions, Skills and nine tool schemas) and takes 4 to 8 seconds; the first round of a conversation about 30,000 to 40,000 tokens, while the three Skills load; a full
+assess-plan-forecast conversation about 100,000 tokens ([agent/README.md](../agent/README.md#costs-and-limits)).
+
+| What | Thousand tokens per minute |
+|---|---:|
+| **Asked for by default** | **200** (serves several admins at once) |
+| Least that the deployment takes without a choice of yours (it takes what is free, down to this) | 100 |
+
+Quota costs nothing to hold: tokens are billed as they are used. Below 100, a busy minute is rate limited, and the app waits and asks again. These numbers are estimates from the size of a conversation, not a load test. Check what is free with
+`az cognitiveservices usage list --location swedencentral -o table`; the preflight reports it, and says what to do when there is less (another `--location`, or more quota in the Azure portal, *Quotas*).
+
+### The app is unreachable or loading fails with a capacity message
+
+A paused capacity makes the app unreachable (404). Resume it in the Azure portal. In a Microsoft-managed tenant an automation can suspend a capacity every night, so resume it before a demonstration.
+
+### Several environments
+
+Use another `--environment <name>` in both steps and another workspace. Each environment has its own state, resource group, Foundry project, agent and app. Step 2 lists the environments that have recorded state on this machine when you mistype one.
+
+## Remove everything
+
+```powershell
+node scripts/teardown.mjs --environment <environment>          # shows what would be deleted
+node scripts/teardown.mjs --environment <environment> --yes    # deletes it
+```
+
+Teardown deletes the app item in Fabric (and any SQL database or functions item that Rayfin left beside it with the same name), the Azure resource group (and **purges the soft-deleted Foundry account**, which would otherwise hold its name and model quota), and the app registration of the accelerator reader, and
+it checks each resource against what the deployment recorded first: a resource group that is not tagged `workload=ai-capacity-planner` and `environment=<environment>`, or an app registration that was renamed, is not deleted. It never deletes your semantic models, FUAM, the accelerator, other workspaces, capacities or the subscription.
+
+| Option | Effect |
+|---|---|
+| `--yes` | Actually delete (without it nothing is deleted) |
+| `--delete-workspace` | Also delete the Fabric workspace, but only one that the deployment created. By default only the app item is deleted, because other items you added to the workspace would be lost with it |
+| `--skip-azure`, `--skip-entra`, `--skip-fabric` | Keep the resource group, the app registration, or the app in Fabric |
+| `--keep-state` | Keep the local state afterwards (it can hold the secret of the accelerator reader) |
+
+When the sign-in has moved to another tenant since the deployment, teardown stops before it deletes anything, with the command that fixes it, because a resource it cannot find would otherwise be taken for one that is already gone.
+
+## Costs
+
+You pay for the **Fabric capacity** (keep it running while people use the app) and for **Foundry model usage** (a conversation with the Advisor is about 100,000 tokens). The Foundry account itself has no fixed cost; the model deployment is billed by the token, and quota is a rate limit, not a spending limit,
+so set Azure budgets. Reading FUAM, running test queries and reading the accelerator use capacity too: that is the point of measuring. Nothing else is created.
+
+## Non-interactive deployments
+
+With no terminal (a pipeline, `CI` set) nothing is asked: name the capacity (`--capacity-name`, `--capacity-id`) or the workspace (`--workspace-id`) yourself, or the script stops and lists the options. Sign in to the Azure CLI first (`az login`, or `az login --service-principal ...`).
+A service principal needs the Azure rights of a person, and your Fabric tenant has to let service principals use the Fabric APIs; the app is then owned by that service principal, and the Foundry role is assigned to it. Deploying as a service principal has **not** been tested.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| The preflight says the subscription is in another tenant than the default of the Azure CLI | An `az login` moved the default. `az account set --subscription <id>` (the message gives it), or `az login --tenant <tenant id>` |
+| The preflight says a Fabric capacity is `Inactive` | Resume it in the Azure portal, then run again |
+| The preflight says more than one capacity is active | Pass `--capacity-name <name>`, `--capacity-id <guid>` or `--workspace-id <guid>` (a terminal asks which instead) |
+| The preflight says no semantic model called `FUAM_Core_SM` is readable | FUAM is not deployed, is under another name, or this account cannot read its core model. Deploy FUAM, give `--fuam-workspace-id` and `--fuam-model-id`, or use `--skip-fuam` |
+| The preflight says a resource group exists and is not this deployment's | Choose another `--resource-group`: the deployment tags the group it uses, and teardown deletes that whole group |
+| The preflight says the Foundry name cannot be used | A Foundry account name must be unique across Azure, and a deleted account holds its name until it is purged: `az cognitiveservices account list-deleted`, then `az cognitiveservices account purge ...`, or choose another `--foundry-name` |
+| The preflight says the model quota is too low | The line says what is free. Use `--model-capacity <free>`, another `--location`, or ask for more quota in the Azure portal (*Quotas*) |
+| The Azure deployment fails with an authorization error on the role assignment | Your account lacks the right to assign roles on the subscription: you need Owner, or Contributor with User Access Administrator |
+| Step 1 waits, then stops at the Foundry calls with 401 or 403 | The Azure AI User role assigned a moment ago has not reached Foundry yet (the script waits for up to about eight minutes), or the account that signs in is not the one that was given the role. Run step 1 again |
+| `azd` is not found or is older than 1.37 | Install or upgrade it (the preflight prints the command), or pass `--azd-path <executable>` |
+| `Skill <name> has no resolved immutable version` | A Skill was not registered. Run `node scripts/deploy-agents.mjs --environment <environment>` again (without `--skip-skills`) |
+| Step 2 stops with `CapacityNotActive` | The capacity of the workspace is paused. Resume it and run step 2 again |
+| `npm ci` fails | The npm packages come from `ms-feed-25.pkgs.visualstudio.com`: allow it, or deploy from a machine that can reach it |
+| `rayfin up` fails | The Rayfin CLI's own message is shown, with the end of its output. Fix the cause and run step 2 again: it continues where it stopped |
+| The smoke check warns that the app has not answered | A new address can take several minutes: run `node scripts/smoke.mjs` again. A 404 later means the capacity is paused |
+| The smoke check says the advisor answered `not_configured` or `forbidden` | A new secret or role can take a few minutes to reach the functions or Foundry; the check asks again for up to six minutes. If it persists, run step 2 again |
+| An `az login` in another terminal broke a run | The scripts stop with the tenant and the command that fixes it. Go back to the right tenant and run the same command again: it continues where it stopped |
+| The app says the advisor is not connected to a Foundry agent | `FOUNDRY_PROJECT_ENDPOINT` is not set, or is not the address of a project. Run step 2 again |
+| The first message to the Advisor takes up to a minute | Expected: the agent loads its three Skills |

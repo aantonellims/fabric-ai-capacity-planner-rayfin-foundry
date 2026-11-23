@@ -1,0 +1,195 @@
+export type AgentMode = 'data-agent' | 'external-skill';
+
+/** Parametric (starter) cost per question. Replace with a calibrated profile when available. */
+export interface ParametricProfile {
+  kind: 'parametric';
+  id: string;
+  name: string;
+  /** Mean DAX and metadata queries executed per question (>= 1). */
+  queriesPerQuestion: number;
+  /** CU seconds for the median query. */
+  daxCuMedian: number;
+  /** CU seconds for the 95th percentile query: 19 in 20 queries cost less. */
+  daxCuP95: number;
+  /**
+   * Extra DAX cost, in percent, because row-level security applies to the people who ask: a planning assumption,
+   * since nothing the app can read measures it. Test queries run as the app owner, who usually bypasses the roles,
+   * and the Capacity Metrics app records a cost per user, not per role. Present (0 included) when the admin said
+   * roles apply; absent when they do not.
+   */
+  rlsExtraPct?: number;
+  /**
+   * Mean data agent CU seconds per question: the tokens of every LLM call at the published
+   * rates. It is billed as a background operation, so only this total matters.
+   */
+  agentCuSeconds: number;
+}
+
+/** One measured question from a pilot run. */
+export interface QuestionSample {
+  queries: number;
+  daxCuSeconds: number;
+  aiCuSeconds: number;
+}
+
+export interface EmpiricalProfile {
+  kind: 'empirical';
+  id: string;
+  name: string;
+  samples: QuestionSample[];
+}
+
+export type CostProfile = ParametricProfile | EmpiricalProfile;
+
+export interface Workload {
+  id: string;
+  name: string;
+  mode: AgentMode;
+  dailyActiveUsers: number;
+  questionsPerUserPerDay: number;
+  profileId: string;
+  /** DAX execution is billed to the capacity being planned. */
+  daxOnThisCapacity: boolean;
+  /** Data agent token usage is billed to the capacity being planned. */
+  agentOnThisCapacity: boolean;
+}
+
+export interface UsagePattern {
+  startHour: number;
+  endHour: number;
+  peakHour: number;
+  /** Share of daily sessions that start in the peak hour of questions (not the capacity's busiest hour). */
+  peakSharePct: number;
+  questionsPerSession: number;
+  thinkTimeSeconds: number;
+  /** Day-to-day variation of total volume (coefficient of variation). */
+  dailyVolumeCvPct: number;
+}
+
+export type BaselinePreset = 'business' | 'flat' | 'night' | 'none' | 'custom';
+
+export interface Baseline {
+  currentSku: string;
+  preset: BaselinePreset;
+  avgPct: number;
+  peakPct: number;
+  /** Utilization of the current capacity per hour of day, 24 values. */
+  hourlyPct: number[];
+  /**
+   * The share of each hour's utilization that is background use, in percent, 24 values. Background use is smoothed
+   * over 24 hours, so it is already scheduled into the next hour and throttles sooner than interactive use does. Absent
+   * when the load was entered by hand: `DEFAULT_BACKGROUND_SHARE_PCT` is assumed.
+   */
+  backgroundSharePct?: number[];
+  /** Growth of existing load over the planning horizon. */
+  growthPct: number;
+}
+
+export interface Policy {
+  /** Maximum planned peak utilization. */
+  ceilingPct: number;
+  /** Planning percentile of the daily peak, 0 to 1. */
+  percentile: number;
+  /**
+   * Margin added to the CU-seconds of every AI question, DAX and data agent, in percent: it covers what the estimate of
+   * the cost does not know (sampling noise, a query heavier than the ones measured). 0 plans with the estimate as it is.
+   * It makes the sizing safer; it does not make the estimate more accurate.
+   */
+  aiMarginPct: number;
+  runs: number;
+  seed: number;
+}
+
+export interface Scenario {
+  version: 1;
+  baseline: Baseline;
+  profiles: CostProfile[];
+  workloads: Workload[];
+  usage: UsagePattern;
+  policy: Policy;
+}
+
+/** A workload resolved against its profile, ready to simulate. */
+export interface SimWorkload {
+  mode: AgentMode;
+  dailyActiveUsers: number;
+  questionsPerUserPerDay: number;
+  countDax: boolean;
+  countTokens: boolean;
+  profile: CostProfile;
+}
+
+export interface SimulationRequest {
+  workloads: SimWorkload[];
+  usage: UsagePattern;
+  /** Multipliers applied to every workload's users, one simulation per entry. */
+  scales: number[];
+  runs: number;
+  seed: number;
+}
+
+/** Simulated days for one adoption scale. All series are AI-only, in CU seconds per timepoint. */
+export interface Simulation {
+  scale: number;
+  runs: number;
+  /** Per run, interactive CU seconds per timepoint after smoothing. */
+  interactive: Float64Array[];
+  /** Per run, flat background CU seconds per timepoint after 24 h smoothing. */
+  backgroundPerTimepoint: Float64Array;
+  /** Per run, raw (unsmoothed) daily totals, in CU seconds. */
+  interactiveTotal: Float64Array;
+  backgroundTotal: Float64Array;
+  questions: Float64Array;
+}
+
+export type Verdict = 'ok' | 'tight' | 'insufficient';
+
+export interface SkuMetrics {
+  sku: string;
+  cus: number;
+  /** Daily peak utilization (percent of this SKU), sorted ascending across runs. */
+  peaksPct: number[];
+  planningPeakPct: number;
+  medianPeakPct: number;
+  avgUtilPct: number;
+  baselineAvgPct: number;
+  baselinePeakPct: number;
+  pDelay: number;
+  pRejection: number;
+  maxDebtMinutesP95: number;
+  minutesOverCapacity: number;
+  /** Average minutes a simulated day spends in each throttling stage: the next 10 minutes (or 60) are already used up. */
+  minutesDelayed?: number;
+  minutesRejecting?: number;
+  verdict: Verdict;
+}
+
+export interface SensitivityRow {
+  id: string;
+  label: string;
+  /** Change of planning peak (percentage points) when the input drops by the swing. */
+  lowDelta: number;
+  /** Change of planning peak (percentage points) when the input rises by the swing. */
+  highDelta: number;
+}
+
+export interface CurveData {
+  /** Bucket start, hours of day. */
+  hours: number[];
+  baselineCu: number[];
+  interactiveCu: number[];
+  backgroundCu: number[];
+  /** Planning percentile of the bucket peak across runs (baseline + AI), in CUs. */
+  totalPlanningCu: number[];
+}
+
+export interface AddedLoad {
+  dailyQuestions: number;
+  interactiveCuSecondsPerDay: number;
+  backgroundCuSecondsPerDay: number;
+  averageCu: number;
+  interactiveAverageCu: number;
+  backgroundAverageCu: number;
+  /** Planning percentile of the AI-only peak, in CUs. */
+  peakCu: number;
+}

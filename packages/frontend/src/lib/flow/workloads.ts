@@ -1,0 +1,149 @@
+/**
+ * Keeps the plan's workloads in step with the models the admin chose: one workload per model, named after it,
+ * each with a cost profile of its own (the DAX cost differs by model, the data agent's does not). The
+ * workloads the flow makes are told apart by their id, so anything the admin added by hand is left alone.
+ */
+import { daxFromMean } from '@/lib/planner/dax-cost';
+import { UNMEASURED_NAME } from '@/lib/planner/presets';
+import { STARTER_PROFILE_ID, defaultWorkload, starterProfile } from '@/lib/planner/scenario';
+import type { ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
+
+const WORKLOAD_PREFIX = 'wl-model-';
+const PROFILE_PREFIX = 'profile-model-';
+
+export const modelWorkloadId = (modelId: string) => `${WORKLOAD_PREFIX}${modelId.toLowerCase()}`;
+export const modelProfileId = (modelId: string) => `${PROFILE_PREFIX}${modelId.toLowerCase()}`;
+export const isModelWorkload = (workload: Pick<Workload, 'id'>) => workload.id.startsWith(WORKLOAD_PREFIX);
+/** The semantic model a workload of the flow stands for, or null for a workload the admin added by hand. */
+export const modelIdOfWorkload = (workload: Pick<Workload, 'id'>): string | null =>
+  isModelWorkload(workload) ? workload.id.slice(WORKLOAD_PREFIX.length) : null;
+
+/** What the plan holds for the data agent's own cost: whether it counts, and the CU seconds of a question (null for a pilot's measured ones). */
+export function agentCostOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): { counted: boolean; cuSeconds: number | null } {
+  const counting = scenario.workloads.filter((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
+  const profileId = (counting[0] ?? scenario.workloads[0])?.profileId;
+  const profile = scenario.profiles.find((p) => p.id === profileId) ?? scenario.profiles[0];
+  return { counted: counting.length > 0, cuSeconds: profile?.kind === 'parametric' ? profile.agentCuSeconds : null };
+}
+
+/**
+ * The scenario with the data agent's tokens counted (or not) for every workload, and what a question costs in
+ * tokens set on every cost profile of the starter kind.
+ */
+export function withAgentCost(scenario: Scenario, change: { counted?: boolean; cuSeconds?: number }): Scenario {
+  const { counted, cuSeconds } = change;
+  return {
+    ...scenario,
+    workloads:
+      counted === undefined
+        ? scenario.workloads
+        : scenario.workloads.map((w) => ({ ...w, mode: counted ? ('data-agent' as const) : w.mode, agentOnThisCapacity: counted })),
+    profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds: cuSeconds } : p)),
+  };
+}
+
+/**
+ * The starter plan as the admin who enters the numbers by hand starts from it: what a query costs and what the data
+ * agent's own tokens cost are empty, for the admin to type (the planner does not guess them), and the data agent's own
+ * cost is not counted until asked for. A plan that is not the starter (one loaded from a file) is not touched here, so
+ * the caller says which it is.
+ */
+export function withHandStarter(scenario: Scenario): Scenario {
+  const counted = withAgentCost(scenario, { counted: false });
+  return {
+    ...counted,
+    profiles: counted.profiles.map((p) =>
+      p.id === STARTER_PROFILE_ID && p.kind === 'parametric' ? { ...p, name: UNMEASURED_NAME, ...daxFromMean(0), agentCuSeconds: 0 } : p
+    ),
+  };
+}
+
+/** The workload the planner starts with, which a chosen model replaces. */
+function isStarterWorkload(workload: Workload): boolean {
+  const starter = defaultWorkload();
+  return (
+    workload.name === starter.name &&
+    workload.mode === starter.mode &&
+    workload.dailyActiveUsers === starter.dailyActiveUsers &&
+    workload.questionsPerUserPerDay === starter.questionsPerUserPerDay &&
+    workload.profileId === STARTER_PROFILE_ID &&
+    workload.daxOnThisCapacity === starter.daxOnThisCapacity &&
+    workload.agentOnThisCapacity === starter.agentOnThisCapacity
+  );
+}
+
+/**
+ * The scenario with one workload for each of `models`. A model that has a workload keeps its users, questions and
+ * cost; a new one starts with no users (the admin says how many) and a copy of `base` as its cost, and counts the
+ * data agent's tokens like the plan does already. Workloads of models that are no longer chosen go, and so does
+ * the starter workload once there is a model. With no model and no workload left, the starter workload comes back.
+ *
+ * `owned` is the models the flow made workloads for. A model workload of any other model (one a plan loaded from a
+ * file brought along) is the admin's own and stays. Without it, every model workload counts as the flow's.
+ */
+export function withModelWorkloads(
+  scenario: Scenario,
+  models: { id: string; name: string }[],
+  base: ParametricProfile,
+  owned?: ReadonlySet<string>
+): Scenario {
+  const ours = (modelId: string) => owned === undefined || owned.has(modelId.toLowerCase());
+  const existing = new Map(scenario.workloads.filter(isModelWorkload).map((w) => [w.id, w]));
+  const chosen = new Set(models.map((model) => modelWorkloadId(model.id)));
+  const agent = scenario.workloads.some(isModelWorkload) ? agentCostOf(scenario) : { counted: false, cuSeconds: null };
+  const forModels: Workload[] = models.map((model) => {
+    const id = modelWorkloadId(model.id);
+    const known = existing.get(id);
+    if (known) return { ...known, name: model.name };
+    return {
+      ...defaultWorkload(modelProfileId(model.id)),
+      id,
+      name: model.name,
+      dailyActiveUsers: 0,
+      questionsPerUserPerDay: 0,
+      agentOnThisCapacity: agent.counted,
+    };
+  });
+
+  const byHand = scenario.workloads.filter(
+    (w) =>
+      !chosen.has(w.id) &&
+      !(isModelWorkload(w) && ours(w.id.slice(WORKLOAD_PREFIX.length))) &&
+      !(models.length > 0 && isStarterWorkload(w))
+  );
+  let workloads = [...forModels, ...byHand];
+  if (workloads.length === 0) workloads = [defaultWorkload()];
+
+  const chosenProfileIds = new Set(models.map((model) => modelProfileId(model.id)));
+  const used = new Set(workloads.map((w) => w.profileId));
+  const profiles = scenario.profiles.filter((p) =>
+    p.id.startsWith(PROFILE_PREFIX) ? chosenProfileIds.has(p.id) || used.has(p.id) : p.id !== STARTER_PROFILE_ID || used.has(p.id)
+  );
+
+  const have = new Set(profiles.map((p) => p.id));
+  const first = agent.cuSeconds === null ? base : { ...base, agentCuSeconds: agent.cuSeconds };
+  for (const model of models) {
+    const id = modelProfileId(model.id);
+    if (!have.has(id) && used.has(id)) {
+      profiles.push({ ...first, id, name: model.name });
+      have.add(id);
+    }
+  }
+  if (used.has(STARTER_PROFILE_ID) && !have.has(STARTER_PROFILE_ID)) profiles.push(starterProfile());
+  return { ...scenario, workloads, profiles };
+}
+
+/**
+ * The model's workload on a cost profile of its own, made from `base` when there is none. A pilot's measured
+ * questions can take the place of that profile; this gives it back, for when the admin chooses another basis.
+ */
+export function withModelProfile(scenario: Scenario, model: { id: string; name: string }, base: ParametricProfile): Scenario {
+  const profileId = modelProfileId(model.id);
+  const workloadId = modelWorkloadId(model.id);
+  if (!scenario.workloads.some((w) => w.id === workloadId)) return scenario;
+  return {
+    ...scenario,
+    workloads: scenario.workloads.map((w) => (w.id === workloadId && w.profileId !== profileId ? { ...w, profileId } : w)),
+    profiles: scenario.profiles.some((p) => p.id === profileId) ? scenario.profiles : [...scenario.profiles, { ...base, id: profileId, name: model.name }],
+  };
+}

@@ -1,0 +1,185 @@
+expression FirstDate = #date(2023, 1, 1)
+
+expression LastDate = #date(2025, 12, 31)
+
+expression FactBlocks = 30000
+
+expression Mix =
+		(x as number, salt as number) as number =>
+			let
+				a = Number.Mod(x * 48271 + salt * 69621 + 12345, 2147483647),
+				b = Number.BitwiseXor(a, Number.BitwiseShiftRight(a, 13)),
+				c = Number.Mod(b * 16807 + salt, 2147483647),
+				d = Number.BitwiseXor(c, Number.BitwiseShiftRight(c, 11))
+			in
+				d
+
+expression StoreBase =
+		let
+			Geo = {
+				{"New York", "United States", "North America", 4},
+				{"Los Angeles", "United States", "North America", 3},
+				{"Chicago", "United States", "North America", 3},
+				{"Seattle", "United States", "North America", 2},
+				{"Dallas", "United States", "North America", 2},
+				{"Atlanta", "United States", "North America", 2},
+				{"Toronto", "Canada", "North America", 3},
+				{"Vancouver", "Canada", "North America", 2},
+				{"London", "United Kingdom", "Europe", 4},
+				{"Manchester", "United Kingdom", "Europe", 1},
+				{"Berlin", "Germany", "Europe", 2},
+				{"Munich", "Germany", "Europe", 2},
+				{"Paris", "France", "Europe", 3},
+				{"Lyon", "France", "Europe", 1},
+				{"Madrid", "Spain", "Europe", 2},
+				{"Milan", "Italy", "Europe", 2},
+				{"Tokyo", "Japan", "Asia Pacific", 3},
+				{"Osaka", "Japan", "Asia Pacific", 1},
+				{"Sydney", "Australia", "Asia Pacific", 3},
+				{"Singapore", "Singapore", "Asia Pacific", 2},
+				{"Mumbai", "India", "Asia Pacific", 2},
+				{"Sao Paulo", "Brazil", "Latin America", 4},
+				{"Mexico City", "Mexico", "Latin America", 4},
+				{"Bogota", "Colombia", "Latin America", 3}
+			},
+			Sites = List.Combine(
+				List.Transform(
+					Geo,
+					(g) => List.Transform({0 .. g{3} - 1}, (p) => [City = g{0}, Country = g{1}, Region = g{2}, Position = p, Count = g{3}])
+				)
+			),
+			Rows = List.Transform(
+				List.Positions(Sites),
+				(i) =>
+					let
+						s = Sites{i}
+					in
+						[
+							StoreKey = i + 1,
+							#"Store Name" = "Contoso " & s[City] & " " & Text.PadStart(Text.From(s[Position] + 1), 2, "0"),
+							Region = s[Region],
+							Country = s[Country],
+							City = s[City],
+							Format = if s[Position] = 0 and s[Count] >= 3 then "Flagship" else if s[Position] <= 1 then "Standard" else if s[Position] = 2 then "Outlet" else "Express"
+						]
+			),
+			Result = Table.TransformColumnTypes(
+				Table.FromRecords(Rows),
+				{{"StoreKey", Int64.Type}, {"Store Name", type text}, {"Region", type text}, {"Country", type text}, {"City", type text}, {"Format", type text}}
+			)
+		in
+			Result
+
+expression ProductBase =
+		let
+			Catalog = {
+				{"Electronics", "Televisions", "Television", 700, 0.74},
+				{"Electronics", "Audio", "Speaker", 140, 0.62},
+				{"Electronics", "Cameras", "Camera", 520, 0.73},
+				{"Electronics", "Smartphones", "Smartphone", 640, 0.78},
+				{"Electronics", "Wearables", "Smartwatch", 260, 0.66},
+				{"Computers", "Laptops", "Laptop", 1100, 0.8},
+				{"Computers", "Desktops", "Desktop", 950, 0.78},
+				{"Computers", "Tablets", "Tablet", 480, 0.76},
+				{"Computers", "Monitors", "Monitor", 300, 0.72},
+				{"Computers", "Computer Accessories", "Accessory", 60, 0.55},
+				{"Home & Kitchen", "Cookware", "Cookware Set", 130, 0.58},
+				{"Home & Kitchen", "Small Appliances", "Blender", 90, 0.6},
+				{"Home & Kitchen", "Vacuum Cleaners", "Vacuum", 260, 0.66},
+				{"Home & Kitchen", "Bedding", "Bedding Set", 110, 0.52},
+				{"Home & Kitchen", "Lighting", "Lamp", 75, 0.5},
+				{"Furniture", "Sofas", "Sofa", 880, 0.62},
+				{"Furniture", "Tables", "Table", 420, 0.6},
+				{"Furniture", "Chairs", "Chair", 190, 0.58},
+				{"Furniture", "Storage", "Cabinet", 260, 0.57},
+				{"Furniture", "Office Furniture", "Desk", 340, 0.6},
+				{"Apparel", "Men's Apparel", "Jacket", 110, 0.45},
+				{"Apparel", "Women's Apparel", "Dress", 95, 0.45},
+				{"Apparel", "Footwear", "Sneaker", 85, 0.5},
+				{"Apparel", "Outerwear", "Coat", 180, 0.47},
+				{"Apparel", "Bags & Accessories", "Backpack", 55, 0.42},
+				{"Sports & Outdoors", "Fitness Equipment", "Treadmill", 620, 0.65},
+				{"Sports & Outdoors", "Cycling", "Bicycle", 520, 0.68},
+				{"Sports & Outdoors", "Camping", "Tent", 210, 0.55},
+				{"Sports & Outdoors", "Team Sports", "Ball Set", 45, 0.5},
+				{"Sports & Outdoors", "Water Sports", "Paddle Board", 380, 0.62},
+				{"Beauty & Personal Care", "Skincare", "Skincare Kit", 48, 0.35},
+				{"Beauty & Personal Care", "Hair Care", "Hair Dryer", 70, 0.45},
+				{"Beauty & Personal Care", "Fragrance", "Fragrance", 85, 0.38},
+				{"Beauty & Personal Care", "Makeup", "Makeup Palette", 38, 0.36},
+				{"Beauty & Personal Care", "Grooming", "Shaver", 65, 0.5},
+				{"Toys & Games", "Board Games", "Board Game", 32, 0.48},
+				{"Toys & Games", "Building Sets", "Building Set", 60, 0.52},
+				{"Toys & Games", "Video Games", "Video Game", 55, 0.7},
+				{"Toys & Games", "Outdoor Toys", "Play Set", 85, 0.5},
+				{"Toys & Games", "Puzzles", "Puzzle", 20, 0.45}
+			},
+			Brands = {"Contoso", "Fabrikam", "Northwind", "Adventure Works", "Litware", "Proseware", "Wide World", "Tailspin", "Wingtip", "Coho", "Lucerne", "Alpine", "Blue Yonder", "Fourth Coffee", "Woodgrove", "Trey Research", "Southridge", "Relecloud", "VanArsdel", "A. Datum"},
+			Series = {"Lite", "Core", "Plus", "Pro", "Max", "Ultra", "Edge", "Prime", "Neo", "Elite"},
+			Rows = List.Combine(
+				List.Transform(
+					List.Positions(Catalog),
+					(s) =>
+						List.Transform(
+							{0 .. 9},
+							(j) =>
+								let
+									key = s * 10 + j + 1,
+									c = Catalog{s},
+									brand = Brands{Number.Mod(Mix(key, 21), 20)},
+									price = Number.Round(c{3} * (0.55 + 0.1 * j), 0) - 0.01,
+									cost = Number.Round(price * c{4} * (0.96 + 0.01 * Number.Mod(Mix(key, 22), 9)), 2)
+								in
+									[
+										ProductKey = key,
+										SKU = "SKU-" & Text.PadStart(Text.From(key), 4, "0"),
+										#"Product Name" = brand & " " & c{2} & " " & Series{j},
+										Brand = brand,
+										Category = c{0},
+										Subcategory = c{1},
+										#"List Price" = price,
+										#"Standard Cost" = cost
+									]
+						)
+				)
+			),
+			Result = Table.TransformColumnTypes(
+				Table.FromRecords(Rows),
+				{{"ProductKey", Int64.Type}, {"SKU", type text}, {"Product Name", type text}, {"Brand", type text}, {"Category", type text}, {"Subcategory", type text}, {"List Price", Currency.Type}, {"Standard Cost", Currency.Type}}
+			)
+		in
+			Result
+
+expression CustomerBase =
+		let
+			FirstNames = {"James", "Mary", "Robert", "Patricia", "John", "Jennifer", "Michael", "Linda", "David", "Elizabeth", "William", "Barbara", "Richard", "Susan", "Joseph", "Jessica", "Thomas", "Sarah", "Charles", "Karen", "Daniel", "Nancy", "Matthew", "Lisa", "Anthony", "Betty", "Mark", "Sandra", "Paul", "Ashley", "Steven", "Emily", "Andrew", "Donna", "Kenneth", "Michelle", "Joshua", "Carol", "Kevin", "Amanda"},
+			LastNames = {"Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis", "Rodriguez", "Martinez", "Hernandez", "Lopez", "Gonzalez", "Wilson", "Anderson", "Thomas", "Taylor", "Moore", "Jackson", "Martin", "Lee", "Perez", "Thompson", "White", "Harris", "Sanchez", "Clark", "Ramirez", "Lewis", "Robinson", "Walker", "Young", "Allen", "King", "Wright", "Scott", "Torres", "Nguyen", "Hill", "Flores"},
+			Letters = Text.ToList("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+			Sites = List.Buffer(Table.ToRecords(StoreBase)),
+			SiteTotal = List.Count(Sites),
+			Pick = (r as number, names as list, cuts as list) as text => names{List.Count(List.Select(cuts, (cut) => cut <= r))},
+			Rows = List.Transform(
+				{1 .. 20000},
+				(c) =>
+					let
+						n = Number.Mod(c * 7919, 41600),
+						hs = Number.Mod(Mix(c, 51), SiteTotal) + 1,
+						s = Sites{hs - 1}
+					in
+						[
+							CustomerKey = c,
+							#"Customer Name" = FirstNames{Number.Mod(n, 40)} & " " & Letters{Number.IntegerDivide(n, 1600)} & ". " & LastNames{Number.Mod(Number.IntegerDivide(n, 40), 40)},
+							Segment = Pick(Number.Mod(Mix(c, 52), 100), {"Consumer", "Corporate", "Small Business"}, {60, 85}),
+							#"Age Band" = Pick(Number.Mod(Mix(c, 53), 100), {"18-24", "25-34", "35-44", "45-54", "55-64", "65+"}, {12, 38, 62, 80, 92}),
+							#"Loyalty Tier" = Pick(Number.Mod(Mix(c, 54), 100), {"None", "Silver", "Gold", "Platinum"}, {45, 75, 93}),
+							Country = s[Country],
+							City = s[City],
+							HomeStoreKey = hs
+						]
+			),
+			Result = Table.TransformColumnTypes(
+				Table.FromRecords(Rows),
+				{{"CustomerKey", Int64.Type}, {"Customer Name", type text}, {"Segment", type text}, {"Age Band", type text}, {"Loyalty Tier", type text}, {"Country", type text}, {"City", type text}, {"HomeStoreKey", Int64.Type}}
+			)
+		in
+			Result
