@@ -510,7 +510,9 @@ export function summaryLines(options, result) {
     result.fuam ? `  FUAM: ${result.fuam.modelName} in "${result.fuam.workspaceName}"` : '  FUAM: not connected (--skip-fuam)',
     result.capacityEvents ? `  Capacity Events: the KQL database "${result.capacityEvents.database}", read by a service principal whose secret expires on ${result.capacityEvents.expires}; run this step again before then to make a new one` : '  Capacity Events: not connected (add --capacity-events-uri to let the planner read the cost of its test queries)',
     '\nNext',
-    '  - Each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan for.',
+    result.fuam
+      ? '  - Each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan for.'
+      : '  - Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity\'s load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).',
     '  - The first message to the Advisor can take up to a minute (the agent loads its Skills); a role assignment made a moment ago can take a few minutes to reach Foundry.',
     `\nTo update later, run this step again${flag ? ` with${flag}` : ''}; to remove everything this deployment created:\n  node scripts/teardown.mjs${flag} --yes`,
   ];
@@ -568,7 +570,7 @@ export async function runDeployment(argv, phase = 'all') {
   if (!options.skipPreflight) {
     step('Checking prerequisites');
     const preflight = await runPreflight(options, { state });
-    log(formatChecks(preflight.checks));
+    log(formatChecks(preflight.checks, { skipFuam: options.skipFuam }));
     if (!preflight.ok) throw new Error('The prerequisite checks found problems that would stop the deployment (above). Fix them and run again, or pass --skip-preflight to continue anyway.');
     options.modelCapacity = fittedCapacity(options, preflight.checks);
   }

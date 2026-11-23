@@ -979,9 +979,12 @@ def summary_lines(p, facts, deploy_output):
     lines.append(f"  FUAM:                 {facts['fuam']}" if facts.get("fuam") else "  FUAM:                 not connected (skip_fuam)")
     if facts.get("capacity_events"):
         lines.append(f"  Capacity Events:      {facts['capacity_events']} (its reader's secret expires on {facts.get('capacity_events_expires')}; run again before then)")
-    lines += ["",
-              "Each person who uses the app needs read access to FUAM's core semantic model (with a valid data-source credential) and to the models they plan for.",
-              "The first message to the Advisor can take up to a minute: the agent loads its Skills."]
+    lines += [""]
+    if facts.get("fuam"):
+        lines.append("Each person who uses the app needs read access to FUAM's core semantic model (with a valid data-source credential) and to the models they plan for.")
+    else:
+        lines.append("Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity's load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).")
+    lines.append("The first message to the Advisor can take up to a minute: the agent loads its Skills.")
     closing = [index for index, line in enumerate(deploy_output) if line.startswith("Done.")]
     if closing:
         lines += ["", "What the deployment script reported at its end:"] + deploy_output[closing[-1]:]

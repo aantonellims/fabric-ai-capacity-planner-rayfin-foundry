@@ -13,7 +13,7 @@ agent/
 ├── skills.lock.json      which skill versions the agent uses ("latest", or a pinned version number)
 ├── scripts/
 │   ├── build-azure-yaml.mjs   regenerates the agent block and agent.json from instructions.md, contracts.ts and skills.lock.json
-│   ├── eval.mjs               regression evals against the deployed agent (26 scenarios, behavior checks)
+│   ├── eval.mjs               regression evals against the deployed agent (27 scenarios, behavior checks)
 │   ├── turn.mjs               talk to the deployed agent with a mock app, printing every step
 │   ├── mock-app.mjs           stand-in for the app's browser-side tools (stateful, catches repeated patches)
 │   ├── agent-base.mjs         where the scripts above find the agent: AGENT_BASE, or FOUNDRY_PROJECT_ENDPOINT, or the project the deployment recorded

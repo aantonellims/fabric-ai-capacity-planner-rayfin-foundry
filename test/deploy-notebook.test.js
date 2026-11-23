@@ -373,6 +373,9 @@ result = {"check": lines("check", {}), "update": lines("update-agents", {}), "de
   assert.doesNotMatch(deployed, /noise/, 'only what follows the closing line of the script is repeated');
   assert.match(deployed, /node scripts\/teardown\.mjs --environment cuplanner --yes/);
   assert.match(outcome.skipped.join('\n'), /FUAM: {17}not connected \(skip_fuam\)/);
+  assert.match(deployed, /read access to FUAM's core semantic model/);
+  assert.doesNotMatch(outcome.skipped.join('\n'), /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
+  assert.match(outcome.skipped.join('\n'), /read access to the models they plan for\. Without FUAM the app takes the capacity's load typed by hand/);
   assert.equal(outcome.facts.foundry_endpoint, 'https://b.services.ai.azure.com/api/projects/q', 'the project the app was deployed against wins over the recorded one');
   assert.equal(outcome.facts.capacity_events, 'Capacity Utilization');
   assert.doesNotMatch(JSON.stringify([outcome.facts, outcome.deploy, outcome.skipped]), /THE-CLIENT-SECRET/, 'the secret in the state file is never read into a message');

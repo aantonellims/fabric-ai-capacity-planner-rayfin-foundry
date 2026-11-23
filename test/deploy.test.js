@@ -316,6 +316,9 @@ test('what a run ends with tells where the app is, what it is connected to and h
   assert.match(other, /FUAM: not connected \(--skip-fuam\)/);
   assert.match(other, /KQL database "Capacity Utilization".*expires on 2027-02-01/);
   assert.match(other, /node scripts\/teardown\.mjs --environment team --yes/);
+  assert.match(text, /read access to FUAM's core semantic model/);
+  assert.doesNotMatch(other, /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
+  assert.match(other, /read access to the models they plan for\. Without FUAM the app takes the capacity's load typed by hand/);
   assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team/);
   assert.match(nextStepAfterProvision(parse()).join('\n'), /node scripts\/deploy-rayfin\.mjs\n/);
 });

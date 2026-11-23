@@ -153,6 +153,9 @@ test('everything in place: every check is ok and the run may go on', async () =>
   assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
+  assert.match(formatChecks(result.checks), /read access to FUAM's core semantic model/);
+  assert.doesNotMatch(formatChecks(result.checks, { skipFuam: true }), /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
+  assert.match(formatChecks(result.checks, { skipFuam: true }), /each person who uses the app needs read access to the models they plan, and the account that owns the app/);
 });
 
 test('the quota that is free lowers the default capacity, and the check says what will be deployed', async () => {

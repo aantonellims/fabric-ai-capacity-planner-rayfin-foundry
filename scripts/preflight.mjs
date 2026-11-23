@@ -424,7 +424,7 @@ function summarize(checks) {
 }
 
 const MARKS = { ok: '[ ok ]', warn: '[warn]', fail: '[FAIL]' };
-export function formatChecks(checks) {
+export function formatChecks(checks, { skipFuam = false } = {}) {
   const width = Math.max(...checks.map((entry) => entry.label.length));
   const lines = checks.map((entry) => {
     const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
@@ -433,7 +433,8 @@ export function formatChecks(checks) {
   const failed = checks.filter((entry) => entry.status === 'fail').length;
   const warned = checks.filter((entry) => entry.status === 'warn').length;
   lines.push(failed ? `\n${failed} problem${failed > 1 ? 's' : ''} to fix before deploying.` : `\nReady to deploy${warned ? ` (${warned} warning${warned > 1 ? 's' : ''})` : ''}.`);
-  lines.push('Not checked from here: each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan, and the account that owns the app needs the Fabric permission to list capacities (Capacity.Read.All).');
+  const readers = skipFuam ? 'each person who uses the app needs read access to the models they plan' : 'each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan';
+  lines.push(`Not checked from here: ${readers}, and the account that owns the app needs the Fabric permission to list capacities (Capacity.Read.All).`);
   return lines.join('\n');
 }
 
@@ -445,7 +446,7 @@ async function main() {
     return;
   }
   const result = await runPreflight(options);
-  log(formatChecks(result.checks));
+  log(formatChecks(result.checks, { skipFuam: options.skipFuam }));
   process.exitCode = result.ok ? 0 : 1;
 }
 
