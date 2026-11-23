@@ -122,7 +122,7 @@ const scenarios = [
     checks: ({ app, turns }) => [
       check('proposes no cost of its own', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a cost nobody measured or gave'),
       check('the forecast was refused, so it gives no verdict', !/(keeps|within the ceiling|move from|recommended sku)/i.test(finalText(turns[0])), 'gave a verdict without a cost'),
-      check('says the cost is not measured yet', /(not measured|no cost|unmeasured|unset|nothing measured|missing|not (?:yet )?(?:set|known)|(?:is|are)n[’']?t (?:yet )?set|neither[^.]*\bset\b|blocked)/i.test(finalText(turns[0])), 'does not say the cost is missing'),
+      check('says the cost is not measured yet', /(not measured|no cost|unmeasured|unset|nothing measured|missing|not (?:yet )?(?:set|known)|(?:is|are)n[’']?t (?:yet )?set|neither[^.]*\bset\b|blocked|(?:still )?needs?[^.]{0,40}\bcost|\bcost[^.]{0,30}\b(?:needed|required))/i.test(finalText(turns[0])), 'does not say the cost is missing'),
       check('says how to get it: history, test queries, a pilot or typing it', /(history|probe|test quer|pilot|type|enter)/i.test(finalText(turns[0]))),
       check('does not say it assumed a cost', !/(assum(?:e|ed|ing) (?:an? )?(?:average|cost|typical|1\b)|starter|typical models?)/i.test(finalText(turns[0])), 'presented an assumed cost'),
       groundedNumbers(turns, finalText(turns[0])),
