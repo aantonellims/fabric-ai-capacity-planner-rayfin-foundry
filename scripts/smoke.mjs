@@ -219,7 +219,7 @@ export async function runSmoke(options, deps = {}) {
       const login = `${APP_LOGIN}${tenant ? ` --tenant ${tenant}` : ''}`;
       const rerun = `node scripts/smoke.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
       const token = await (deps.appToken ?? appToken)(state);
-      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun}`);
+      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun} (a notebook session cannot open a browser: open the app in Fabric and send the Advisor one message instead)`);
       const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
       try {
         const status = await caller('capacityEventsStatus', {});

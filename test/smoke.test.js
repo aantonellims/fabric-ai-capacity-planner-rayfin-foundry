@@ -256,9 +256,9 @@ test('the app itself is only asked when it can be: --skip-app, a missing token o
   const noToken = depsFor({ appToken: async () => undefined });
   const warned = await runSmoke({ environment: 'cuplanner' }, noToken.deps);
   assert.equal(idsOf(warned).app, 'warn');
-  assert.equal(warned.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs');
+  assert.equal(warned.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs (a notebook session cannot open a browser: open the app in Fabric and send the Advisor one message instead)');
   const other = await runSmoke({ environment: 'cupnofuam' }, noToken.deps);
-  assert.equal(other.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs --environment cupnofuam');
+  assert.match(other.checks.find((entry) => entry.id === 'app').fix, /^Sign in once with npx rayfin login --tenant tenant, then: node scripts\/smoke\.mjs --environment cupnofuam \(/);
 
   // The sign-in of the Rayfin CLI may be another account or tenant: the app refuses it, which is a warning and not a failure of the deployment.
   const refused = depsFor({ caller: async () => { throw Object.assign(new Error('the token exchange of the app failed (HTTP 401)'), { code: TOKEN_REFUSED, status: 401 }); } });
