@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, agentProblems, appCallProblems, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -109,6 +109,37 @@ test('a healthy deployment passes every check, including the call of the deploye
   assert.match(result.checks.find((entry) => entry.id === 'app').detail, /advisor answered \(12 input tokens\).*not connected \(optional\)/);
   assert.match(result.checks.find((entry) => entry.id === 'agent').detail, /cu-planner-advisor version 7 on gpt-5\.5, 3 Skills/);
   assert.match(formatSmoke(result.checks), /No problem found\./);
+});
+
+test('the advisor is asked the way the function takes its argument: one parameter named request (the deployed function answers MissingInput otherwise)', async () => {
+  const calls = [];
+  const { deps } = depsFor({ caller: async (name, body) => { calls.push({ name, body }); return name === 'capacityEventsStatus' ? { configured: false } : { status: 'completed', inputTokens: 3 }; } });
+  assert.equal((await runSmoke({ environment: 'cuplanner' }, deps)).ok, true);
+  const turn = calls.find((call) => call.name === 'agentTurn');
+  assert.deepEqual(Object.keys(turn.body), ['request']);
+  assert.equal(turn.body.request.items.length, 1);
+  assert.equal(turn.body.request.items[0].kind, 'message');
+  assert.deepEqual(calls.find((call) => call.name === 'capacityEventsStatus').body, {});
+});
+
+test('a call of the deployed app exchanges the token, posts the body as given, and says what a refused function answered', async () => {
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), body: init.body });
+    if (String(url).endsWith('/api/auth/v1/brokered/token')) return { ok: true, status: 200, json: async () => ({ accessToken: 'session' }) };
+    if (String(url).includes('/functions/agentTurn/')) return { ok: false, status: 400, json: async () => ({ status: 'BadRequest', errors: [{ errorCode: 'MissingInput', message: 'Parameter not found in the request' }] }) };
+    return { ok: true, status: 200, json: async () => ({ output: { configured: false } }) };
+  };
+  try {
+    const rayfin = { apiUrl: 'https://app.example/', publishableKey: 'key', itemId: ITEM };
+    assert.deepEqual(await callApp(rayfin, 'entra', 'capacityEventsStatus', {}), { configured: false });
+    await assert.rejects(callApp(rayfin, 'entra', 'agentTurn', { items: [] }), /the function agentTurn answered HTTP 400 \(MissingInput: Parameter not found in the request\)/);
+    assert.equal(seen[1].url, 'https://app.example/functions/capacityEventsStatus/invoke');
+    assert.equal(seen[1].body, '{}');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('a model the harness refuses is a failure with what to do, and an agent that cannot be asked yet is only a warning', async () => {

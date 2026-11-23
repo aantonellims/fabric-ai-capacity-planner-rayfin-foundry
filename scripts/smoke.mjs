@@ -224,7 +224,7 @@ export async function runSmoke(options, deps = {}) {
       let advisor;
       // A role assigned a moment ago, or a secret set a moment ago, takes a few minutes to reach the function: the advisor is asked again.
       for (let attemptNumber = 1; attemptNumber <= 8; attemptNumber++) {
-        advisor = await caller('agentTurn', { items: [{ kind: 'message', text: 'Reply with the single word ready. This is a deployment check, not a question.' }] });
+        advisor = await caller('agentTurn', { request: { items: [{ kind: 'message', text: 'Reply with the single word ready. This is a deployment check, not a question.' }] } });
         if (advisor?.status !== 'failed' || !['forbidden', 'not_configured', 'unauthorized'].includes(advisor.errorCode)) break;
         await (deps.sleep ?? sleep)(45_000);
       }
@@ -277,7 +277,10 @@ export async function callApp(rayfin, entraToken, name, body) {
   const session = (await brokered.json()).accessToken;
   const response = await fetch(`${apiUrl}functions/${name}/invoke`, { method: 'POST', headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json', ...common }, body: JSON.stringify(body), signal: AbortSignal.timeout(200_000) });
   const json = await response.json().catch(() => undefined);
-  if (!response.ok) throw new Error(`the function ${name} answered HTTP ${response.status}`);
+  if (!response.ok) {
+    const reason = json?.errors?.[0];
+    throw new Error(`the function ${name} answered HTTP ${response.status}${reason ? ` (${[reason.errorCode, reason.message].filter(Boolean).join(': ')})` : ''}`);
+  }
   return json?.output ?? json;
 }
 
