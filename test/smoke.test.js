@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, runSmoke, secretNames } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -137,6 +137,12 @@ test('a call of the deployed app exchanges the token, posts the body as given, a
     await assert.rejects(callApp(rayfin, 'entra', 'agentTurn', { items: [] }), /the function agentTurn answered HTTP 400 \(MissingInput: Parameter not found in the request\)/);
     assert.equal(seen[1].url, 'https://app.example/functions/capacityEventsStatus/invoke');
     assert.equal(seen[1].body, '{}');
+
+    // A token the app does not accept is told apart from an app that fails.
+    globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => ({}) });
+    await assert.rejects(callApp(rayfin, 'entra', 'agentTurn', {}), (error) => error.code === TOKEN_REFUSED && error.status === 401);
+    globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    await assert.rejects(callApp(rayfin, 'entra', 'agentTurn', {}), (error) => error.code === undefined && /HTTP 503/.test(error.message));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -253,6 +259,17 @@ test('the app itself is only asked when it can be: --skip-app, a missing token o
   assert.equal(warned.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs');
   const other = await runSmoke({ environment: 'cupnofuam' }, noToken.deps);
   assert.equal(other.checks.find((entry) => entry.id === 'app').fix, 'Sign in once with npx rayfin login --tenant tenant, then: node scripts/smoke.mjs --environment cupnofuam');
+
+  // The sign-in of the Rayfin CLI may be another account or tenant: the app refuses it, which is a warning and not a failure of the deployment.
+  const refused = depsFor({ caller: async () => { throw Object.assign(new Error('the token exchange of the app failed (HTTP 401)'), { code: TOKEN_REFUSED, status: 401 }); } });
+  const refusedResult = await runSmoke({ environment: 'cuplanner' }, refused.deps);
+  const refusal = refusedResult.checks.find((entry) => entry.id === 'app');
+  assert.equal(refusal.status, 'warn');
+  assert.equal(refusedResult.ok, true);
+  assert.match(refusal.detail, /did not accept the sign-in of the Rayfin CLI \(HTTP 401\).*another account or tenant/);
+  assert.match(refusal.fix, /npx rayfin login status.*npx rayfin login --tenant tenant, then: node scripts\/smoke\.mjs$/);
+  const broken = depsFor({ caller: async () => { throw new Error('the function agentTurn answered HTTP 500'); } });
+  assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, broken.deps)).app, 'fail');
   const noKey = depsFor({ state: stateOf((state) => { delete state.rayfin.publishableKey; return state; }) });
   assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, noKey.deps)).app, undefined);
   const outside = depsFor({ state: stateOf((state) => { delete state.azure; state.rayfin.foundryEndpoint = ENDPOINT; return state; }) });

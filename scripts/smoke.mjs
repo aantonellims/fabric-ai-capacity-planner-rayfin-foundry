@@ -18,6 +18,8 @@ import { harnessAdvice } from './lib/model.mjs';
 // AADSTS65002: the Azure CLI is not pre-authorized for that permission), so the sign-in that does is the Rayfin CLI's own.
 export const APP_SCOPE = 'https://analysis.windows.net/powerbi/api/Item.Execute.All';
 export const APP_LOGIN = 'npx rayfin login';
+// The code of the error that says the app refused the token it was given (HTTP 401 or 403 on the token exchange).
+export const TOKEN_REFUSED = 'TOKEN_EXCHANGE_REFUSED';
 // The secrets the functions read to reach the advisor (the others are optional).
 export const REQUIRED_SECRETS = ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME'];
 const AZURE_AI_USER = '53ca6127-db72-4b80-b1b0-d745d6d5456d';
@@ -213,25 +215,30 @@ export async function runSmoke(options, deps = {}) {
 
   if (!options.skipApp && rayfin.apiUrl && rayfin.publishableKey && rayfin.itemId) {
     await attempt('app', 'The app itself', async () => {
+      const tenant = state.azure?.tenantId;
+      const login = `${APP_LOGIN}${tenant ? ` --tenant ${tenant}` : ''}`;
+      const rerun = `node scripts/smoke.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
       const token = await (deps.appToken ?? appToken)(state);
-      if (!token) {
-        const tenant = state.azure?.tenantId;
-        const rerun = `node scripts/smoke.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
-        return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${APP_LOGIN}${tenant ? ` --tenant ${tenant}` : ''}, then: ${rerun}`);
-      }
+      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun}`);
       const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
-      const status = await caller('capacityEventsStatus', {});
-      let advisor;
-      // A role assigned a moment ago, or a secret set a moment ago, takes a few minutes to reach the function: the advisor is asked again.
-      for (let attemptNumber = 1; attemptNumber <= 8; attemptNumber++) {
-        advisor = await caller('agentTurn', { request: { items: [{ kind: 'message', text: 'Reply with the single word ready. This is a deployment check, not a question.' }] } });
-        if (advisor?.status !== 'failed' || !['forbidden', 'not_configured', 'unauthorized'].includes(advisor.errorCode)) break;
-        await (deps.sleep ?? sleep)(45_000);
+      try {
+        const status = await caller('capacityEventsStatus', {});
+        let advisor;
+        // A role assigned a moment ago, or a secret set a moment ago, takes a few minutes to reach the function: the advisor is asked again.
+        for (let attemptNumber = 1; attemptNumber <= 8; attemptNumber++) {
+          advisor = await caller('agentTurn', { request: { items: [{ kind: 'message', text: 'Reply with the single word ready. This is a deployment check, not a question.' }] } });
+          if (advisor?.status !== 'failed' || !['forbidden', 'not_configured', 'unauthorized'].includes(advisor.errorCode)) break;
+          await (deps.sleep ?? sleep)(45_000);
+        }
+        const problems = appCallProblems({ status, advisor });
+        return problems.length
+          ? check('app', 'The app itself', 'fail', problems.join('; '))
+          : check('app', 'The app itself', 'ok', `the functions answer, the advisor answered (${advisor.inputTokens} input tokens)${status.configured ? `, and the Capacity Events database ${status.database} is connected` : ', and the Capacity Events accelerator is not connected (optional)'}`);
+      } catch (error) {
+        // The Rayfin CLI can hold the sign-in of another account or tenant than the one that deployed the app: the app refuses it, which says nothing about the deployment.
+        if (error?.code !== TOKEN_REFUSED) throw error;
+        return check('app', 'The app itself', 'warn', `not asked: the app did not accept the sign-in of the Rayfin CLI (HTTP ${error.status}), which is probably another account or tenant than the one that deployed it`, `Sign in with the account that deployed the app (npx rayfin login status shows the current one): ${login}, then: ${rerun}`);
       }
-      const problems = appCallProblems({ status, advisor });
-      return problems.length
-        ? check('app', 'The app itself', 'fail', problems.join('; '))
-        : check('app', 'The app itself', 'ok', `the functions answer, the advisor answered (${advisor.inputTokens} input tokens)${status.configured ? `, and the Capacity Events database ${status.database} is connected` : ', and the Capacity Events accelerator is not connected (optional)'}`);
     });
   }
   return { checks, ok: checks.every((entry) => entry.status !== 'fail') };
@@ -273,7 +280,10 @@ export async function callApp(rayfin, entraToken, name, body) {
   const apiUrl = rayfin.apiUrl.endsWith('/') ? rayfin.apiUrl : `${rayfin.apiUrl}/`;
   const common = { 'X-Publishable-Key': rayfin.publishableKey, 'x-ms-workload-resource-moniker': rayfin.itemId };
   const brokered = await fetch(`${apiUrl}api/auth/v1/brokered/token`, { method: 'POST', headers: { authorization: `Bearer ${entraToken}`, ...common }, redirect: 'error', signal: AbortSignal.timeout(60_000) });
-  if (!brokered.ok) throw new Error(`the token exchange of the app failed (HTTP ${brokered.status})`);
+  if (!brokered.ok) {
+    const message = `the token exchange of the app failed (HTTP ${brokered.status})`;
+    throw brokered.status === 401 || brokered.status === 403 ? Object.assign(new Error(message), { code: TOKEN_REFUSED, status: brokered.status }) : new Error(message);
+  }
   const session = (await brokered.json()).accessToken;
   const response = await fetch(`${apiUrl}functions/${name}/invoke`, { method: 'POST', headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json', ...common }, body: JSON.stringify(body), signal: AbortSignal.timeout(200_000) });
   const json = await response.json().catch(() => undefined);
