@@ -17,7 +17,7 @@ npm run dev           # Rayfin services, local functions and the frontend
 | `npm run typecheck` | Type-check the workspace (also validates the functions) |
 | `npm run build` | Build the app |
 | `npm run lint` | Lint the frontend |
-| `npm test` | Unit and component tests of the app, frontend then functions |
+| `npm test` | Unit and component tests of the app, frontend then functions. The specs render the whole planner, so the heaviest take 5 to 40 seconds depending on the machine; with `CI=true` (as on GitHub Actions) their waits and time limits are three times longer ([`packages/frontend/src/test/timing.ts`](../packages/frontend/src/test/timing.ts)) |
 | `npm run test:deploy` | Unit tests of the deployment scripts, the notebook, the diagram and the documentation (`test/*.test.js`, Node's own runner, nothing is created in the cloud) |
 | `npm run validate:visual` | Check the chart specs against the Vega-Lite schema |
 | `node agent/scripts/eval.mjs` | Behavior evals against the deployed agent (about 4 minutes) |

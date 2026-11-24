@@ -8,6 +8,7 @@ import { buildSimulationRequest, defaultScenario } from '@/lib/planner/scenario'
 import { simulateAll } from '@/lib/planner/simulate';
 import { buildSummary } from '@/lib/planner/summary';
 import { fakeFlowServices } from '@/test/fake-flow';
+import { scaled } from '@/test/timing';
 
 vi.mock('@microsoft/fabric-visuals', () => ({
   VegaVisual: () => <div data-testid="chart" />,
@@ -42,7 +43,7 @@ describe('what the planner says it is', () => {
 
   it('repeats it beside the recommendation, where a screenshot is taken', async () => {
     render(<App flowServices={fakeFlowServices()} />);
-    const note = await screen.findByText(/This is an estimate and may not be accurate/, undefined, { timeout: 15_000 });
+    const note = await screen.findByText(/This is an estimate and may not be accurate/, undefined, { timeout: scaled(15_000) });
     expect(note).toHaveTextContent('This planner is not official Microsoft tooling: the only official capacity sizing is the Fabric Capacity Estimator');
     expect(within(note).getByRole('link', { name: /Fabric Capacity Estimator/ })).toHaveAttribute('href', OFFICIAL);
   });

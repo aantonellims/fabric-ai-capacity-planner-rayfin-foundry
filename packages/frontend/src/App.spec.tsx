@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import App from '@/App';
 import { fakeFlowServices } from '@/test/fake-flow';
+import { scaled } from '@/test/timing';
 
 // Charts are verified in the browser; here they only need to mount.
 vi.mock('@microsoft/fabric-visuals', () => ({
@@ -10,7 +11,7 @@ vi.mock('@microsoft/fabric-visuals', () => ({
   useCssTheme: () => ({}),
 }));
 
-const FORECAST_WAIT = { timeout: 8000 };
+const FORECAST_WAIT = { timeout: scaled(8000) };
 
 // The model-first flow has its own specs; these reach the planner by entering the numbers by hand, so the flow is faked.
 const renderApp = () => render(<App flowServices={fakeFlowServices()} />);

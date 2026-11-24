@@ -9,8 +9,10 @@ import '@testing-library/jest-dom';
 import { configure } from '@testing-library/react';
 import { vi } from 'vitest';
 
-// The specs render the whole planner and the advisor, so the default 1 s is too tight when the machine is busy.
-configure({ asyncUtilTimeout: 5_000 });
+import { scaled } from './timing';
+
+// The specs render the whole planner and the advisor, so the default 1 s is too tight when the machine is busy (and on CI it is longer still: see ./timing).
+configure({ asyncUtilTimeout: scaled(5_000) });
 
 // No spec talks to the deployed backend. The reader of the capacity events asks it whether the app is connected to an
 // accelerator, so by default it cannot ask; a spec that needs a connection sets its own answer.

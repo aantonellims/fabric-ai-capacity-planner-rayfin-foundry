@@ -27,8 +27,9 @@ vi.mock('@/lib/flow/services', async (importOriginal) => {
 
 import App from '@/App';
 import { FINANCE, SALES } from '@/test/fake-flow';
+import { scaled } from '@/test/timing';
 
-const FORECAST_WAIT = { timeout: 15_000 };
+const FORECAST_WAIT = { timeout: scaled(15_000) };
 
 const answer = (events: AgentTurnEvent[]): AgentTurnResult => ({
   conversationId: 'conv-1',

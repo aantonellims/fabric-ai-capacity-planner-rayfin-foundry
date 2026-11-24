@@ -9,13 +9,14 @@ import { forgetEventsConnection } from '@/hooks/use-events-connection';
 import { fetchEventsConnection } from '@/lib/flow/events-source';
 import { baselineWithDays, fakeFlowServices, historyWithHeavy } from '@/test/fake-flow';
 import { unexplainedFigures } from '@/test/explain-scan';
+import { scaled } from '@/test/timing';
 
 vi.mock('@microsoft/fabric-visuals', () => ({
   VegaVisual: () => <div data-testid="chart" />,
   useCssTheme: () => ({}),
 }));
 
-const SLOW = { timeout: 15_000 };
+const SLOW = { timeout: scaled(15_000) };
 const step = (number: number) => screen.getByRole('region', { name: new RegExp(`^Step ${number}:`) });
 
 /** Printed so that a figure that slips in is found where it is, not only counted. */
@@ -57,7 +58,7 @@ describe('every figure explains itself', () => {
     fireEvent.click(within(step(2)).getByRole('radio', { name: 'One day' }));
     expect(await screen.findByText(/as it was, every day of the month/)).toBeInTheDocument();
     expectNoneUnexplained();
-  }, 60_000);
+  }, scaled(60_000));
 
   it('in step 4, from the history to the test queries the app reads by itself and the tokens of the data agent', async () => {
     vi.mocked(fetchEventsConnection).mockResolvedValue({ kind: 'connected', database: 'Capacity Utilization' });
@@ -86,7 +87,7 @@ describe('every figure explains itself', () => {
       vi.mocked(fetchEventsConnection).mockResolvedValue({ kind: 'unavailable' });
       forgetEventsConnection();
     }
-  }, 60_000);
+  }, scaled(60_000));
 
   it('when the numbers are entered by hand', async () => {
     render(<App flowServices={fakeFlowServices()} />);
@@ -97,7 +98,7 @@ describe('every figure explains itself', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy summary' })).toBeEnabled(), SLOW);
     fireEvent.click(within(step(4)).getByRole('checkbox', { name: /Also count the data agent’s own cost/ }));
     expectNoneUnexplained();
-  }, 60_000);
+  }, scaled(60_000));
 
   it('on the Calibrate tab, from the questions typed to what each one cost', () => {
     const plan = {

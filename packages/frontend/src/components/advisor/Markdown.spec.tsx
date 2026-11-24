@@ -1,6 +1,8 @@
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { scaled } from '@/test/timing';
+
 import { Markdown } from './Markdown';
 
 const FORBIDDEN = 'script, iframe, img, object, embed, form, input, textarea, select, button, style, link, meta, svg, math, base, video, audio';
@@ -138,7 +140,7 @@ describe('Markdown', () => {
     const started = performance.now();
     const { container } = renderMarkdown(`${'*'.repeat(5_000)}\n\n${'[['.repeat(2_000)}\n\n${'> '.repeat(500)}x\n\n${'`'.repeat(3_000)}`);
     expect(container.textContent?.length).toBeGreaterThan(0);
-    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(performance.now() - started).toBeLessThan(scaled(3_000));
   });
 
   it('keeps long unbroken text inside its box', () => {

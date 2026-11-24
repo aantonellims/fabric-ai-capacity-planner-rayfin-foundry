@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { scaled } from '@/test/timing';
+
 import { MAX_MARKDOWN_CHARS, parseMarkdown, safeHref, type Block, type Inline } from './markdown';
 
 const esc = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -303,7 +305,7 @@ describe('hostile and huge input', () => {
     ];
     for (const input of inputs) {
       const { ms } = timed(input);
-      expect(ms, input.slice(0, 12)).toBeLessThan(1_500);
+      expect(ms, input.slice(0, 12)).toBeLessThan(scaled(1_500));
     }
   });
 

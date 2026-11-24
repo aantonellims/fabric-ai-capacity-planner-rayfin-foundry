@@ -22,7 +22,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['src/test/setup.ts'],
     globals: true,
-    testTimeout: 15_000,
+    testTimeout: process.env.CI ? 45_000 : 15_000, // three times as long on CI, which is slower than a laptop: see src/test/timing.ts
     /**
      * Only the app's own specs. The template also ships `scripts/*.test.mjs`,
      * which are run by `node --test` and are not vitest suites, so without

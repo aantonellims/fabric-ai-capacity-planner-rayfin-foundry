@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { scaled } from '@/test/timing';
+
 import { SKUS } from './constants';
 import { buildPlan, type PlanResult } from './plan';
 import { buildSimulationRequest, defaultScenario } from './scenario';
 import { peakHourApplies, simulateAll } from './simulate';
 import type { Baseline, ParametricProfile, Policy, Scenario, UsagePattern } from './types';
 
-vi.setConfig({ testTimeout: 90_000 });
+vi.setConfig({ testTimeout: scaled(90_000) });
 
 /**
  * Every setting of "Fine-tune the assumptions", and the hours of step 3, has to move the forecast: a control that

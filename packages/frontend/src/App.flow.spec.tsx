@@ -23,6 +23,7 @@ import {
   historyWithXmla,
   model,
 } from '@/test/fake-flow';
+import { scaled } from '@/test/timing';
 
 // Charts are verified in the browser; here they only need to mount.
 vi.mock('@microsoft/fabric-visuals', () => ({
@@ -30,7 +31,7 @@ vi.mock('@microsoft/fabric-visuals', () => ({
   useCssTheme: () => ({}),
 }));
 
-const SLOW = { timeout: 15_000 };
+const SLOW = { timeout: scaled(15_000) };
 
 const step = (number: number) => screen.getByRole('region', { name: new RegExp(`^Step ${number}:`) });
 const chooseSales = async () => fireEvent.click(await screen.findByRole('checkbox', { name: /Sales/ }));
@@ -255,7 +256,7 @@ describe('the model-first flow', () => {
     fireEvent.click(box);
     expect(within(step(4)).queryByLabelText('Data agent cost per question')).toBeNull();
     expect(await screen.findByText(/F8 is enough/, undefined, SLOW)).toBeInTheDocument();
-  }, 40_000);
+  }, scaled(40_000));
 
   it('says what queries that ran together do to the average, without a choice about them, and plans with the figure the admin picks', async () => {
     render(<App flowServices={fakeFlowServices({ readHistory: vi.fn(async () => ({ ok: true as const, history: historyWithBurst() })) })} />);

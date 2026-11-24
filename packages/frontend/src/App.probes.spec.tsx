@@ -37,6 +37,7 @@ import { createStubServices } from '@/lib/advisor/services';
 import { fetchEventsConnection } from '@/lib/flow/events-source';
 import { SALES } from '@/test/fake-flow';
 import { unexplainedFigures } from '@/test/explain-scan';
+import { scaled } from '@/test/timing';
 
 const answer = (events: AgentTurnEvent[]): AgentTurnResult => ({
   conversationId: 'conv-1',
@@ -79,7 +80,7 @@ const pendingEvents: ProbeCostResult = {
 
 const panel = () => screen.getByRole('complementary', { name: 'Advisor' });
 const step4 = () => document.getElementById('step-cost') as HTMLElement;
-const FLOW_WAIT = { timeout: 10_000 };
+const FLOW_WAIT = { timeout: scaled(10_000) };
 
 describe('test queries in step 4', () => {
   beforeEach(() => {
@@ -206,7 +207,7 @@ describe('test queries in step 4', () => {
 
     expect(await within(step4()).findByRole('button', { name: 'Use 4 CU-s per query' })).toBeInTheDocument();
     await act(async () => undefined);
-  }, 60_000);
+  }, scaled(60_000));
 });
 
 describe('the admin’s own questions on the Calibrate tab', () => {
