@@ -41,7 +41,7 @@ For the **notebook** none: it installs what it needs in its own session. For a *
 | [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) | 1.37 or newer | Only for the agent. The script installs the extensions it needs (`azure.ai.agents`, `azure.ai.skills`) in a profile of its own (`infra/.deployment/azd`), so your own azd settings are not touched. `--azd-path <executable>` uses one that is not first on the PATH |
 | Git | any | To clone the repository |
 
-The Rayfin CLI is a dependency of the project: the deployment runs `npm ci` at the root of the repository on its first run (a few minutes) and uses that copy. The npm packages come from `ms-feed-25.pkgs.visualstudio.com`.
+The Rayfin CLI is a dependency of the project: the deployment runs `npm ci` at the root of the repository on its first run (a few minutes) and uses that copy. The npm packages come from `ms-feed-25.pkgs.visualstudio.com`, which redirects each download to a signed address under `*.vsblob.vsassets.io`: a firewall has to let both through.
 
 If you use several Azure accounts on one machine, `az account show` has to be the one that owns your subscription: the deployment selects the subscription you give first, and stops with the one command that fixes it (`az account set --subscription <id>`)
 when the sign-in is in another tenant, instead of looking at the wrong one. It looks again after each long step, because an `az login` in any terminal changes the tenant of every `az` command.
@@ -343,7 +343,7 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | `azd` is not found or is older than 1.37 | Install or upgrade it (the preflight prints the command), or pass `--azd-path <executable>` |
 | `Skill <name> has no resolved immutable version` | A Skill was not registered. Run `node scripts/deploy-agents.mjs --environment <environment>` again (without `--skip-skills`) |
 | Step 2 stops with `CapacityNotActive` | The capacity of the workspace is paused. Resume it and run step 2 again |
-| `npm ci` fails | The npm packages come from `ms-feed-25.pkgs.visualstudio.com`: allow it, or deploy from a machine that can reach it |
+| `npm ci` fails | The npm packages come from `ms-feed-25.pkgs.visualstudio.com`, which redirects each download to a host under `*.vsblob.vsassets.io`: allow both, or deploy from a machine that can reach them |
 | `rayfin up` fails | The Rayfin CLI's own message is shown, with the end of its output. Fix the cause and run step 2 again: it continues where it stopped |
 | The smoke check warns that the app has not answered | A new address can take several minutes: run `node scripts/smoke.mjs` again. A 404 later means the capacity is paused |
 | The smoke check says the advisor answered `not_configured` or `forbidden` | A new secret or role can take a few minutes to reach the functions or Foundry; the check asks again for up to six minutes. If it persists, run step 2 again |
