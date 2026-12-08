@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildInfoLine, readBuildInfo } from '../scripts/lib/build-info.mjs';
 import { DEFAULT_MODEL, MODELS } from '../scripts/lib/model.mjs';
 import { OUTPUT, SOURCE, buildNotebook, notebookText, parseCells } from '../scripts/build-deploy-notebook.mjs';
-import { STEP_ONE_OPTIONS, STEP_TWO_OPTIONS, parseArgs, optionProblems } from '../scripts/deploy.mjs';
+import { STEP_ONE_OPTIONS, STEP_TWO_OPTIONS, PAUSED_CAPACITY, parseArgs, optionProblems } from '../scripts/deploy.mjs';
 import { parseAgentArgs } from '../scripts/deploy-agents.mjs';
 import { parseTeardownArgs } from '../scripts/teardown.mjs';
 
@@ -445,6 +445,8 @@ result = {"check": lines("check", {}), "update": lines("update-agents", {}), "de
   assert.match(deployed, /What the deployment script reported at its end:\nDone\. Open the app in Fabric:/);
   assert.doesNotMatch(deployed, /noise/, 'only what follows the closing line of the script is repeated');
   assert.match(deployed, /node scripts\/teardown\.mjs --environment cuplanner --yes/);
+  assert.ok(deployed.includes(PAUSED_CAPACITY), 'the summary says what a "Getting started" page with no Live URL means, in the words of the scripts (D-012)');
+  assert.doesNotMatch(outcome.check.join('\n'), /Getting started/, 'a check created nothing, so there is no link to say it about');
   assert.match(outcome.skipped.join('\n'), /FUAM: {17}not connected \(skip_fuam\)/);
   assert.match(deployed, /read access to FUAM's core semantic model/);
   assert.doesNotMatch(outcome.skipped.join('\n'), /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');

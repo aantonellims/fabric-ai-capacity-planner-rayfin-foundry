@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   PHASES, agentName, agentSecrets, applyPhase, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
-  nextStepAfterProvision, openingLines, optionProblems, parseArgs, rayfinUpEnv, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv, deploysApp,
+  nextStepAfterProvision, openingLines, optionProblems, parseArgs, rayfinUpEnv, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv, deploysApp, PAUSED_CAPACITY,
 } from '../scripts/deploy.mjs';
 import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
 import { FUAM_NOT_GIVEN } from '../scripts/lib/fuam.mjs';
@@ -417,6 +417,16 @@ test('what a run ends with tells where the app is, what it is connected to and h
   const next = nextStepAfterProvision(parse()).join('\n');
   assert.match(next, /node scripts\/deploy-rayfin\.mjs --fuam-workspace <name or id> --allowed-models <model ids>\n.*--skip-fuam/);
   assert.match(next, /Name the semantic models the app may read: --allowed-models <id>,<id>.*--allow-all-models/s);
+});
+
+test('a deployment that ends with a link to a paused capacity says what the portal does not (D-012): a "Getting started" page with no Live URL means the capacity is paused, and what to do', () => {
+  const result = { portalUrl: 'https://app.fabric.microsoft.com/example', foundryEndpoint: 'https://a.services.ai.azure.com/api/projects/p', fuam: { modelName: 'FUAM_Core_SM', workspaceName: 'FUAM' } };
+  for (const options of [parse('--allow-all-models'), parse('--environment', 'team', '--allowed-models', MODEL)]) {
+    const text = summaryLines(options, result).join('\n');
+    assert.ok(text.includes(PAUSED_CAPACITY), 'the end of step 2 says it');
+    assert.ok(text.indexOf(PAUSED_CAPACITY) < text.indexOf('To update later'), 'before the lines about updating and removing');
+  }
+  assert.match(PAUSED_CAPACITY, /^If the link opens a "Getting started" page with no Live URL \(the Open button is greyed\), the Fabric capacity is paused: resume it in the Azure portal, then reload the page after one to two minutes \(the app was back 40 seconds and 1\.8 minutes after the capacity showed Active, in two tests\)\.$/);
 });
 
 // ---------- the scripts, as they are started ----------

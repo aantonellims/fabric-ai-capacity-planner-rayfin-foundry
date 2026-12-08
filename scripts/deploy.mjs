@@ -538,6 +538,10 @@ export function nextStepAfterProvision(options) {
 }
 
 // What the end of step 2 tells a person: where the app is, what it is connected to and what is left for them to do.
+// A capacity that is paused makes the app unreachable, and the portal then says nothing about the capacity (QA D-012): the page it opens has no address.
+export const PAUSED_CAPACITY = 'If the link opens a "Getting started" page with no Live URL (the Open button is greyed), the Fabric capacity is paused: resume it in the Azure portal, '
+  + 'then reload the page after one to two minutes (the app was back 40 seconds and 1.8 minutes after the capacity showed Active, in two tests).';
+
 export function summaryLines(options, result) {
   const flag = options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`;
   return [
@@ -552,6 +556,7 @@ export function summaryLines(options, result) {
       ? '  - Each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan for.'
       : '  - Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity\'s load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).',
     '  - The first message to the Advisor can take up to a minute (the agent loads its Skills); a role assignment made a moment ago can take a few minutes to reach Foundry.',
+    `  - ${PAUSED_CAPACITY}`,
     `\nTo update later, run this step again${flag ? ` with${flag}` : ''}; to remove everything this deployment created:\n  node scripts/teardown.mjs${flag} --yes`,
   ];
 }

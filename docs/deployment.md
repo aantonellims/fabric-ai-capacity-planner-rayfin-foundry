@@ -374,7 +374,7 @@ The deployment itself looks FUAM up where you name it, and does not change anyth
 
 ### The app is unreachable or loading fails with a capacity message
 
-A paused capacity makes the app unreachable (404). Resume it in the Azure portal. In a Microsoft-managed tenant an automation can suspend a capacity every night, so resume it before a demonstration. In the Fabric portal, the link printed at the end of the deployment then opens the app's "Getting started" page with no live address (**Live URL** shows a dash, **Open** is greyed) and no word about the capacity; a page that was already open keeps working until it reads something, then says that FUAM could not be reached and to check that its capacity is running. After the capacity showed Active, the page opened again within two minutes in two tests (by 45 seconds in one and by 1.8 minutes in the other, counted from the reload).
+A paused capacity makes the app unreachable (404). Resume it in the Azure portal. In a Microsoft-managed tenant an automation can suspend a capacity every night, so resume it before a demonstration. In the Fabric portal, the link printed at the end of the deployment then opens the app's "Getting started" page with no live address (**Live URL** shows a dash, **Open** is greyed) and no word about the capacity; a page that was already open keeps working until it reads something, then says that FUAM could not be reached and to check that its capacity is running. After the capacity showed Active, the page opened again within two minutes in two tests (by 40 seconds in one and by 1.8 minutes in the other, counted from the reload). The last message of the deployment, and the summary of the notebook, say this too.
 
 ### Several environments
 

@@ -1020,6 +1020,9 @@ def teardown_command(environment):
 
 
 BUILD_INFO_COMMIT = re.compile(r"""\bcommit\s*:\s*(['"`])([^'"`\r\n]*)\1""")
+# A capacity that is paused makes the app unreachable, and the portal then says nothing about it (QA D-012). The same sentence as scripts/deploy.mjs (a test keeps them equal).
+PAUSED_CAPACITY = ('If the link opens a "Getting started" page with no Live URL (the Open button is greyed), the Fabric capacity is paused: resume it in the Azure portal, '
+                   "then reload the page after one to two minutes (the app was back 40 seconds and 1.8 minutes after the capacity showed Active, in two tests).")
 
 
 def read_build_info(folder):
@@ -1074,6 +1077,7 @@ def summary_lines(p, facts, deploy_output, build=None):
     else:
         lines.append("Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity's load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).")
     lines.append("The first message to the Advisor can take up to a minute: the agent loads its Skills.")
+    lines.append(PAUSED_CAPACITY)
     closing = [index for index, line in enumerate(deploy_output) if line.startswith("Done.")]
     if closing:
         lines += ["", "What the deployment script reported at its end:"] + deploy_output[closing[-1]:]
