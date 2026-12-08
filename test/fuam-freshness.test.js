@@ -143,13 +143,22 @@ test('a capacity that FUAM holds no reading for is a warning that says so', asyn
 
 test('a reading that cannot be had is a warning, never a failure, and names the right that is missing', async () => {
   const ask = (answer) => freshness({ capacities: [{ id: CAP, name: 'Cap One' }], execute: executing(answer) });
+  const NAMED_SETTING = /"Semantic Model Execute Queries REST API" \(earlier "Dataset Execute Queries REST API"\) has to be on/;
   for (const status of [401, 403]) {
     const [data] = await ask(() => ({ status, json: { error: { code: 'PowerBINotAuthorizedException' } } }));
     assert.equal(data.status, 'warn');
     assert.match(data.detail, new RegExp(`could not be read \\(the Power BI API turned this account away \\(HTTP ${status}\\)\\)`));
     assert.match(data.fix, /needs the Build permission on FUAM_Core_SM \(read access alone is not enough\).*"Dataset Execute Queries REST API".*The deployment does not need this/s);
+    assert.match(data.fix, NAMED_SETTING);
   }
-  assert.match((await ask(() => ({ status: 404, json: {} })))[0].detail, /does not find the model for this account \(HTTP 404\)/);
+  // The same 404 is what the API answers for a model it does not find and for an account that has Read without Build (measured with a least-privilege deployer: Read gave 404, Build gave 200).
+  const notFound = (await ask(() => ({ status: 404, json: { error: { code: 'PowerBIEntityNotFound' } } })))[0];
+  assert.equal(notFound.status, 'warn');
+  assert.match(notFound.detail, /does not find the model for this account, or this account has no right to query it \(HTTP 404\)/);
+  assert.match(notFound.fix, /answers 404 both for a model it does not find and for an account that can read the model but not query it: Read alone gets the same 404, Build gets the answer/);
+  assert.match(notFound.fix, /Ask the owner of FUAM_Core_SM for the Build permission on it/);
+  assert.match(notFound.fix, NAMED_SETTING);
+  assert.match(notFound.fix, /If the account does have Build, check that the workspace and the model are the ones this line names\..*The deployment does not need this/s);
   assert.match((await ask(() => ({ status: 429, json: { error: { message: 'Too many requests' } } })))[0].detail, /answered HTTP 429 \(Too many requests\)/);
   assert.match((await ask(() => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); }))[0].detail, /did not answer \(ECONNRESET\)/);
   assert.match((await ask(() => { throw Object.assign(new Error('no token'), { code: 'NO_TOKEN' }); }))[0].detail, /no token for the Power BI API can be issued for this sign-in/);
