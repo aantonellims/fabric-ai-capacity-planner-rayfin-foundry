@@ -1,8 +1,8 @@
 // Runs a conversation against the deployed cu-planner-advisor agent the way the app does:
 // one Responses API call per model round, executing the agent's function calls with a mock app.
 // Uses your az login (audience https://ai.azure.com). Returns a structured transcript.
-import { execFileSync } from 'node:child_process';
 import { agentBase } from './agent-base.mjs';
+import { azToken } from './az-token.mjs';
 
 export const AGENT_BASE = agentBase();
 
@@ -10,13 +10,7 @@ let cachedToken = { value: '', at: 0 };
 function token() {
   // az tokens live about an hour; refresh every 30 minutes.
   if (!cachedToken.value || Date.now() - cachedToken.at > 30 * 60_000) {
-    cachedToken = {
-      value: execFileSync('az', ['account', 'get-access-token', '--resource', 'https://ai.azure.com', '--query', 'accessToken', '-o', 'tsv'], {
-        encoding: 'utf8',
-        shell: process.platform === 'win32',
-      }).trim(),
-      at: Date.now(),
-    };
+    cachedToken = { value: azToken('foundry'), at: Date.now() };
   }
   return cachedToken.value;
 }

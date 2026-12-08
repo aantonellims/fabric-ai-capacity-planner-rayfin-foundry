@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { INTERACTIVE_SMOOTHING_TIMEPOINTS, INTERACTIVE_TAIL_TIMEPOINTS } from '@/lib/planner/constants';
 import { defaultScenario } from '@/lib/planner/scenario';
 
-import { explainBorderline, explainInteractiveTail, explainThrottleStages } from './forecast';
+import { explainBorderline, explainInteractiveTail, explainThrottleStages, explainThrottlingRisk } from './forecast';
 import { KIND_LABEL, type Explanation } from './types';
 import { explainPolicyField } from './usage';
 
@@ -76,29 +76,43 @@ describe('the forecast precision control states the same error', () => {
 });
 
 describe('the interactive tail', () => {
-  it('is 4.5 timepoints: a load smoothed over the 10 timepoints of 5 minutes has (10 - 1) / 2 of its use still to come', () => {
+  it('is 5.5 timepoints: a load smoothed over the 10 timepoints of 5 minutes, the first tenth of an operation landing in the next timepoint, has (10 + 1) / 2 of its use still to come', () => {
     expect(INTERACTIVE_SMOOTHING_TIMEPOINTS).toBe(10);
-    expect(INTERACTIVE_TAIL_TIMEPOINTS).toBe(4.5);
+    expect(INTERACTIVE_TAIL_TIMEPOINTS).toBe(5.5);
   });
 
-  it('is stated with its figure, where it comes from, what Microsoft Learn does not say, and what to check it against', () => {
+  it('is stated with its figure, the fit it comes from, what Microsoft Learn does not say, and the reading that fitted worse', () => {
     const tip = explainInteractiveTail();
     complete(tip);
     const all = `${tip.source}\n${tip.how}\n${tip.note}`;
-    expect(all).toContain('4.5 timepoints');
-    expect(all).toContain('5.5');
+    expect(all).toContain('5.5 timepoints');
+    expect(all).toContain('(10 + 1) ÷ 2 = 5.5');
+    expect(all).toContain('(10 − 1) ÷ 2 = 4.5');
+    expect(all).toContain('5.5 ÷ 20 = 0.275');
+    expect(all).toContain('5.5 ÷ 120 = 0.0458');
     expect(all).toContain('minimum of five minutes');
     expect(all).toContain('does not say whether the first tenth');
     expect(all).toContain('InteractiveDelayPercentage');
     expect(all).toContain('InteractiveRejectionPercentage');
+    expect(all).toContain('two capacities of different size');
+    expect(all).toContain('at least 3 hours after the capacity last went over 100%');
+    expect(all).toContain('R² 0.99 or more');
+    expect(all).toContain('The other candidate, 4.5 (0.225 and 0.0375), fits worse');
+    expect(all).toContain('cannot tell the tail from the debt (R² 0.45 to 0.80)');
+    expect(all).not.toContain('keeps 4.5');
+    expect(all).not.toContain('one capacity it was run on');
   });
 
-  it('is part of what the throttling explanation says about how the planner counts', () => {
+  it('is part of what the throttling explanation says about how the planner counts, and of where the risk figure comes from', () => {
     const stages = explainThrottleStages();
     complete(stages);
-    expect(stages.note).toContain('4.5 timepoints');
-    expect(stages.note).toContain('its own reading of the rule');
+    expect(stages.note).toContain('5.5 timepoints');
+    expect(stages.note).toContain('its own reading of the rule, fitted on the delay and rejection levels FUAM records for two capacities');
+    expect(stages.note).not.toContain('4.5 timepoints');
     // A background operation's use repeats in each timepoint of the window: the sentence says that, not that all of it lands in the next hour.
     expect(stages.note).not.toContain('what it uses now is already scheduled into the next hour');
+    const risk = explainThrottlingRisk({ sku: 'F64', pDelay: 0.02, runs: 100 });
+    expect(risk.note).toContain('fitted on the throttling levels that FUAM records for two capacities');
+    expect(risk.note).not.toContain('the one capacity it was checked against');
   });
 });
