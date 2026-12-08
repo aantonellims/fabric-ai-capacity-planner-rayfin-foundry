@@ -6,6 +6,8 @@ import { explainConfidence, explainInteractiveTail, explainRaiseScore, explainSi
 import type { Explanation } from '@/lib/explain/types';
 import { explainPolicyField } from '@/lib/explain/usage';
 import { raiseOptions, scoreConfidence, type Confidence, type FactorState } from '@/lib/flow/confidence';
+import { agentProfileOf } from '@/lib/flow/workloads';
+import { measuredAgentSentences } from '@/lib/planner/agent-basis';
 import { formatPct } from '@/lib/planner/format';
 import type { PlanResult } from '@/lib/planner/plan';
 import type { Scenario } from '@/lib/planner/types';
@@ -34,6 +36,7 @@ export function AssumptionsCard({
 }) {
   const percentile = Math.round(scenario.policy.percentile * 100);
   const countsAgent = scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
+  const agentSentences = countsAgent ? measuredAgentSentences(agentProfileOf(scenario) ?? undefined) : [];
   // A pilot is only worth suggesting while there is something it would add.
   const suggestPilot = confidence ? confidence.next !== null : plan.confidence !== 'calibrated';
   const focus = plan.metrics.find((m) => m.sku === plan.focusSku) ?? plan.current;
@@ -120,6 +123,7 @@ export function AssumptionsCard({
             {countsAgent
               ? 'The data agent is billed per token as a background operation, so Fabric spreads its cost over 24 hours. The rates are on the Method tab.'
               : 'The data agent’s own token cost is not counted. A Fabric data agent bills its tokens to the capacity as well, usually far more than the DAX it writes: count it in step 4 if you use one.'}
+            {agentSentences.length > 0 ? ` ${agentSentences.join(' ')}` : ''}
             {countsAgent ? (
               <>
                 {' '}

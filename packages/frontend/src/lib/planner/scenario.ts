@@ -1,3 +1,4 @@
+import { normalizeAgentBasis, normalizeAgentSamples } from './agent-basis';
 import { presetHourly } from './baseline';
 import { AI_MARGIN, LIMITS, MATERIAL_SPIKE_SHARE_PCT, SKUS } from './constants';
 import { DAX_TAIL, MAX_RLS_EXTRA_PCT, daxFromMean } from './dax-cost';
@@ -311,6 +312,10 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
     // A cost the file does not give stays empty (zero): the planner does not fill it in.
     const median = num(value.daxCuMedian, 0, 0, 1e6);
     const rlsExtraPct = typeof value.rlsExtraPct === 'number' ? num(value.rlsExtraPct, 0, 0, MAX_RLS_EXTRA_PCT) : undefined;
+    const agentCuSeconds = agentCuSecondsOf(value);
+    // What the agent's cost rests on counts only while the file's own figure is the one it gave.
+    const agentBasis = normalizeAgentBasis(value.agentBasis, agentCuSeconds);
+    const agentSamples = normalizeAgentSamples(value.agentSamples, agentCuSeconds);
     return {
       kind: 'parametric',
       id,
@@ -319,7 +324,9 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
       daxCuMedian: median,
       daxCuP95: Math.max(median, num(value.daxCuP95, median * DAX_TAIL, 0, 1e7)),
       ...(rlsExtraPct !== undefined ? { rlsExtraPct } : {}),
-      agentCuSeconds: agentCuSecondsOf(value),
+      agentCuSeconds,
+      ...(agentSamples ? { agentSamples } : {}),
+      ...(agentBasis ? { agentBasis } : {}),
     };
   }
   return null;
@@ -347,11 +354,14 @@ function profileLimitError(profiles: readonly unknown[]): string | null {
   }
   let measured = 0;
   for (const item of profiles) {
-    if (!isRecord(item) || !Array.isArray(item.samples)) continue;
-    if (item.samples.length > LIMITS.maxProfileSamples) {
+    if (!isRecord(item)) continue;
+    // The measured questions of a pilot, or the questions a measurement of the data agent was made from.
+    const questions = Array.isArray(item.samples) ? item.samples : Array.isArray(item.agentSamples) ? item.agentSamples : null;
+    if (questions === null) continue;
+    if (questions.length > LIMITS.maxProfileSamples) {
       return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
     }
-    measured += item.samples.length;
+    measured += questions.length;
     if (measured > LIMITS.maxScenarioSamples) {
       return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
     }

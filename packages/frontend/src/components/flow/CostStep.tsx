@@ -2,6 +2,7 @@ import { LoaderCircle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { Explain, InfoTip } from '@/components/Explain';
+import { AgentMeasurement, type MeasurementApi } from '@/components/flow/AgentMeasurement';
 import { FailureNotice, RetryButton, WaitingFor } from '@/components/flow/FlowCard';
 import { TestQuerySettings } from '@/components/flow/TestQuerySettings';
 import { Badge, Button, Checkbox, NumberField, RadioList, Segmented, SelectField, type Tone } from '@/components/ui';
@@ -43,6 +44,8 @@ import {
   explainWithoutUser,
   explainXmla,
   historyLine,
+  measuredDaxLine,
+  measuredDetail,
   overDays,
   p95Missing,
   seenIn,
@@ -51,14 +54,16 @@ import { explainPilotQuestions } from '@/lib/explain/pilot';
 import { countText, cuText, dayText, percent, plural, totalText, utcDayText } from '@/lib/explain/text';
 import type { Explanation } from '@/lib/explain/types';
 import { crossCheckOfPlan } from '@/lib/flow/cost-checks';
+import { FIRM_AGENT_QUESTIONS } from '@/lib/flow/confidence';
 import type { DaxSource } from '@/lib/flow/evidence';
 import { availableBases, daxUsable, MIN_QUERIES, type AgentUse, type Burst, type Calibration, type CostBasis } from '@/lib/flow/history';
 import type { ModelChoice } from '@/lib/flow/models';
 import { modelProfileId } from '@/lib/flow/workloads';
+import { measuredAgentOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, daxMean, rlsFactor } from '@/lib/planner/dax-cost';
 import { formatInt, formatPrecision } from '@/lib/planner/format';
 import { tokenCuSeconds } from '@/lib/planner/profiles';
-import type { CostProfile, ParametricProfile } from '@/lib/planner/types';
+import type { AgentMeasured, CostProfile, ParametricProfile } from '@/lib/planner/types';
 
 type CostFlow = Pick<
   FlowApi,
@@ -473,7 +478,7 @@ function CostBasisChooser({
   /** The figure the plan holds, or null when it holds test queries, your questions, a number the admin typed, or nothing. */
   selected: CostBasis | null;
   /** What the plan holds instead of the history, for the line under the choice. */
-  outside: 'test queries' | 'your questions' | 'your number' | 'nothing' | null;
+  outside: 'test queries' | 'your questions' | 'your number' | 'your measurement' | 'nothing' | null;
   onChoose: (basis: CostBasis) => void;
 }) {
   const options = availableBases(dax);
@@ -596,6 +601,12 @@ function QueryCostCard({ model, named, profile, calibration, everyDay, security,
     tone = 'neutral';
     badge = 'Your number';
     text = 'Typed by you.';
+  } else if (kind === 'measurement') {
+    const set = measuredDaxOf(profile);
+    const measured = measuredAgentOf(profile);
+    tone = measured && measured.questions >= FIRM_AGENT_QUESTIONS ? 'success' : 'warning';
+    badge = tone === 'success' ? 'Measured' : 'Few questions';
+    text = set && measured ? measuredDaxLine(measured, set) : 'Set by your measurement of the data agent.';
   } else if (historyStatus === 'reading') {
     badge = 'Reading';
     text = 'Reading what this model’s queries cost…';
@@ -620,6 +631,7 @@ function QueryCostCard({ model, named, profile, calibration, everyDay, security,
     thin: source?.kind === 'history' && source.thin,
     source: dataSource,
     questions: source?.kind === 'probes' && source.quality?.questions !== undefined,
+    ...(kind === 'measurement' && measuredAgentOf(profile) ? { measurement: { questions: measuredAgentOf(profile)!.questions, measuredOn: measuredAgentOf(profile)!.measuredOn } } : {}),
   });
 
   return (
@@ -642,7 +654,7 @@ function QueryCostCard({ model, named, profile, calibration, everyDay, security,
           dax={dax}
           days={days}
           selected={source?.kind === 'history' ? source.basis : null}
-          outside={kind === 'probes' ? (source?.kind === 'probes' && source.quality?.questions ? 'your questions' : 'test queries') : kind === 'own' ? 'your number' : kind === 'none' ? 'nothing' : null}
+          outside={kind === 'probes' ? (source?.kind === 'probes' && source.quality?.questions ? 'your questions' : 'test queries') : kind === 'own' ? 'your number' : kind === 'measurement' ? 'your measurement' : kind === 'none' ? 'nothing' : null}
           onChoose={(basis) => flow.chooseHistory({ modelId: model.id, basis })}
         />
       ) : null}
@@ -686,6 +698,8 @@ export interface AgentCostValue {
   counted: boolean;
   /** CU seconds per question, or null when a pilot's measured questions stand in for it. */
   cuSeconds: number | null;
+  /** The measurement the figure rests on, while the plan still holds the figure it gave. */
+  measured?: AgentMeasured | null;
 }
 
 interface AgentReference {
@@ -702,8 +716,8 @@ interface AgentTokens {
   output: number;
 }
 
-/** Where the cost of a data agent question comes from: the tokens it uses, or the data agents the capacity already runs. */
-type AgentBasis = 'tokens' | 'agents';
+/** Where the cost of a data agent question comes from: a measurement of the agent, the tokens it uses, or the data agents the capacity already runs. */
+type AgentBasis = 'measured' | 'tokens' | 'agents';
 
 /** The plan holds whole CU seconds for a question, so the basis it rests on is told from its number to within half of one. */
 const AGENT_TOLERANCE = 0.5;
@@ -733,12 +747,15 @@ function AgentCostSection({
   agent,
   reference,
   pilot,
+  measurement,
   onChange,
 }: {
   agent: AgentCostValue;
   reference: AgentReference | null;
   /** The measured questions of a pilot, when the plan rests on one. */
   pilot: { questions: number; withAgent: boolean } | null;
+  /** What the admin can do with a measurement of the agent. */
+  measurement: MeasurementApi;
   onChange: (change: { counted?: boolean; cuSeconds?: number }) => void;
 }) {
   // Nothing is assumed: the tokens start empty, and a cost that is not set yet blocks the forecast until it is.
@@ -747,9 +764,11 @@ function AgentCostSection({
   const summary = reference?.summary ?? null;
   const capacity = summary !== null && summary.sufficiency !== 'none' && summary.cuSeconds !== null ? Math.round(summary.cuSeconds) : null;
   const held = agent.cuSeconds;
+  const measured = agent.measured ?? null;
   // What the plan rests on follows from the number it holds, as for the DAX cost: a number typed by the admin is neither.
   let basis: AgentBasis | null = null;
-  if (held !== null && Math.abs(held - fromTokens) <= AGENT_TOLERANCE) basis = 'tokens';
+  if (measured !== null) basis = 'measured';
+  else if (held !== null && Math.abs(held - fromTokens) <= AGENT_TOLERANCE) basis = 'tokens';
   else if (held !== null && capacity !== null && Math.abs(held - capacity) <= AGENT_TOLERANCE) basis = 'agents';
 
   const editTokens = (change: Partial<AgentTokens>) => {
@@ -760,6 +779,7 @@ function AgentCostSection({
 
   const options: { value: AgentBasis; label: string }[] = [{ value: 'tokens', label: fromTokens > 0 ? `Tokens · ${formatInt(fromTokens)}` : 'Tokens' }];
   if (capacity !== null) options.push({ value: 'agents', label: `This capacity’s agents · ${formatInt(capacity)}` });
+  if (measured !== null) options.unshift({ value: 'measured', label: `Measured · ${formatInt(Math.round(measured.cuSeconds))}` });
 
   let tone: Tone = 'neutral';
   let badge = 'Your number';
@@ -767,7 +787,12 @@ function AgentCostSection({
   if (held !== null && held <= 0) {
     tone = 'warning';
     badge = 'Not set';
-    text = 'Not set yet. Give the tokens a question uses, take this capacity’s agents, or type it.';
+    text = 'Not set yet. Measure the agent and load the file, give the tokens a question uses, take this capacity’s agents, or type it.';
+  } else if (basis === 'measured' && measured) {
+    const firm = measured.questions >= FIRM_AGENT_QUESTIONS;
+    tone = firm ? 'success' : 'warning';
+    badge = firm ? 'Measured' : 'Few questions';
+    text = measuredDetail(measured);
   } else if (basis === 'tokens') {
     tone = 'neutral';
     badge = 'Your estimate';
@@ -806,7 +831,7 @@ function AgentCostSection({
             max={10_000_000}
             value={agent.cuSeconds}
             onChange={(cuSeconds) => onChange({ cuSeconds })}
-            info={explainAgentCost({ basis, cuSeconds: agent.cuSeconds, tokens, summary, days: reference?.days })}
+            info={explainAgentCost({ basis, cuSeconds: agent.cuSeconds, tokens, summary, days: reference?.days, measured })}
           />
           <div data-explains="" className="flex flex-wrap items-center gap-200">
             <Badge tone={tone}>{badge}</Badge>
@@ -815,11 +840,13 @@ function AgentCostSection({
             </span>
           </div>
 
+          <AgentMeasurement measured={measured} api={measurement} />
+
           <Segmented
             legend="Estimate with"
             value={basis ?? 'none'}
             onChange={(next) => {
-              if (next !== 'none') onChange({ cuSeconds: next === 'agents' && capacity !== null ? capacity : fromTokens });
+              if (next === 'tokens' || next === 'agents') onChange({ cuSeconds: next === 'agents' && capacity !== null ? capacity : fromTokens });
             }}
             options={options}
             info={explainAgentBasis({ tokensCuSeconds: fromTokens, summary: capacity !== null ? summary : null, days: reference?.days ?? 14 })}
@@ -1013,6 +1040,7 @@ export function CostStep({
   testSettings,
   onTestSettingsChange,
   onAgentChange,
+  measurement,
   onProbe,
   onPilot,
   advisorBusy,
@@ -1027,6 +1055,8 @@ export function CostStep({
   testSettings: ProbeSettings;
   onTestSettingsChange: (settings: ProbeSettings) => void;
   onAgentChange: (change: { counted?: boolean; cuSeconds?: number }) => void;
+  /** What the admin can do with a measurement of the data agent. */
+  measurement: MeasurementApi;
   /** Asks the advisor to measure the DAX cost of this model with test queries. */
   onProbe: (model: ModelChoice) => void;
   /** Opens the Calibrate tab, where the admin gives their own questions to measure. */
@@ -1146,7 +1176,7 @@ export function CostStep({
         ) : null}
       </MeasureActions>
 
-      <AgentCostSection agent={agent} reference={reference} pilot={pilot} onChange={onAgentChange} />
+      <AgentCostSection agent={agent} reference={reference} pilot={pilot} measurement={measurement} onChange={onAgentChange} />
     </>
   );
 }
@@ -1160,6 +1190,7 @@ export function ByHandCost({
   profiles,
   usedProfileIds,
   agent,
+  measurement,
   onProfileChange,
   onAgentChange,
   onPilot,
@@ -1168,6 +1199,8 @@ export function ByHandCost({
   /** The profiles the plan's workloads use. */
   usedProfileIds: string[];
   agent: AgentCostValue;
+  /** What the admin can do with a measurement of the data agent. */
+  measurement: MeasurementApi;
   onProfileChange: (profileId: string, change: { mean?: number; queriesPerQuestion?: number }) => void;
   onAgentChange: (change: { counted?: boolean; cuSeconds?: number }) => void;
   onPilot: () => void;
@@ -1194,6 +1227,14 @@ export function ByHandCost({
               onMean={(mean) => onProfileChange(profile.id, { mean })}
               onQueries={(queriesPerQuestion) => onProfileChange(profile.id, { queriesPerQuestion })}
             />
+            {measuredDaxOf(profile) && measuredAgentOf(profile) ? (
+              <div data-explains="" className="flex items-start gap-100">
+                <p className="min-w-0 flex-1 text-200 leading-300 text-muted-foreground">{measuredDaxLine(measuredAgentOf(profile)!, measuredDaxOf(profile)!)}</p>
+                <InfoTip
+                  tip={explainQueryCost({ kind: 'measurement', days: 14, measurement: { questions: measuredAgentOf(profile)!.questions, measuredOn: measuredAgentOf(profile)!.measuredOn } })}
+                />
+              </div>
+            ) : null}
           </fieldset>
         ) : (
           <p key={profile.id} role="note" className="rounded-lg bg-accent px-300 py-200 text-200 leading-300 text-accent-foreground">
@@ -1201,7 +1242,7 @@ export function ByHandCost({
           </p>
         )
       )}
-      <AgentCostSection agent={agent} reference={null} pilot={pilot} onChange={onAgentChange} />
+      <AgentCostSection agent={agent} reference={null} pilot={pilot} measurement={measurement} onChange={onAgentChange} />
       <div className="flex flex-col gap-200 border-t border-border pt-300">
         <div>
           <Button size="sm" onClick={onPilot}>

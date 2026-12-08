@@ -265,6 +265,32 @@ export function TextField({
   );
 }
 
+/** A day, as `YYYY-MM-DD`: the empty string when none is chosen. `max` is the last day that can be chosen. */
+export function DateField({
+  label,
+  hint,
+  value,
+  onChange,
+  max,
+  className,
+  info,
+}: {
+  label: ReactNode;
+  hint?: ReactNode;
+  value: string;
+  onChange: (value: string) => void;
+  max?: string;
+  className?: string;
+  info?: Explanation;
+}) {
+  const id = useId();
+  return (
+    <Field label={label} hint={hint} htmlFor={id} className={className} info={info}>
+      <input id={id} type="date" className={controlClass} value={value} max={max} onChange={(event) => onChange(event.target.value)} />
+    </Field>
+  );
+}
+
 export function SelectField<T extends string | number>({
   label,
   hint,

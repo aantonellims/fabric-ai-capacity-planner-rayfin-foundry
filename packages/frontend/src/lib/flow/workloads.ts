@@ -3,10 +3,11 @@
  * each with a cost profile of its own (the DAX cost differs by model, the data agent's does not). The
  * workloads the flow makes are told apart by their id, so anything the admin added by hand is left alone.
  */
+import { agentBasisOf } from '@/lib/planner/agent-basis';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { UNMEASURED_NAME } from '@/lib/planner/profiles';
 import { STARTER_PROFILE_ID, defaultWorkload, unmeasuredProfile } from '@/lib/planner/scenario';
-import type { ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
+import type { AgentBasis, ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
 
 const WORKLOAD_PREFIX = 'wl-model-';
 const PROFILE_PREFIX = 'profile-model-';
@@ -26,9 +27,42 @@ export function agentCostOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>):
   return { counted: counting.length > 0, cuSeconds: profile?.kind === 'parametric' ? profile.agentCuSeconds : null };
 }
 
+/** The profile the plan's data agent figure is read from: the one of the first workload that counts it (or the first workload), when it holds a figure per question and not a pilot's measured ones. */
+export function agentProfileOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): ParametricProfile | null {
+  const counting = scenario.workloads.filter((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
+  const profileId = (counting[0] ?? scenario.workloads[0])?.profileId;
+  const profile = scenario.profiles.find((p) => p.id === profileId) ?? scenario.profiles[0];
+  return profile?.kind === 'parametric' ? profile : null;
+}
+
+/** The measurement the plan's agent cost rests on, while the plan still holds the figure it gave. */
+export function agentBasisInPlan(scenario: Pick<Scenario, 'workloads' | 'profiles'>): AgentBasis | null {
+  return agentBasisOf(agentProfileOf(scenario) ?? undefined);
+}
+
+/** The data agent's figure on a profile, with the questions it was made from and its basis: what a profile added later is given. */
+export type AgentPart = Pick<ParametricProfile, 'agentCuSeconds'> & Partial<Pick<ParametricProfile, 'agentSamples' | 'agentBasis'>>;
+
+function agentPartOf(profile: ParametricProfile): AgentPart {
+  return {
+    agentCuSeconds: profile.agentCuSeconds,
+    ...(profile.agentSamples ? { agentSamples: profile.agentSamples } : {}),
+    ...(profile.agentBasis ? { agentBasis: profile.agentBasis } : {}),
+  };
+}
+
+/** A profile with another figure for the agent's cost: a number somebody gave, so a measurement it held is gone. */
+function withAgentFigure(profile: ParametricProfile, cuSeconds: number): ParametricProfile {
+  const copy: ParametricProfile = { ...profile, agentCuSeconds: cuSeconds };
+  delete copy.agentBasis;
+  delete copy.agentSamples;
+  return copy;
+}
+
 /**
  * The scenario with the data agent's tokens counted (or not) for every workload, and what a question costs in
- * tokens set on every cost profile of the starter kind.
+ * tokens set on every cost profile of the starter kind. A figure given here is a number somebody typed or worked out:
+ * the measurement the plan held, if any, is gone.
  */
 export function withAgentCost(scenario: Scenario, change: { counted?: boolean; cuSeconds?: number }): Scenario {
   const { counted, cuSeconds } = change;
@@ -38,7 +72,7 @@ export function withAgentCost(scenario: Scenario, change: { counted?: boolean; c
       counted === undefined
         ? scenario.workloads
         : scenario.workloads.map((w) => ({ ...w, mode: counted ? ('data-agent' as const) : w.mode, agentOnThisCapacity: counted })),
-    profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds: cuSeconds } : p)),
+    profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? withAgentFigure(p, cuSeconds) : p)),
   };
 }
 
@@ -53,7 +87,7 @@ export function withHandStarter(scenario: Scenario): Scenario {
   return {
     ...counted,
     profiles: counted.profiles.map((p) =>
-      p.id === STARTER_PROFILE_ID && p.kind === 'parametric' ? { ...p, name: UNMEASURED_NAME, ...daxFromMean(0), agentCuSeconds: 0 } : p
+      p.id === STARTER_PROFILE_ID && p.kind === 'parametric' ? { ...withAgentFigure(p, 0), name: UNMEASURED_NAME, ...daxFromMean(0) } : p
     ),
   };
 }
@@ -91,6 +125,7 @@ export function withModelWorkloads(
   const existing = new Map(scenario.workloads.filter(isModelWorkload).map((w) => [w.id, w]));
   const chosen = new Set(models.map((model) => modelWorkloadId(model.id)));
   const agent = scenario.workloads.some(isModelWorkload) ? agentCostOf(scenario) : { counted: false, cuSeconds: null };
+  const agentProfile = scenario.workloads.some(isModelWorkload) ? agentProfileOf(scenario) : null;
   const forModels: Workload[] = models.map((model) => {
     const id = modelWorkloadId(model.id);
     const known = existing.get(id);
@@ -121,7 +156,7 @@ export function withModelWorkloads(
   );
 
   const have = new Set(profiles.map((p) => p.id));
-  const first = agent.cuSeconds === null ? base : { ...base, agentCuSeconds: agent.cuSeconds };
+  const first = agentProfile === null ? base : { ...base, ...agentPartOf(agentProfile) };
   for (const model of models) {
     const id = modelProfileId(model.id);
     if (!have.has(id) && used.has(id)) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { modelWorkloadId } from '@/lib/flow/workloads';
+import { withMeasurementFile, withTypedMeasurement } from '@/lib/planner/agent-cost';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { defaultScenario, defaultWorkload } from '@/lib/planner/scenario';
 import type { EmpiricalProfile, Scenario } from '@/lib/planner/types';
@@ -312,6 +313,39 @@ describe('get_scenario', () => {
     expect(await costOf({ ...first, rlsExtraPct: 25 })).toMatchObject({ kind: 'set', rlsExtraPct: 25 });
     expect(await costOf({ ...first, rlsExtraPct: 0 })).toMatchObject({ rlsExtraPct: 0 });
     expect(await costOf(first)).not.toHaveProperty('rlsExtraPct');
+  });
+
+  it('says when the data agent’s cost is a measurement: of how many questions, when, with what and of which agent, and that the DAX is the measurement’s too', async () => {
+    const scenario = smallScenario();
+    const measured = withMeasurementFile(scenario, {
+      questions: 10,
+      measuredOn: '2026-12-08',
+      agentName: 'Contoso orders agent',
+      agentCuSeconds: 909,
+      agentSamples: [400, 1000, 1250, 60, 1300, 900, 1100, 880, 1500, 700],
+      precisionPct: 11.6,
+      meanBillingRows: 2,
+      meanDaxQueries: 1.4,
+      daxQueries: 14,
+      daxCuSecondsTotal: 10,
+      daxCuPerQuery: 10 / 14,
+    }).scenario;
+    const costOf = async (plan: Scenario) => ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: { cost: Record<string, unknown> }[] }).workloads[0].cost;
+    expect(await costOf(measured)).toMatchObject({
+      kind: 'set',
+      queriesPerQuestion: 1.4,
+      agentCuSeconds: 909,
+      agentMeasurement: { entry: 'file', questions: 10, measuredOn: '2026-12-08', method: 'script', agentName: 'Contoso orders agent', precisionPct: 11.6, billingRows: 2, daxFromMeasurement: true },
+    });
+    // A figure typed with its basis has no agent and no spread to give.
+    const typed = withTypedMeasurement(scenario, { cuSeconds: 1200, questions: 12, measuredOn: '2026-12-01', method: 'capacity-metrics' });
+    const typedCost = await costOf(typed);
+    expect(typedCost).toMatchObject({ agentCuSeconds: 1200, agentMeasurement: { entry: 'typed', questions: 12, method: 'capacity-metrics', daxFromMeasurement: false } });
+    expect(typedCost.agentMeasurement).not.toHaveProperty('agentName');
+    // Once the figure is another number, nothing of it is said.
+    const edited = { ...measured, profiles: measured.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds: 2000 } : p)) };
+    expect(await costOf(edited)).not.toHaveProperty('agentMeasurement');
+    expect(await costOf(scenario)).not.toHaveProperty('agentMeasurement');
   });
 
   it('summarises measured pilot data per query', async () => {

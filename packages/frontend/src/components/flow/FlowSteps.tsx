@@ -1,5 +1,6 @@
 import { CapacityStep } from '@/components/flow/CapacityStep';
 import { ByHandCost, CostStep } from '@/components/flow/CostStep';
+import type { MeasurementApi } from '@/components/flow/AgentMeasurement';
 import { FlowCard, type FlowStatus } from '@/components/flow/FlowCard';
 import { ModelStep } from '@/components/flow/ModelStep';
 import { UsageStep } from '@/components/flow/UsageStep';
@@ -11,7 +12,7 @@ import type { ProbeSettings } from '@/lib/advisor/probe-settings';
 import { daxUsable } from '@/lib/flow/history';
 import { marginNote } from '@/lib/flow/cost-checks';
 import type { ModelChoice } from '@/lib/flow/models';
-import { agentCostOf } from '@/lib/flow/workloads';
+import { agentBasisInPlan, agentCostOf } from '@/lib/flow/workloads';
 import type { Baseline, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
 
 export interface FlowStepsProps {
@@ -27,6 +28,8 @@ export interface FlowStepsProps {
   onProfileChange: (profileId: string, change: { mean?: number; queriesPerQuestion?: number }) => void;
   /** The admin counts the data agent's own cost, or says what a question of it costs. */
   onAgentChange: (change: { counted?: boolean; cuSeconds?: number }) => void;
+  /** The admin loads a measurement of the data agent, types a measured figure, or removes the measurement. */
+  measurement: MeasurementApi;
   /** The admin edits the load of the capacity by hand. */
   onBaselineChange: (baseline: Baseline) => void;
   /** The load the admin last imported from Fabric, as the plan received it. */
@@ -82,6 +85,7 @@ export function FlowSteps({
   onMarginChange,
   onProfileChange,
   onAgentChange,
+  measurement,
   onBaselineChange,
   lastImport,
   otherLoadSummary,
@@ -97,7 +101,7 @@ export function FlowSteps({
   const byHand = flow.selected.length === 0 && (flow.acks.capacity || flow.acks.usage || flow.acks.cost);
   const [modelStatus, loadStatus, usageStatus, costStatus] = statuses(flow, byHand);
   const { workloads, profiles } = scenario;
-  const agent = agentCostOf(scenario);
+  const agent = { ...agentCostOf(scenario), measured: agentBasisInPlan(scenario) };
 
   return (
     <>
@@ -130,6 +134,7 @@ export function FlowSteps({
             profiles={profiles}
             usedProfileIds={workloads.map((w) => w.profileId)}
             agent={agent}
+            measurement={measurement}
             onProfileChange={onProfileChange}
             onAgentChange={onAgentChange}
             onPilot={onPilot}
@@ -143,6 +148,7 @@ export function FlowSteps({
             testSettings={testSettings}
             onTestSettingsChange={onTestSettingsChange}
             onAgentChange={onAgentChange}
+            measurement={measurement}
             onProbe={onProbe}
             onPilot={onPilot}
             advisorBusy={advisorBusy}

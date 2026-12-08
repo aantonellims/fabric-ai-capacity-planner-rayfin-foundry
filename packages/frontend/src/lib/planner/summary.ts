@@ -1,6 +1,8 @@
 import { DISCLAIMER_TEXT } from '@/lib/disclaimer';
 import { scoreConfidence, type Confidence } from '@/lib/flow/confidence';
+import { agentProfileOf } from '@/lib/flow/workloads';
 
+import { measuredAgentSentences } from './agent-basis';
 import { describeBaselineSpikes } from './baseline-note';
 import { describeBorderline, forecastErrorPts } from './borderline';
 import { PEAK_NOISE_PCT_AT_100_DAYS, peakNoisePts, percentileNoiseFactor } from './constants';
@@ -70,6 +72,7 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
   }
 
   const countsAgent = scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
+  const agentSentences = countsAgent ? measuredAgentSentences(agentProfileOf(scenario) ?? undefined) : [];
   lines.push(
     '## What the AI workload adds',
     `- Questions per day: ${formatInt(added.dailyQuestions)} (${formatInt(dailyQuestions(scenario))} planned)`,
@@ -79,6 +82,7 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
     countsAgent
       ? `- Average load: ${formatCu(added.averageCu)} CU, of which the data agent ${formatCu(added.backgroundAverageCu)} CU (background, smoothed over 24 h) and DAX queries ${formatCu(added.interactiveAverageCu)} CU (interactive)`
       : `- Average load: ${formatCu(added.averageCu)} CU from DAX queries (interactive). The data agent's own token cost is not counted.`,
+    ...agentSentences.map((sentence) => `- ${sentence}`),
     `- P${percentile} peak of the AI load alone: ${formatCu(added.peakCu)} CU`,
     ''
   );

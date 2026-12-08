@@ -93,6 +93,13 @@ export type AgentEvidence =
   | { kind: 'history'; requests: number; agents: number; thin: boolean }
   /** `withAgent` is false when no question of the pilot has a data agent cost. */
   | { kind: 'pilot'; questions: number; withAgent: boolean }
+  /**
+   * Measured: the agent's own cost per question rests on questions asked of the agent, in a file the measure script wrote
+   * (`file`) or a figure typed with how many questions it is the mean of and when (`typed`). `precisionPct` is how far the mean
+   * can be from another run's, in percent of it (the standard error): known from the questions of a file, not from a typed
+   * figure. `ageDays` is how old the measurement is.
+   */
+  | { kind: 'measured'; entry: 'file' | 'typed'; questions: number; precisionPct: number | null; ageDays: number | null }
   /** Counted, and nobody measured or typed what it costs: the planner never guesses it. */
   | { kind: 'none' }
   | { kind: 'own' };
@@ -110,6 +117,11 @@ export type DaxEvidence =
   /** Measured with test queries; `quality` says how many, how steady and how well they spread over the model, when it is known. */
   | { kind: 'probes'; quality?: ProbeQuality }
   | { kind: 'pilot'; questions: number }
+  /**
+   * The cost of a query is what the questions of a measurement of the data agent ran: the file's DAX, set on the model's
+   * cost, measured on the capacity events as the agent asked them, one person at a time.
+   */
+  | { kind: 'measurement'; questions: number }
   /** Not measured, and not typed: the planner never guesses what a query costs, so the forecast waits for it. */
   | { kind: 'none' }
   | { kind: 'own' };
@@ -118,6 +130,8 @@ export type DaxEvidence =
 export const FIRM_AGENT_REQUESTS = 100;
 /** A pilot with fewer questions than this is only indicative (the Calibrate tab warns at the same number). */
 export const FIRM_PILOT_QUESTIONS = 30;
+/** A measurement of the data agent is held to the same bar as a pilot: from this many questions it is firm. */
+export const FIRM_AGENT_QUESTIONS = FIRM_PILOT_QUESTIONS;
 /** A reading shorter than this many days misses a normal week. */
 export const MIN_LOAD_DAYS = 7;
 
@@ -195,6 +209,18 @@ function agentFactor(agent: AgentEvidence): FactorBase {
         return { key: 'agent', label, state: 'fair', text: `Measured in a pilot, but on only ${plural(agent.questions, 'question', 'questions')}.` };
       }
       return { key: 'agent', label, state: 'good', text: `Measured in a pilot with real users: ${plural(agent.questions, 'question', 'questions')}.` };
+    case 'measured': {
+      const raw = rawMeasured(agent);
+      const spread = agent.precisionPct === null ? 'Its spread is not known.' : `The mean is good to about ${agent.precisionPct < 10 ? agent.precisionPct.toFixed(1) : Math.round(agent.precisionPct)}% (one standard error).`;
+      const how = agent.entry === 'file' ? ' They were asked one at a time, by one person, so many users at once and row-level security are not in them.' : '';
+      const old = agent.ageDays !== null && agent.ageDays >= DAYS_PER_MONTH ? ` It is ${monthsText(agent.ageDays)} old: instructions, examples and models change what a question costs.` : '';
+      return {
+        key: 'agent',
+        label,
+        state: stateOfRaw(raw),
+        text: `Measured on ${plural(agent.questions, 'question', 'questions')}${agent.entry === 'typed' ? ', typed with how it was measured' : ' asked of the agent'}. ${spread}${how}${old}`,
+      };
+    }
     case 'none':
       return {
         key: 'agent',
@@ -309,6 +335,13 @@ function baseDaxFactor(dax: DaxEvidence, source: BaselineSourceId, testQueries: 
         return { key: 'dax', label, state: 'fair', text: `Measured in a pilot, but on only ${plural(dax.questions, 'question', 'questions')}.` };
       }
       return { key: 'dax', label, state: 'good', text: 'Measured in a pilot with real users.' };
+    case 'measurement':
+      return {
+        key: 'dax',
+        label,
+        state: stateOfRaw(rawMeasurementDax(dax.questions)),
+        text: `Measured on the ${plural(dax.questions, 'question', 'questions')} of a measurement of the data agent: the DAX queries it ran, one at a time, by one person. Security and many users at once are not in them.`,
+      };
     case 'none':
       return {
         key: 'dax',
@@ -380,6 +413,15 @@ function rawLoad(load: LoadEvidence): number {
   return raw;
 }
 
+/**
+ * The score of a DAX cost that a measurement of the data agent set: how many questions ran the queries, on the scale the admin's
+ * own questions are scored by (4 questions nothing, a firm number of them full), with the same ceiling: one person, one at a
+ * time, on a warm model, so what the queries cost at many users at once and under row-level security is not measured.
+ */
+function rawMeasurementDax(questions: number): number {
+  return 40 + 45 * clamp(Math.log2(Math.max(questions, 1) / 4) / Math.log2(FIRM_AGENT_QUESTIONS / 4), 0, 1);
+}
+
 function rawDax(dax: DaxEvidence, rlsExtraPct: number): number {
   let raw: number;
   switch (dax.kind) {
@@ -399,6 +441,9 @@ function rawDax(dax: DaxEvidence, rlsExtraPct: number): number {
     case 'pilot':
       raw = 60 + 35 * Math.min(1, dax.questions / FIRM_PILOT_QUESTIONS);
       break;
+    case 'measurement':
+      raw = rawMeasurementDax(dax.questions);
+      break;
     case 'none':
       raw = 0;
       break;
@@ -410,6 +455,36 @@ function rawDax(dax: DaxEvidence, rlsExtraPct: number): number {
   return dax.kind !== 'pilot' && rlsExtraPct > 0 ? raw - 8 : raw;
 }
 
+/** The state a raw score belongs to: the bands of `BAND`. */
+function stateOfRaw(raw: number): FactorState {
+  return raw >= BAND.good[0] ? 'good' : raw >= BAND.fair[0] ? 'fair' : 'weak';
+}
+
+const DAYS_PER_MONTH = 30;
+const monthsText = (ageDays: number) => {
+  const months = Math.floor(ageDays / DAYS_PER_MONTH);
+  return `${months} ${months === 1 ? 'month' : 'months'}`;
+};
+/** An old measurement counts a little less: instructions, examples and models change what a question costs, and nothing says how fast. Two points a month, at most ten. */
+const AGE_PENALTY_PER_MONTH = 2;
+const AGE_PENALTY_CAP = 10;
+/** From this age a measurement is worth doing again, and the next step says so: three months. */
+const STALE_MEASUREMENT_DAYS = 3 * DAYS_PER_MONTH;
+/** An average this far from steady (the standard error, in percent of it) is not firm whatever the number of questions. */
+const LOOSE_PRECISION_PCT = 25;
+
+/**
+ * The score of a measured agent cost, from the figures: how many questions (30 questions, the bar a pilot is held to, reach 80;
+ * twice that is full; one is 30 and a few are not a measurement), how steady their average was (the same scale as the test queries:
+ * 5% is full, 40% and over nothing; a figure that was typed has no spread to show, which counts as the middle) and how old it is.
+ */
+function rawMeasured(agent: Extract<AgentEvidence, { kind: 'measured' }>): number {
+  const count = clamp(Math.log2(Math.max(agent.questions, 1)) / Math.log2(2 * FIRM_AGENT_QUESTIONS), 0, 1);
+  const steady = agent.precisionPct === null ? 0.5 : clamp((40 - agent.precisionPct) / 35, 0, 1);
+  const age = agent.ageDays === null ? 0 : Math.min(AGE_PENALTY_CAP, AGE_PENALTY_PER_MONTH * Math.floor(Math.max(0, agent.ageDays) / DAYS_PER_MONTH));
+  return 30 + 60 * count + 12 * (steady - 0.5) - age;
+}
+
 function rawAgent(agent: AgentEvidence): number {
   switch (agent.kind) {
     case 'excluded':
@@ -418,6 +493,8 @@ function rawAgent(agent: AgentEvidence): number {
       return agent.thin ? 30 : agent.requests >= FIRM_AGENT_REQUESTS && agent.agents >= 2 ? 85 : 65;
     case 'pilot':
       return !agent.withAgent ? 60 : agent.questions < FIRM_PILOT_QUESTIONS ? 62 : 92;
+    case 'measured':
+      return rawMeasured(agent);
     case 'none':
       return 15;
     case 'own':
@@ -438,6 +515,8 @@ function splitNoteOf(agent: AgentEvidence): string | null {
     case 'pilot':
       if (!agent.withAgent) return 'The pilot measured no data agent cost: type the tokens of a question in step 4 if the plan uses a Fabric data agent.';
       return agent.questions < FIRM_PILOT_QUESTIONS ? `Measured in a pilot of only ${plural(agent.questions, 'question', 'questions')}: add more to firm up this split.` : null;
+    case 'measured':
+      return agent.questions < FIRM_AGENT_QUESTIONS ? `Measured on only ${plural(agent.questions, 'question', 'questions')}: measure more to firm up this split.` : null;
     case 'none':
       return 'The data agent cost is not set: type the tokens of a question, or run a pilot, so this split rests on a measurement.';
     case 'own':
@@ -481,7 +560,11 @@ export function confidenceOf(input: ConfidenceInput): Confidence {
   } else if (input.agent.kind === 'excluded') {
     next = 'If your questions go through a Fabric data agent, count its cost too (step 4): its tokens are billed to the capacity as well.';
   } else if (input.agent.kind === 'none') {
-    next = 'Set the data agent’s cost per question (step 4): type the tokens of a question, or run a pilot with a few users to see what they are.';
+    next = 'Set the data agent’s cost per question (step 4): measure the agent with scripts/measure-data-agent.mjs and load the file, or type a measured figure.';
+  } else if (input.agent.kind === 'measured' && (input.agent.questions < FIRM_AGENT_QUESTIONS || (input.agent.precisionPct ?? 0) >= LOOSE_PRECISION_PCT)) {
+    next = `Measure more questions: from ${FIRM_AGENT_QUESTIONS} up, with an average that holds steady, a measurement is firm (scripts/measure-data-agent.mjs).`;
+  } else if (input.agent.kind === 'measured' && input.agent.ageDays !== null && input.agent.ageDays >= STALE_MEASUREMENT_DAYS) {
+    next = `Measure the agent again: this measurement is ${monthsText(input.agent.ageDays)} old, and instructions, examples and models change what a question costs.`;
   } else if (input.agent.kind === 'history' && input.agent.thin) {
     next = `Only ${plural(input.agent.requests, 'request was', 'requests were')} seen. A pilot with a few users adds more.`;
   } else if (input.agent.kind === 'pilot' && !input.agent.withAgent) {
@@ -567,6 +650,8 @@ export interface RaiseOption {
 }
 
 const STRONG_PROBES: ProbeQuality = { queries: 48, executions: 48, precisionPct: 12, coverageScore: 95, mixOk: true };
+/** What a good measurement of the data agent looks like: a firm number of questions, a steady average (the same 12% as for test queries), measured today. */
+const STRONG_AGENT: Extract<AgentEvidence, { kind: 'measured' }> = { kind: 'measured', entry: 'file', questions: FIRM_AGENT_QUESTIONS, precisionPct: 12, ageDays: 0 };
 /** What a good measurement of the admin's own questions looks like: this many of them, all answered, and a steady average. */
 export const FIRM_QUESTIONS = 24;
 const STRONG_QUESTIONS: ProbeQuality = { queries: FIRM_QUESTIONS, executions: FIRM_QUESTIONS, precisionPct: 10, coverageScore: null, mixOk: null, questions: { asked: FIRM_QUESTIONS } };
@@ -602,7 +687,10 @@ export function raiseOptions(confidence: Confidence, plan: ScoredPlan): RaiseOpt
 
   const agent = input.agent;
   if (agent.kind === 'excluded') add('Count the data agent’s own cost if you use one (step 4), measured on this capacity or in a pilot.', { agent: { kind: 'history', requests: FIRM_AGENT_REQUESTS, agents: 2, thin: false } });
-  if (agent.kind === 'none' || agent.kind === 'own' || (agent.kind === 'history' && agent.thin)) add('Measure the data agent’s cost per question in a pilot, then type it in step 4.', { agent: { kind: 'pilot', questions: FIRM_PILOT_QUESTIONS, withAgent: true } });
+  if (agent.kind === 'none' || agent.kind === 'own' || (agent.kind === 'history' && agent.thin)) add(`Measure the data agent itself (${FIRM_AGENT_QUESTIONS} questions or more) with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: STRONG_AGENT });
+  if (agent.kind === 'measured' && agent.questions < FIRM_AGENT_QUESTIONS) {
+    add(`Measure ${FIRM_AGENT_QUESTIONS} questions or more of the agent with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: { ...agent, questions: FIRM_AGENT_QUESTIONS, precisionPct: agent.precisionPct === null ? null : Math.min(agent.precisionPct, STRONG_AGENT.precisionPct ?? 12) } });
+  }
 
   const options: RaiseOption[] = candidates
     .map((candidate) => ({ text: candidate.text, gain: scoreConfidence(confidenceOf(candidate.input), plan).score - base }))

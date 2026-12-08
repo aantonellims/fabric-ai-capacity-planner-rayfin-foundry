@@ -10,6 +10,7 @@ import { z } from 'zod';
 
 import { modelIdOfWorkload } from '@/lib/flow/workloads';
 import type { Confidence } from '@/lib/flow/confidence';
+import { measuredAgentOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { averagePct } from '@/lib/planner/baseline';
 import { daxMean } from '@/lib/planner/dax-cost';
 import { agentCostKnown, costIssues, daxCostKnown, scenarioIssues } from '@/lib/planner/scenario';
@@ -366,6 +367,24 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 /** CU seconds for a person: more decimals below 1, since cheap queries are the usual case. */
 const roundCu = (value: number) => (value >= 1 ? round2(value) : Math.round(value * 10_000) / 10_000);
 
+/** What a measurement of the data agent says about the plan's cost, for the advisor: nothing unless the plan still rests on one. */
+function measurementOf(profile: CostProfile) {
+  const measured = measuredAgentOf(profile);
+  if (!measured) return {};
+  return {
+    agentMeasurement: {
+      entry: measured.entry,
+      questions: measured.questions,
+      measuredOn: measured.measuredOn,
+      method: measured.method,
+      ...(measured.agentName ? { agentName: measured.agentName } : {}),
+      ...(measured.precisionPct !== undefined ? { precisionPct: measured.precisionPct } : {}),
+      ...(measured.billingRows !== undefined ? { billingRows: measured.billingRows } : {}),
+      daxFromMeasurement: measuredDaxOf(profile) !== null,
+    },
+  };
+}
+
 function costOf(profile: CostProfile | undefined) {
   if (!profile) {
     return { kind: 'unmeasured' as const, queriesPerQuestion: 0, averageCuSecondsPerQuery: 0, agentCuSeconds: 0 };
@@ -382,6 +401,9 @@ function costOf(profile: CostProfile | undefined) {
       // Row-level security the admin said applies: an assumption on top of the measured average, never a measurement.
       ...(profile.rlsExtraPct !== undefined ? { rlsExtraPct: profile.rlsExtraPct } : {}),
       agentCuSeconds: agentCostKnown(profile) ? profile.agentCuSeconds : 0,
+      // Present only while the plan still holds the figure a measurement of the data agent gave: how many questions it is the
+      // mean of, when, with what, and of which agent. `daxFromMeasurement`: the queries per question and the cost of a query are the measurement's too.
+      ...measurementOf(profile),
     };
   }
   // Measured questions: DAX per query over all samples, and the mean agent cost per question.

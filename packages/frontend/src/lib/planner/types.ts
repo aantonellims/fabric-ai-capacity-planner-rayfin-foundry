@@ -20,10 +20,54 @@ export interface ParametricProfile {
   rlsExtraPct?: number;
   /**
    * Mean data agent CU seconds per question: the tokens of every LLM call at the published
-   * rates. It is billed as a background operation, so only this total matters.
+   * rates, or what a measurement of the agent gave. It is billed as a background operation, so only this total matters.
    */
   agentCuSeconds: number;
+  /**
+   * What each question of a measurement cost in the agent's own rows, in CU seconds, when the plan was made from a
+   * file of measured questions: the forecast draws the agent's cost from them, question by question, so the dear
+   * questions are not averaged away. Their mean is `agentCuSeconds`, and they are used only while it still is.
+   */
+  agentSamples?: number[];
+  /**
+   * Where `agentCuSeconds` comes from, when it is a measurement: what it was made of, so the plan can say so. It counts
+   * only while the figure still is the one it gave; a number the admin or the advisor typed after it is their own.
+   * Absent for a number nobody says how it was found.
+   */
+  agentBasis?: AgentBasis;
 }
+
+/**
+ * A measurement of what the data agent's own rows cost for a question: the file `scripts/measure-data-agent.mjs` writes
+ * (`entry: 'file'`), or a figure the admin typed with how many questions it is the mean of, the day and what measured it
+ * (`entry: 'typed'`). Without those a figure is only a number typed.
+ */
+export interface AgentMeasured {
+  kind: 'measured';
+  entry: 'file' | 'typed';
+  /** The mean CU seconds of the agent's own rows per question that it gave. */
+  cuSeconds: number;
+  /** How many questions that is the mean of. */
+  questions: number;
+  /** The day it was measured (UTC), `YYYY-MM-DD`. */
+  measuredOn: string;
+  /** What measured it. */
+  method: 'script' | 'capacity-metrics' | 'other';
+  /** The agent's name, as a file gives it: a label for the admin, kept with the plan. Never sent to a log. */
+  agentName?: string;
+  /** How far the mean can be from another run's, in percent of it (the standard error), when the questions of a file show it. */
+  precisionPct?: number;
+  /** The agent's billing rows per question, on average, from a file. */
+  billingRows?: number;
+  /**
+   * The DAX figures the file set on the profile (queries per question and the cost of a query, as the profile holds
+   * them): measured too, for as long as the profile still holds them. `meanQueriesPerQuestion` is what the questions
+   * ran: below 1 when some ran none, which the planner counts as one.
+   */
+  dax?: { meanQueriesPerQuestion: number; queriesPerQuestion: number; daxCuMedian: number; daxCuP95: number };
+}
+
+export type AgentBasis = AgentMeasured;
 
 /** One measured question from a pilot run. */
 export interface QuestionSample {

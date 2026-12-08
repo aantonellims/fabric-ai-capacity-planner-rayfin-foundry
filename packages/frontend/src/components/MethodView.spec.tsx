@@ -28,6 +28,17 @@ describe('the Method tab', () => {
     expect(MEASURE_ADVICE).toContain('docs/measuring-data-agents.md');
   });
 
+  it('says what a measurement of the agent sets, what it is not, and what the confidence follows', () => {
+    render(<MethodView />);
+    const unmeasured = section('When nothing is measured');
+    expect(unmeasured).toHaveTextContent('ai-capacity-planner/data-agent-measurement/1');
+    expect(unmeasured).toHaveTextContent(/refuses a later one rather than guess it/);
+    expect(unmeasured).toHaveTextContent(/each question from the measured ones/);
+    expect(unmeasured).toHaveTextContent(/queries per question and the cost of a query that the questions ran are set too/);
+    expect(unmeasured).toHaveTextContent(/asked by one person one at a time.*row-level security are not in it/s);
+    expect(unmeasured).toHaveTextContent(/how many questions it holds, how steady their average was and, a little, how old it is/);
+  });
+
   it('claims no cost of a question that nothing supports: no “may be low”, no tens of thousands of tokens, no figures of one capacity', () => {
     const { container } = render(<MethodView />);
     const text = container.textContent ?? '';
