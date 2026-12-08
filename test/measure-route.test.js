@@ -116,24 +116,114 @@ test('the semantic models of an agent are read from its definition, for the stag
   assert.equal(calls[0].headers.Authorization, `Bearer ${FABRIC_TOKEN}`);
 });
 
-test('a definition that Fabric prepares in the background is waited for, and followed only at Fabric’s own address', async () => {
-  const operation = 'https://api.fabric.microsoft.com/v1/operations/op-1';
+// What the service sent in a live dry run: a 202 whose Location names a regional host of the tenant (the host varies by tenant and region), the same operation in x-ms-operation-id, and Retry-After 20.
+const OPERATION = 'a1b2c3d4-e5f6-4a1b-8c2d-0e3f4a5b6c7d';
+const OTHER_OPERATION = '9f8e7d6c-5b4a-4d3c-8b2a-1f0e9d8c7b6a';
+const OPERATIONS = 'https://api.fabric.microsoft.com/v1/operations';
+const REGIONAL = 'https://regional-redirect-1.analysis.windows.net';
+const accepted = (headers = {}) => json(null, 202, { location: `${REGIONAL}/v1/operations/${OPERATION}`, 'retry-after': '20', 'x-ms-operation-id': OPERATION, ...headers });
+const requests = (calls) => calls.map((entry) => `${entry.method} ${entry.url}`);
+const definitionOf = (route) => route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
+
+test('a definition that Fabric prepares in the background is waited for at Fabric’s own address, by the id of its operation, as long as Fabric asks: the address that Location names is never fetched', async () => {
   const states = [json({ status: 'Running' }), json({ status: 'Succeeded' })];
   const { route, calls, waits } = service([
-    [at('POST', definitionUrl), () => json(null, 202, { location: operation, 'retry-after': '3', 'x-ms-operation-id': 'op-1' })],
-    [at('GET', operation), () => states.shift()],
-    [at('GET', `${operation}/result`), () => json(definition)],
+    [at('POST', definitionUrl), () => accepted()],
+    [at('GET', `${OPERATIONS}/${OPERATION}`), () => states.shift()],
+    [at('GET', `${OPERATIONS}/${OPERATION}/result`), () => json(definition)],
   ]);
-  const result = await route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
+  const result = await definitionOf(route);
   assert.equal(result.ok, true);
-  assert.deepEqual(waits, [3000, 3000]);
-  assert.equal(calls.length, 4);
+  assert.deepEqual(waits, [20_000, 20_000], 'Retry-After 20 is honoured, and kept while the state says nothing else');
+  assert.deepEqual(requests(calls), [`POST ${definitionUrl}`, `GET ${OPERATIONS}/${OPERATION}`, `GET ${OPERATIONS}/${OPERATION}`, `GET ${OPERATIONS}/${OPERATION}/result`]);
+  assert.ok(calls.every((entry) => entry.headers.Authorization === `Bearer ${FABRIC_TOKEN}`));
+  assert.ok(calls.every((entry) => new URL(entry.url).hostname === 'api.fabric.microsoft.com'), 'the token goes only to api.fabric.microsoft.com');
+});
 
-  const foreign = service([[at('POST', definitionUrl), () => json(null, 202, { location: 'https://evil.example/v1/operations/op-1' })]]);
-  const refused = await foreign.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
-  assert.equal(refused.ok, false);
-  assert.match(refused.reason, /not at Fabric/);
-  assert.equal(foreign.calls.length, 1, 'the token was not sent to the other address');
+test('the operation is named by x-ms-operation-id, or else by a Location whose path is exactly /v1/operations/<id>; whatever host the Location has, it is never fetched', async () => {
+  const run = async (headers) => {
+    const { route, calls } = service([
+      [at('POST', definitionUrl), () => json(null, 202, headers)],
+      [startsWith('GET', `${OPERATIONS}/`), (entry) => (entry.url.endsWith('/result') ? json(definition) : json({ status: 'Succeeded' }))],
+    ]);
+    return { result: await definitionOf(route), polled: calls.filter((entry) => entry.method === 'GET').map((entry) => entry.url), hosts: [...new Set(calls.map((entry) => new URL(entry.url).hostname))] };
+  };
+  const cases = [
+    ['the header alone', { 'x-ms-operation-id': OPERATION }, OPERATION],
+    ['the header in capitals', { 'x-ms-operation-id': OPERATION.toUpperCase() }, OPERATION],
+    ['the header and a Location on a regional host', { 'x-ms-operation-id': OPERATION, location: `${REGIONAL}/v1/operations/${OPERATION}` }, OPERATION],
+    ['the header and a Location that names another operation: the header wins', { 'x-ms-operation-id': OPERATION, location: `${REGIONAL}/v1/operations/${OTHER_OPERATION}` }, OPERATION],
+    ['a header that is not an id, and a Location on a regional host', { 'x-ms-operation-id': 'op-1', location: `${REGIONAL}/v1/operations/${OTHER_OPERATION}` }, OTHER_OPERATION],
+    ['a Location alone, on a host that is not Microsoft’s', { location: `https://evil.example/v1/operations/${OTHER_OPERATION}` }, OTHER_OPERATION],
+    ['a Location alone, with a query', { location: `${REGIONAL}/v1/operations/${OTHER_OPERATION}?api-version=1` }, OTHER_OPERATION],
+    ['a Location alone, relative', { location: `/v1/operations/${OTHER_OPERATION}` }, OTHER_OPERATION],
+  ];
+  for (const [what, headers, id] of cases) {
+    const { result, polled, hosts } = await run(headers);
+    assert.equal(result.ok, true, what);
+    assert.deepEqual(polled, [`${OPERATIONS}/${id}`, `${OPERATIONS}/${id}/result`], what);
+    assert.deepEqual(hosts, ['api.fabric.microsoft.com'], `${what}: nothing is requested anywhere else`);
+  }
+});
+
+test('a 202 that does not say which operation to wait for is not followed, and nothing but the one request is made', async () => {
+  const none = [
+    {},
+    { 'x-ms-operation-id': 'op-1' },
+    { location: `${REGIONAL}/v1/operations/op-1` },
+    { location: `${REGIONAL}/v1/operations/${OPERATION}/result` },
+    { location: `${REGIONAL}/v1/other/${OPERATION}` },
+    { location: `${REGIONAL}/operations/${OPERATION}` },
+    { location: `${REGIONAL}/v1/operations/` },
+    { location: 'not an address' },
+  ];
+  for (const headers of none) {
+    const { route, calls, waits } = service([[at('POST', definitionUrl), () => json(null, 202, headers)]]);
+    const result = await definitionOf(route);
+    assert.equal(result.ok, false, JSON.stringify(headers));
+    assert.match(result.reason, /did not say which operation to wait for/);
+    assert.equal(calls.length, 1, JSON.stringify(headers));
+    assert.deepEqual(waits, []);
+  }
+});
+
+test('the wait has an end and says why it ended: Retry-After is kept to 20 s, an operation that failed or never finishes, a state or a result that cannot be read', async () => {
+  const operation = `${OPERATIONS}/${OPERATION}`;
+  const world = (headers, state, result = () => json(definition)) => service([
+    [at('POST', definitionUrl), () => accepted(headers)],
+    [at('GET', operation), state],
+    [at('GET', `${operation}/result`), result],
+  ]);
+  const done = () => json({ status: 'Succeeded' });
+
+  const long = world({ 'retry-after': '120' }, done);
+  assert.equal((await definitionOf(long.route)).ok, true);
+  assert.deepEqual(long.waits, [20_000], 'what Fabric asks for beyond 20 s is not waited');
+  const quiet = world({ 'retry-after': '' }, done);
+  await definitionOf(quiet.route);
+  assert.deepEqual(quiet.waits, [2000], 'when Fabric does not say, a short pause');
+  const states = [json({ status: 'Running' }, 200, { 'retry-after': '5' }), json({ status: 'NotStarted' }), done()];
+  const asked = world({}, () => states.shift());
+  await definitionOf(asked.route);
+  assert.deepEqual(asked.waits, [20_000, 5000, 5000], 'a state can ask for another pause, which is kept until it asks for another');
+
+  const failed = world({}, () => json({ status: 'Failed', error: { message: CANARIES.error } }));
+  assert.deepEqual(await definitionOf(failed.route), { ok: false, reason: 'Fabric could not prepare the definition of the agent.' });
+  const odd = world({}, () => json({ status: 'Cancelled' }));
+  assert.deepEqual(await definitionOf(odd.route), { ok: false, reason: 'Fabric did not finish preparing the definition of the agent.' });
+
+  const endless = world({}, () => json({ status: 'Running' }));
+  const slow = await definitionOf(endless.route);
+  assert.deepEqual(slow, { ok: false, reason: 'Fabric was still preparing the definition of the agent when the tool stopped waiting for it.' });
+  assert.ok(endless.waits.length > 0 && endless.waits.length <= 60, 'at most 60 polls');
+  assert.ok(endless.waits.reduce((sum, ms) => sum + ms, 0) <= 600_000, 'at most ten minutes of waiting');
+  assert.equal(endless.calls.filter((entry) => entry.url === operation).length, endless.waits.length, 'one read of the state after each wait');
+  assert.equal(endless.calls.some((entry) => entry.url.endsWith('/result')), false, 'the result of an operation that did not finish is not asked for');
+
+  const lost = world({}, () => json({ errorCode: 'OperationNotFound', message: CANARIES.error }, 404));
+  assert.deepEqual(await definitionOf(lost.route), { ok: false, reason: 'Fabric answered HTTP 404 (OperationNotFound) when asked for the definition of the agent.' });
+  const refused = world({}, done, () => json({ errorCode: 'InsufficientPrivileges', message: CANARIES.error }, 403));
+  assert.deepEqual(await definitionOf(refused.route), { ok: false, reason: 'Fabric answered HTTP 403 (InsufficientPrivileges) when asked for the definition of the agent.' });
 });
 
 test('a definition that cannot be read is not an error of the run but a result: the reason is given, so that the caller can decide what an allow-list means then', async () => {

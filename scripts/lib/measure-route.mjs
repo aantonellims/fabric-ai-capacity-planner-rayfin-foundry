@@ -1,6 +1,7 @@
 // The route to a Fabric data agent, in one place so that a change of route is a change of this file. It does five things and keeps nothing of what a data agent answers:
 //  1. finds the workspace and the agent (the Fabric REST API, read-only);
-//  2. reads the agent's definition, to know which semantic models it uses before a question is asked (the definition API: Fabric gives it to people who can edit the agent);
+//  2. reads the agent's definition, to know which semantic models it uses before a question is asked (the definition API: Fabric gives it to people who can edit the agent). Fabric may prepare it in the
+//     background (HTTP 202): the operation is then waited for at api.fabric.microsoft.com by its id, and the address that the answer names in its Location (a regional host that varies by tenant) is never fetched;
 //  3. finds the workload host of the capacity, the way the Fabric data agent SDK does outside a notebook (the cluster of the tenant, then the workload host);
 //  4. asks one question on the Responses route of that host, which answers as a stream of events, with the Power BI token and the stage in a header;
 //  5. reads the stream only to COUNT the DAX queries of the agent (the tool calls named askPBI.tool.execute) and to collect the ids of the models they name. The answer, the generated DAX,
@@ -24,6 +25,13 @@ const ASK_TIMEOUT_MS = 300_000;
 const POLL_MS = 3000;
 const POLL_LIMIT_MS = 280_000;
 const MAX_BODY_CHARS = 32 * 1024 * 1024;
+// An operation that Fabric prepares in the background (the definition): it is looked at after the pause that Fabric asks for (Retry-After, which was 20 s when seen, never more than that), at most 60 times
+// and for at most ten minutes in all.
+const RETRY_AFTER_MAX_S = 20;
+const OPERATION_PAUSE_MS = 2000;
+const OPERATION_POLLS = 60;
+const OPERATION_WAIT_MS = 600_000;
+const STILL_WORKING = ['notstarted', 'running'];
 // The addresses that a token is sent to when the service names them: Microsoft's, as hosts and nothing else (no port, no user, no path).
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 const MICROSOFT = /\.(windows\.net|microsoft\.com|powerbi\.com)$/i;
@@ -42,6 +50,23 @@ const isObject = (value) => typeof value === 'object' && value !== null && !Arra
 const lower = (value) => String(value ?? '').trim().toLowerCase();
 const microsoftHost = (host) => typeof host === 'string' && HOST.test(host) && MICROSOFT.test(host);
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+// How long Fabric asks to wait before the next look at an operation (Retry-After, in seconds), as milliseconds; `fallback` when it says nothing that can be used.
+function retryAfterMs(headers, fallback) {
+  const seconds = Number(headers.get('retry-after'));
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, RETRY_AFTER_MAX_S) * 1000 : fallback;
+}
+
+// The operation that Fabric started, by its id: the header x-ms-operation-id, or else the last part of the Location when its path is exactly /v1/operations/<id>. Only the id is taken from the Location,
+// never its address: Fabric names a regional host there that varies by tenant and region, and the token goes to api.fabric.microsoft.com only, where the operation is read by its id.
+function operationIdOf(headers) {
+  const header = (headers.get('x-ms-operation-id') ?? '').trim();
+  if (GUID.test(header)) return header.toLowerCase();
+  let path = '';
+  try { path = new URL(headers.get('location') ?? '', `${FABRIC}/`).pathname; } catch { return null; }
+  const id = /^\/v1\/operations\/([^/]+)$/.exec(path)?.[1];
+  return id && GUID.test(id) ? id.toLowerCase() : null;
+}
 
 const TRIED = [
   'What was tried (the route that the Fabric data agent SDK uses when it runs outside a notebook; it is not a documented API and may have changed):',
@@ -174,8 +199,10 @@ const release = (response) => { response.body?.cancel?.().catch(() => {}); };
 
 export function createRoute({ fetch: request = fetch, token, sleep = wait, now = Date.now }) {
   // ---------- the Fabric REST API (reads) ----------
-  async function fabric(method, target, body) {
-    const url = target.startsWith('https://') ? target : `${FABRIC}/v1${target}`;
+  // Only paths of the Fabric REST API, which all go to api.fabric.microsoft.com with the Fabric token: no address that a service names is ever passed here.
+  async function fabric(method, path, body) {
+    if (!path.startsWith('/')) throw new Error('internal error: a path of the Fabric REST API starts with "/"');
+    const url = `${FABRIC}/v1${path}`;
     for (let attempt = 1; ; attempt++) {
       let response;
       try {
@@ -258,17 +285,26 @@ export function createRoute({ fetch: request = fetch, token, sleep = wait, now =
     let answer = await fabric('POST', start);
     const unreadable = (status, json) => ({ ok: false, reason: `Fabric answered HTTP ${status}${typeof json?.errorCode === 'string' && TOKEN_LIKE.test(json.errorCode) ? ` (${json.errorCode})` : ''} when asked for the definition of the agent.` });
     if (answer.status === 202) {
-      const location = answer.headers.get('location') ?? '';
-      if (!location.startsWith(`${FABRIC}/v1/operations/`)) return { ok: false, reason: 'Fabric asked to wait at an address that is not at Fabric, so the definition was not followed.' };
-      const pause = Math.min(10, Number(answer.headers.get('retry-after')) || 2) * 1000;
+      // Fabric prepares the definition in the background. It is waited for by the id of its operation at Fabric's own address; the Location is not followed (see operationIdOf).
+      const id = operationIdOf(answer.headers);
+      if (!id) return { ok: false, reason: 'Fabric said it was preparing the definition of the agent but did not say which operation to wait for, so it was not followed.' };
+      let pause = retryAfterMs(answer.headers, OPERATION_PAUSE_MS);
+      let waited = 0;
       let state = null;
-      for (let poll = 0; poll < 60; poll++) {
+      for (let poll = 0; poll < OPERATION_POLLS && waited + pause <= OPERATION_WAIT_MS; poll++) {
         await sleep(pause);
-        state = await fabric('GET', location);
-        if (state.status !== 200 || ['Succeeded', 'Failed'].includes(state.json?.status)) break;
+        waited += pause;
+        state = await fabric('GET', `/operations/${id}`);
+        if (state.status !== 200 || !STILL_WORKING.includes(lower(state.json?.status))) break;
+        pause = retryAfterMs(state.headers, pause);
       }
-      if (state?.status !== 200 || state.json?.status !== 'Succeeded') return state?.status === 200 ? { ok: false, reason: 'Fabric could not prepare the definition of the agent.' } : unreadable(state?.status ?? 0, state?.json);
-      answer = await fabric('GET', `${location}/result`);
+      if (state !== null && state.status !== 200) return unreadable(state.status, state.json);
+      const finished = lower(state?.json?.status);
+      if (finished !== 'succeeded') {
+        if (finished === 'failed') return { ok: false, reason: 'Fabric could not prepare the definition of the agent.' };
+        return { ok: false, reason: state === null || STILL_WORKING.includes(finished) ? 'Fabric was still preparing the definition of the agent when the tool stopped waiting for it.' : 'Fabric did not finish preparing the definition of the agent.' };
+      }
+      answer = await fabric('GET', `/operations/${id}/result`);
     }
     if (answer.status !== 200) return unreadable(answer.status, answer.json);
     const parts = answer.json?.definition?.parts;

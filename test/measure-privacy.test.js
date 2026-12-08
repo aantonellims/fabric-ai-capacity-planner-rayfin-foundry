@@ -22,6 +22,7 @@ const frame = (type, data) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n
 const part = (path, body) => ({ path, payload: Buffer.from(JSON.stringify(body)).toString('base64'), payloadType: 'InlineBase64' });
 const kusto = (columns, rows) => reply({ Tables: [{ TableName: 'Table_0', Columns: columns.map((ColumnName) => ({ ColumnName })), Rows: rows }] });
 const stamp = (ms) => new Date(ms).toISOString().replace('Z', '0000Z');
+const DEFINITION = { definition: { parts: [part('Files/Config/draft/stage_config.json', { aiInstructions: CANARIES.instructions }), part('Files/Config/draft/semantic_model-x/datasource.json', { artifactId: IDS.modelA, workspaceId: IDS.workspace, type: 'semantic_model', displayName: CANARIES.sourceName, dataSourceInstructions: CANARIES.instructions })] } };
 
 function answerStream(question, model) {
   const execute = { id: 'fc_1', type: 'function_call', name: 'askPBI.tool.execute', call_id: 'call_1', status: 'completed', arguments: JSON.stringify({ datasource_name: CANARIES.modelName, datasource_type: 'SemanticModel', datasource_artifact_id: model, datasource_workspace_id: IDS.workspace, natural_language_query: `${CANARIES.nlq} ${question}`, code: `EVALUATE ROW("v", "${CANARIES.value}") // ${CANARIES.dax}`, result_file_name: 'r.csv' }) };
@@ -37,7 +38,7 @@ function answerStream(question, model) {
 }
 
 // The services, by what is asked of them. The accelerator's rows come from the same model of what a question leaves as the other tests', for the questions that were really asked of "the agent".
-function services(world, { answer = (i, question) => new Response(answerStream(question, IDS.modelA), { status: 200, headers: { 'content-type': 'text/event-stream' } }), definition } = {}) {
+function services(world, { answer = (i, question) => new Response(answerStream(question, IDS.modelA), { status: 200, headers: { 'content-type': 'text/event-stream' } }), definition, operations } = {}) {
   const log = [];
   return async (url, init = {}) => {
     const target = String(url);
@@ -46,9 +47,8 @@ function services(world, { answer = (i, question) => new Response(answerStream(q
     log.push({ target, authorization });
     if (target === `https://api.fabric.microsoft.com/v1/workspaces/${IDS.workspace}`) return reply({ id: IDS.workspace, displayName: 'Sales', capacityId: IDS.capacity });
     if (target === `https://api.fabric.microsoft.com/v1/workspaces/${IDS.workspace}/items/${IDS.agent}`) return reply({ id: IDS.agent, displayName: 'Sales agent', type: 'DataAgent' });
-    if (target.endsWith('/getDefinition')) {
-      return definition?.() ?? reply({ definition: { parts: [part('Files/Config/draft/stage_config.json', { aiInstructions: CANARIES.instructions }), part('Files/Config/draft/semantic_model-x/datasource.json', { artifactId: IDS.modelA, workspaceId: IDS.workspace, type: 'semantic_model', displayName: CANARIES.sourceName, dataSourceInstructions: CANARIES.instructions })] } });
-    }
+    if (target.endsWith('/getDefinition')) return definition?.() ?? reply(DEFINITION);
+    if (target.startsWith('https://api.fabric.microsoft.com/v1/operations/')) return operations?.(target) ?? reply({ errorCode: 'OperationNotFound' }, 404);
     if (target.endsWith('/clusterDetails')) return reply({ clusterUrl: 'https://cluster-1.analysis.windows.net' });
     if (target.endsWith('/generatemwctokenv2')) return reply({ TargetUriHost: 'workload-9.pbidedicated.windows.net', Token: TOKENS.powerbi });
     if (target.startsWith(`${BASE}/responses`)) {
@@ -137,4 +137,37 @@ test('what the services say when they refuse is not repeated: a failed question,
   assert.deepEqual(leaks(refused), []);
   assert.match(refused.err.join('\n'), /HTTP 404/);
   assert.match(refused.err.join('\n'), /What was tried/);
+});
+
+test('a run talks to Fabric, to the cluster and the workload host that the services name, and to the accelerator: never to the address that Fabric names in the Location of a definition', async () => {
+  const world = makeWorld({ questionsText: lines(...QUESTIONS) });
+  // What a live dry run showed: 202, a Location on a regional host of the tenant, the same operation in x-ms-operation-id, and Retry-After 20.
+  const regional = 'regional-redirect-1.analysis.windows.net';
+  const operation = 'a1b2c3d4-e5f6-4a1b-8c2d-0e3f4a5b6c7d';
+  const polled = [];
+  const fetchThrough = services(world, {
+    definition: () => reply(null, 202, { location: `https://${regional}/v1/operations/${operation}`, 'retry-after': '20', 'x-ms-operation-id': operation }),
+    operations: (target) => { polled.push(target); return target.endsWith('/result') ? reply(DEFINITION) : reply({ status: 'Succeeded' }); },
+  });
+  const sent = [];
+  const traced = async (url, init) => { sent.push({ url: String(url), authorization: init?.headers?.Authorization ?? '' }); return fetchThrough(url, init); };
+  const token = (resource) => (resource.includes('fabric.microsoft.com') ? TOKENS.fabric : resource.includes('powerbi') ? TOKENS.powerbi : TOKENS.kusto);
+  const clock = { sleep: world.io.sleep, now: world.io.now };
+  const io = { ...world.io, route: createRoute({ fetch: traced, token, ...clock }), events: createEventsReader({ queryUri: URI, database: 'Capacity Utilization', token: () => TOKENS.kusto, fetch: traced, ...clock }), me: IDS.me };
+
+  assert.equal((await runMeasurement(args('--allowed-models', IDS.modelA), io)).exitCode, 0, world.err.join('\n'));
+  assert.deepEqual(polled, [`https://api.fabric.microsoft.com/v1/operations/${operation}`, `https://api.fabric.microsoft.com/v1/operations/${operation}/result`], 'the definition is waited for at Fabric, by the id of its operation');
+  const hosts = [...new Set(sent.map((call) => new URL(call.url).hostname))].sort();
+  assert.deepEqual(hosts, ['abc-123.z1.kusto.fabric.microsoft.com', 'api.fabric.microsoft.com', 'cluster-1.analysis.windows.net', 'workload-9.pbidedicated.windows.net']);
+  assert.ok(!hosts.includes(regional), 'the host that Location names is never requested');
+  const bearer = (host) => sent.filter((call) => new URL(call.url).hostname === host);
+  const onFabric = bearer('api.fabric.microsoft.com');
+  const restApi = onFabric.filter((call) => new URL(call.url).pathname.startsWith('/v1/'));
+  const discovery = onFabric.filter((call) => new URL(call.url).pathname.startsWith('/powerbi/globalservice/'));
+  assert.equal(restApi.length + discovery.length, onFabric.length, 'Fabric is asked for its REST API and for the cluster, nothing else');
+  assert.ok(restApi.length >= 4 && restApi.every((call) => call.authorization === `Bearer ${TOKENS.fabric}`), 'the REST API of Fabric gets the Fabric token only');
+  assert.ok(['cluster-1.analysis.windows.net', 'workload-9.pbidedicated.windows.net'].every((host) => bearer(host).length > 0), 'the cluster and the workload host are asked');
+  assert.ok([...discovery, ...bearer('cluster-1.analysis.windows.net'), ...bearer('workload-9.pbidedicated.windows.net')].every((call) => call.authorization === `Bearer ${TOKENS.powerbi}`), 'the cluster, the workload host and the discovery of the cluster get the Power BI token only');
+  assert.ok(bearer('abc-123.z1.kusto.fabric.microsoft.com').every((call) => call.authorization === `Bearer ${TOKENS.kusto}`), 'the accelerator gets the Kusto token only');
+  assert.deepEqual(leaks(world), []);
 });
