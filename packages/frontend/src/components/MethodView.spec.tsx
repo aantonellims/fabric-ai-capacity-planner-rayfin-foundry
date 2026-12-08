@@ -72,6 +72,16 @@ describe('the Method tab', () => {
     expect(reading).not.toHaveTextContent(/2 to 4 AI Query rows|a question costing the total CU seconds divided by the number of requests/);
   });
 
+  it('says in its limits where the data agent is billed: on demand it leaves the capacity, and FUAM and the Capacity Metrics app cannot tell', () => {
+    render(<MethodView />);
+    const limits = section('What it does not model');
+    expect(limits).toHaveTextContent(/Where the data agent is billed/);
+    expect(limits).toHaveTextContent(/AI Query operations, which then draw no capacity units/);
+    expect(limits).toHaveTextContent(/neither can tell an on-demand operation apart/);
+    expect(limits).toHaveTextContent(/Billing type/);
+    expect(limits).toHaveTextContent(/untested against real on-demand operations/);
+  });
+
   it('says in its limits that surge protection can reject background operations before the 24-hour stage', () => {
     render(<MethodView />);
     const limits = section('What it does not model');

@@ -356,8 +356,13 @@ export const ForecastSummarySchema = z.object({
   addedAverageCu: z.number(),
   addedPeakCu: z.number(),
   dailyQuestions: z.number(),
-  /** Share of the added average load that comes from the data agent (background). */
+  /** Share of the added average load that comes from the data agent (background). 0 when the agent is billed on demand: its CU-s are not on the capacity. */
   agentSharePct: z.number(),
+  /**
+   * Present only when the data agent is billed on demand (preview): its CU seconds a day, which are NOT on the capacity and
+   * are in none of the figures above. Say them apart, as on-demand CU-s, never as load on the capacity.
+   */
+  onDemandCuSecondsPerDay: z.number().optional(),
   /** Largest sensitivities of the planning peak, in percentage points for a 25% change. */
   drivers: z.array(z.object({ label: z.string(), lowDelta: z.number(), highDelta: z.number() })).max(6),
   skus: z

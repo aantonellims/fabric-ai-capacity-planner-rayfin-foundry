@@ -371,6 +371,17 @@ describe('get_scenario', () => {
     expect(await costOf(withBasis(rows, 1800))).not.toHaveProperty('agentBasis');
   });
 
+  it('says where the data agent is billed, only when it is counted: on this capacity or on demand', async () => {
+    const scenario = smallScenario();
+    const billing = async (workload: Partial<Scenario['workloads'][number]>) => {
+      const plan: Scenario = { ...scenario, workloads: [{ ...scenario.workloads[0], ...workload }] };
+      return ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: Record<string, unknown>[] }).workloads[0];
+    };
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: true })).toMatchObject({ agentBilling: 'capacity' });
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: true, agentOnDemand: true })).toMatchObject({ agentBilling: 'on-demand' });
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: false })).not.toHaveProperty('agentBilling');
+  });
+
   it('summarises measured pilot data per query', async () => {
     const scenario = smallScenario();
     const pilot: EmpiricalProfile = {

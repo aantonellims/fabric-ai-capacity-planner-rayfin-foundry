@@ -73,6 +73,7 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
 
   const countsAgent = scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
   const agentSentences = countsAgent ? measuredAgentSentences(measuredProfileOf(scenario)) : [];
+  const onDemand = added.onDemandCuSecondsPerDay;
   lines.push(
     '## What the AI workload adds',
     `- Questions per day: ${formatInt(added.dailyQuestions)} (${formatInt(dailyQuestions(scenario))} planned)`,
@@ -80,7 +81,9 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
       ? `- Margin: ${formatPct(plan.aiMarginPct)} added to the AI's CU-seconds (DAX and data agent), included in the figures below. It makes the sizing safer, not the estimate more accurate.`
       : "- Margin: none added to the AI's CU-seconds.",
     countsAgent
-      ? `- Average load: ${formatCu(added.averageCu)} CU, of which the data agent ${formatCu(added.backgroundAverageCu)} CU (background, smoothed over 24 h) and DAX queries ${formatCu(added.interactiveAverageCu)} CU (interactive)`
+      ? onDemand !== undefined
+        ? `- Average load on this capacity: ${formatCu(added.averageCu)} CU from DAX queries (interactive). The data agent is billed on demand: its ${formatInt(onDemand)} CU-seconds a day are not on this capacity (on-demand billing is a preview) and are not in the load or the peaks below.`
+        : `- Average load: ${formatCu(added.averageCu)} CU, of which the data agent ${formatCu(added.backgroundAverageCu)} CU (background, smoothed over 24 h) and DAX queries ${formatCu(added.interactiveAverageCu)} CU (interactive)`
       : `- Average load: ${formatCu(added.averageCu)} CU from DAX queries (interactive). The data agent's own token cost is not counted.`,
     ...agentSentences.map((sentence) => `- ${sentence}`),
     `- P${percentile} peak of the AI load alone: ${formatCu(added.peakCu)} CU`,

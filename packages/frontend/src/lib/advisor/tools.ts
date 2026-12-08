@@ -482,6 +482,8 @@ function toolGetScenario(ctx: ToolContext) {
       questionsPerUserPerDay: w.questionsPerUserPerDay,
       daxOnThisCapacity: w.daxOnThisCapacity,
       agentOnThisCapacity: w.agentOnThisCapacity,
+      // Where the agent's CU-s are billed: `on-demand` (preview) means they are not on the capacity, `capacity` that they are. Only when the agent is counted.
+      ...(w.mode === 'data-agent' && w.agentOnThisCapacity ? { agentBilling: w.agentOnDemand === true ? ('on-demand' as const) : ('capacity' as const) } : {}),
       cost: costOf(profileOf(scenario, w.profileId)),
     })),
     usage: scenario.usage,

@@ -191,6 +191,7 @@ export function simulationRequestFrom(inputs: SimulationInputs): SimulationReque
       questionsPerUserPerDay: w.questionsPerUserPerDay,
       countDax: w.daxOnThisCapacity,
       countTokens: w.mode === 'data-agent' && w.agentOnThisCapacity,
+      ...(w.agentOnDemand === true ? { onDemand: true } : {}),
       profile: profiles.get(w.profileId) ?? inputs.profiles[0],
     }));
 
@@ -432,6 +433,7 @@ function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
         profileId: profiles.some((p) => p.id === requestedProfile) ? requestedProfile : profiles[0].id,
         daxOnThisCapacity: bool(item.daxOnThisCapacity, true),
         agentOnThisCapacity: bool(item.agentOnThisCapacity, true),
+        ...(item.agentOnDemand === true ? { agentOnDemand: true } : {}),
       });
     }
   }

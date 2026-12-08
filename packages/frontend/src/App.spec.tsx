@@ -74,6 +74,32 @@ describe('AI Capacity Planner', () => {
     expect(within(estimate).getByRole('radio', { name: 'Tokens · 1,900' })).toBeChecked();
   });
 
+  it('asks where the data agent is billed once it is counted, and says that on demand its CU-seconds are not on this capacity', async () => {
+    renderApp();
+
+    enterByHand();
+    expect(within(step(4)).queryByRole('group', { name: 'Where is the data agent billed?' })).toBeNull();
+    countAgent();
+    const where = within(step(4)).getByRole('group', { name: 'Where is the data agent billed?' });
+    expect(within(where).getByRole('radio', { name: 'On this capacity' })).toBeChecked();
+    expect(within(step(4)).queryByText(/Billed on demand/)).toBeNull();
+
+    fireEvent.click(within(where).getByRole('radio', { name: 'On demand (preview)' }));
+    expect(within(where).getByRole('radio', { name: 'On demand (preview)' })).toBeChecked();
+    expect(within(step(4)).getByText(/Billed on demand: the agent’s CU-seconds are not on this capacity/)).toBeInTheDocument();
+    expect(within(step(4)).getByText(/cannot read it from FUAM or the Capacity Metrics app/)).toBeInTheDocument();
+
+    fireEvent.click(within(where).getByRole('radio', { name: 'On this capacity' }));
+    expect(within(step(4)).queryByText(/Billed on demand/)).toBeNull();
+
+    // Not counting the agent takes the choice away with it.
+    fireEvent.click(within(where).getByRole('radio', { name: 'On demand (preview)' }));
+    countAgent();
+    expect(within(step(4)).queryByRole('group', { name: 'Where is the data agent billed?' })).toBeNull();
+    countAgent();
+    expect(within(within(step(4)).getByRole('group', { name: 'Where is the data agent billed?' })).getByRole('radio', { name: 'On this capacity' })).toBeChecked();
+  });
+
   it('forecasts again when the number of users changes', async () => {
     renderApp();
 

@@ -35,7 +35,7 @@ describe('withModelWorkloads', () => {
   it('counts the DAX queries of a model and not the data agent’s tokens, until the admin asks for them', () => {
     const next = withModelWorkloads(defaultScenario(), [A], base);
     expect(next.workloads[0]).toMatchObject({ daxOnThisCapacity: true, agentOnThisCapacity: false });
-    expect(agentCostOf(next)).toEqual({ counted: false, cuSeconds: base.agentCuSeconds });
+    expect(agentCostOf(next)).toEqual({ counted: false, cuSeconds: base.agentCuSeconds, onDemand: false });
   });
 
   it('gives a model added later the same choice about the data agent, with the same cost per question', () => {
@@ -44,7 +44,7 @@ describe('withModelWorkloads', () => {
     const next = withModelWorkloads(counted, [A, B], base);
     expect(next.workloads.map((w) => w.agentOnThisCapacity)).toEqual([true, true]);
     expect(next.profiles.find((p) => p.id === modelProfileId(B.id))).toMatchObject({ agentCuSeconds: 4389 });
-    expect(agentCostOf(next)).toEqual({ counted: true, cuSeconds: 4389 });
+    expect(agentCostOf(next)).toEqual({ counted: true, cuSeconds: 4389, onDemand: false });
   });
 
   it('writes ids in lower case, so the same model is the same workload whatever the letter case', () => {
@@ -138,8 +138,8 @@ describe('the data agent’s own cost in the plan', () => {
     const next = withAgentCost(chosen, { counted: true, cuSeconds: 4389 });
     expect(next.workloads.every((w) => w.mode === 'data-agent' && w.agentOnThisCapacity)).toBe(true);
     expect(next.profiles.every((p) => p.kind === 'parametric' && p.agentCuSeconds === 4389)).toBe(true);
-    expect(agentCostOf(next)).toEqual({ counted: true, cuSeconds: 4389 });
-    expect(agentCostOf(withAgentCost(next, { counted: false }))).toEqual({ counted: false, cuSeconds: 4389 });
+    expect(agentCostOf(next)).toEqual({ counted: true, cuSeconds: 4389, onDemand: false });
+    expect(agentCostOf(withAgentCost(next, { counted: false }))).toEqual({ counted: false, cuSeconds: 4389, onDemand: false });
   });
 
   it('changes only what was asked: the choice, or the number', () => {
@@ -147,7 +147,7 @@ describe('the data agent’s own cost in the plan', () => {
     expect(withAgentCost(chosen, {})).toEqual(chosen);
     const number = withAgentCost(chosen, { cuSeconds: 900 });
     expect(number.workloads).toEqual(chosen.workloads);
-    expect(agentCostOf(number)).toEqual({ counted: false, cuSeconds: 900 });
+    expect(agentCostOf(number)).toEqual({ counted: false, cuSeconds: 900, onDemand: false });
   });
 
   it('counts a workload of the external skill kind only once the admin says it has a data agent', () => {
@@ -161,7 +161,7 @@ describe('the data agent’s own cost in the plan', () => {
     const s = defaultScenario();
     const pilot = { kind: 'empirical' as const, id: 'pilot', name: 'Pilot', samples: [{ queries: 3, daxCuSeconds: 4, aiCuSeconds: 500 }] };
     const measured: Scenario = { ...s, profiles: [pilot], workloads: s.workloads.map((w) => ({ ...w, profileId: 'pilot' })) };
-    expect(agentCostOf(measured)).toEqual({ counted: true, cuSeconds: null });
+    expect(agentCostOf(measured)).toEqual({ counted: true, cuSeconds: null, onDemand: false });
   });
 });
 

@@ -28,6 +28,7 @@ scope.onmessage = (event) => {
       buffers.add(s.backgroundPerTimepoint.buffer as ArrayBuffer);
       buffers.add(s.interactiveTotal.buffer as ArrayBuffer);
       buffers.add(s.backgroundTotal.buffer as ArrayBuffer);
+      if (s.onDemandTotal) buffers.add(s.onDemandTotal.buffer as ArrayBuffer);
       buffers.add(s.questions.buffer as ArrayBuffer);
     }
     scope.postMessage({ id, ok: true, simulations }, [...buffers]);

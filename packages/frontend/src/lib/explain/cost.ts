@@ -736,6 +736,18 @@ export function explainAgentToken(field: keyof typeof TOKEN_FIELD, tokens: Agent
   };
 }
 
+/** Where the data agent is billed: to this capacity (the default) or on demand (preview). */
+export function explainAgentBilling(): Explanation {
+  return {
+    kind: 'input',
+    what: 'Where the data agent is billed',
+    source:
+      'Microsoft Learn, On-demand billing (preview), learn.microsoft.com/fabric/enterprise/on-demand-billing: in the billing category “Data agents” the AI Query operations run outside the capacity and are billed through Azure meters. Operations in an enabled category no longer draw capacity units, and on-demand consumption is not smoothed.',
+    how: 'On this capacity (the default): the agent’s CU-s load the capacity as a background operation, smoothed over 24 hours. On demand: they leave the capacity forecast and are shown apart as on-demand CU-s, in the result and the summary. The DAX queries the agent writes are Query operations on the model: they still load the capacity, unless the category “Power BI Semantic Models” is also on demand, which this choice does not cover.',
+    note: 'The planner cannot read it from the capacity: FUAM and the Capacity Metrics app cannot tell an on-demand operation apart (its column “Billing type” says Billable or Non-billable), so the load read in step 2 may or may not hold them; the capacity events of the accelerator carry a billing mode, and the app leaves on-demand operations out of what test queries cost on the capacity. You say which applies. The cost of a question is the same either way; only where it is billed changes.',
+  };
+}
+
 /** The choice between estimating from the tokens and taking the capacity's own agents. */
 export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Calibration['agent'] | null; days: number }): Explanation {
   const { tokensCuSeconds, summary, days } = input;

@@ -18,6 +18,7 @@ import {
   basisLine,
   basisName,
   explainAgentBasis,
+  explainAgentBilling,
   explainAgentCost,
   explainAgentQuestions,
   explainAgentReference,
@@ -716,6 +717,8 @@ export interface AgentCostValue {
   basis?: AgentBasis | null;
   /** The forecast draws the agent's cost from the questions of that measurement (they are still there and still average the figure). */
   questionsKept?: boolean;
+  /** The agent is billed on demand (preview), not to the capacity. */
+  onDemand?: boolean;
 }
 
 interface AgentReference {
@@ -851,6 +854,26 @@ function AgentCostSection({
         onChange={(counted) => onChange({ counted })}
       />
 
+      {agent.counted ? (
+        <>
+          <Segmented
+            legend="Where is the data agent billed?"
+            value={agent.onDemand ? 'demand' : 'capacity'}
+            onChange={(next) => onChange({ onDemand: next === 'demand' })}
+            options={[
+              { value: 'capacity', label: 'On this capacity' },
+              { value: 'demand', label: 'On demand (preview)' },
+            ]}
+            info={explainAgentBilling()}
+          />
+          {agent.onDemand ? (
+            <p data-explains="" className="text-200 leading-300 text-muted-foreground">
+              Billed on demand: the agent’s CU-seconds are not on this capacity. They are shown apart in the result and the summary, and are in none of its load figures. The DAX it writes still loads the model’s capacity.
+              Check in Fabric which categories are on demand: the planner cannot read it from FUAM or the Capacity Metrics app.
+            </p>
+          ) : null}
+        </>
+      ) : null}
       {agent.counted && agent.cuSeconds === null ? (
         <p className="text-200 leading-300 text-muted-foreground">
           {pilot?.withAgent ? 'Your pilot measured the data agent’s cost per question.' : 'Your pilot has no data agent cost: type the tokens of a question below to count it.'}

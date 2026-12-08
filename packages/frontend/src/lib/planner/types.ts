@@ -124,6 +124,11 @@ export interface Workload {
   daxOnThisCapacity: boolean;
   /** Data agent token usage is billed to the capacity being planned. */
   agentOnThisCapacity: boolean;
+  /**
+   * The data agent is billed on demand (preview): its CU-s do not load the capacity, they are shown apart as on-demand CU-s. Its
+   * DAX queries still run on the model's capacity. Absent or false: the agent is billed to the capacity.
+   */
+  agentOnDemand?: boolean;
 }
 
 export interface UsagePattern {
@@ -227,6 +232,8 @@ export interface SimWorkload {
   questionsPerUserPerDay: number;
   countDax: boolean;
   countTokens: boolean;
+  /** The agent's CU-s are billed on demand: they are counted apart from the capacity's load. */
+  onDemand?: boolean;
   profile: CostProfile;
 }
 
@@ -250,6 +257,8 @@ export interface Simulation {
   /** Per run, raw (unsmoothed) daily totals, in CU seconds. */
   interactiveTotal: Float64Array;
   backgroundTotal: Float64Array;
+  /** Per run, the daily CU seconds of data agents billed on demand: not on the capacity, so in none of the series above. Absent when no agent is. */
+  onDemandTotal?: Float64Array;
   questions: Float64Array;
 }
 
@@ -301,6 +310,8 @@ export interface AddedLoad {
   averageCu: number;
   interactiveAverageCu: number;
   backgroundAverageCu: number;
+  /** CU seconds a day of the data agents billed on demand: not on the capacity, so not in the averages and the peak above. Absent when no agent is. */
+  onDemandCuSecondsPerDay?: number;
   /** Planning percentile of the AI-only peak, in CUs. */
   peakCu: number;
 }

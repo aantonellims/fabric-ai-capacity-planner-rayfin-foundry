@@ -19,12 +19,16 @@ export const isModelWorkload = (workload: Pick<Workload, 'id'>) => workload.id.s
 export const modelIdOfWorkload = (workload: Pick<Workload, 'id'>): string | null =>
   isModelWorkload(workload) ? workload.id.slice(WORKLOAD_PREFIX.length) : null;
 
-/** What the plan holds for the data agent's own cost: whether it counts, and the CU seconds of a question (null for a pilot's measured ones). */
-export function agentCostOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): { counted: boolean; cuSeconds: number | null } {
+/** What the plan holds for the data agent's own cost: whether it counts, where it is billed, and the CU seconds of a question (null for a pilot's measured ones). */
+export function agentCostOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): { counted: boolean; cuSeconds: number | null; onDemand: boolean } {
   const counting = scenario.workloads.filter((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
   const profileId = (counting[0] ?? scenario.workloads[0])?.profileId;
   const profile = scenario.profiles.find((p) => p.id === profileId) ?? scenario.profiles[0];
-  return { counted: counting.length > 0, cuSeconds: profile?.kind === 'parametric' ? profile.agentCuSeconds : null };
+  return {
+    counted: counting.length > 0,
+    cuSeconds: profile?.kind === 'parametric' ? profile.agentCuSeconds : null,
+    onDemand: counting.length > 0 && counting.every((w) => w.agentOnDemand === true),
+  };
 }
 
 /** The profile the plan's data agent figure is read from: the one of the first workload that counts it (or the first workload), when it holds a figure per question and not a pilot's measured ones. */
@@ -84,11 +88,20 @@ function withAgentFigure(profile: ParametricProfile, cuSeconds: number, basis?: 
   return copy;
 }
 
-/** A change of what the data agent costs in the plan: counted or not, a figure, and how the figure was worked out (a basis the plan keeps with it). */
+/** A change of what the data agent costs in the plan: counted or not, where it is billed, a figure, and how the figure was worked out (a basis the plan keeps with it). */
 export interface AgentChange {
   counted?: boolean;
+  /** Billed on demand (preview) instead of to the capacity: its CU-s leave the capacity's forecast. */
+  onDemand?: boolean;
   cuSeconds?: number;
   basis?: AgentBasis;
+}
+
+/** A workload billed on demand or not: the key is left out when it is not, so a saved plan that never said it stays as it was. */
+function withBilling(workload: Workload, onDemand: boolean): Workload {
+  const { agentOnDemand: _gone, ...rest } = workload;
+  void _gone;
+  return onDemand ? { ...rest, agentOnDemand: true } : rest;
 }
 
 /**
@@ -98,13 +111,19 @@ export interface AgentChange {
  * capacity's agents and the rows per question typed).
  */
 export function withAgentCost(scenario: Scenario, change: AgentChange): Scenario {
-  const { counted, cuSeconds, basis } = change;
+  const { counted, cuSeconds, basis, onDemand } = change;
+  let workloads = scenario.workloads;
+  if (counted !== undefined) {
+    workloads = workloads.map((w) => {
+      const next = { ...w, mode: counted ? ('data-agent' as const) : w.mode, agentOnThisCapacity: counted };
+      // An agent that is not counted is billed nowhere: the choice of where goes with it.
+      return counted ? next : withBilling(next, false);
+    });
+  }
+  if (onDemand !== undefined) workloads = workloads.map((w) => withBilling(w, onDemand));
   return {
     ...scenario,
-    workloads:
-      counted === undefined
-        ? scenario.workloads
-        : scenario.workloads.map((w) => ({ ...w, mode: counted ? ('data-agent' as const) : w.mode, agentOnThisCapacity: counted })),
+    workloads,
     profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? withAgentFigure(p, cuSeconds, basis) : p)),
   };
 }
@@ -157,7 +176,7 @@ export function withModelWorkloads(
   const ours = (modelId: string) => owned === undefined || owned.has(modelId.toLowerCase());
   const existing = new Map(scenario.workloads.filter(isModelWorkload).map((w) => [w.id, w]));
   const chosen = new Set(models.map((model) => modelWorkloadId(model.id)));
-  const agent = scenario.workloads.some(isModelWorkload) ? agentCostOf(scenario) : { counted: false, cuSeconds: null };
+  const agent = scenario.workloads.some(isModelWorkload) ? agentCostOf(scenario) : { counted: false, cuSeconds: null, onDemand: false };
   const agentProfile = scenario.workloads.some(isModelWorkload) ? agentProfileOf(scenario) : null;
   const forModels: Workload[] = models.map((model) => {
     const id = modelWorkloadId(model.id);
@@ -170,6 +189,7 @@ export function withModelWorkloads(
       dailyActiveUsers: 0,
       questionsPerUserPerDay: 0,
       agentOnThisCapacity: agent.counted,
+      ...(agent.counted && agent.onDemand ? { agentOnDemand: true } : {}),
     };
   });
 
