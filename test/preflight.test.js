@@ -163,7 +163,9 @@ const NOW = Date.parse('2026-11-12T12:00:00Z');
 const newestReading = (time) => async () => ({ status: 200, json: { results: [{ tables: [{ rows: [{ '[newest]': time }] }] }] } });
 const freshFuam = newestReading('2026-11-12T10:00:00');
 const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
-  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, ...deps,
+  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW,
+  // The folder of the project is not under test unless a test says so: where no shell runs the build, any folder is fine.
+  platform: 'linux', ...deps,
 });
 // A run that names FUAM's workspace, unless the test names FUAM itself or goes without it: a run that does not name it fails its check (the tests of that are below).
 const namesFuam = (args) => (args.some((arg) => arg === '--skip-fuam' || arg.startsWith('--fuam-')) ? args : ['--fuam-workspace', 'FUAM', ...args]);
@@ -373,7 +375,7 @@ test('the model of a run is said when it is not validated or retires soon, and a
 
 test('a Node.js below the floors is refused with how to get one on Windows, macOS and Linux, and each line of the message is kept under its arrow', async () => {
   for (const [version, supported] of [['20.18.9', false], ['20.19.0', true], ['22.11.9', false], ['22.12.0', true], ['23.9.0', false], ['24.0.0', true], ['18.20.4', false]]) assert.equal(nodeSupported(version), supported, version);
-  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line (the engines of the root package.json state the same floors)');
+  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line (the floors that Vite 8, which builds the app, declares)');
   const refused = await preflight([], { nodeVersion: '20.11.0' });
   const node = refused.checks.find((entry) => entry.id === 'node');
   assert.equal(node.status, 'fail');
@@ -386,6 +388,22 @@ test('a Node.js below the floors is refused with how to get one on Windows, macO
   assert.equal(refused.ok, false);
   assert.match(formatChecks(refused.checks), /\[FAIL\] Node\.js +v20\.11\.0 is not supported[^\n]*\n {9}-> Install Node\.js 24 [^\n]*\n {14}Windows: [^\n]*\n {14}macOS: +[^\n]*\n {14}Linux: +/, 'the other lines are indented under the first');
   assert.equal(statusOf(await preflight([], { nodeVersion: '20.19.0' })).node, 'ok');
+});
+
+test('a project folder that Windows would misread stops a run that builds the app, as a failing check; it says nothing elsewhere, or when the app is not built', async () => {
+  const unsafe = { platform: 'win32', projectDir: 'C:\\R&D\\planner' };
+  const refused = await preflight([], unsafe);
+  const folder = refused.checks.find((entry) => entry.id === 'folder');
+  assert.equal(folder.status, 'fail');
+  assert.equal(folder.label, 'Project folder');
+  assert.equal(folder.detail, 'the path of the project, "C:\\R&D\\planner", holds "&"');
+  assert.match(folder.fix, /^On Windows the build of the app runs through cmd\.exe.*Clone or copy the project to a folder whose path has none of /);
+  assert.equal(refused.ok, false);
+  assert.match(formatChecks(refused.checks), /\[FAIL\] Project folder +the path of the project/);
+  for (const [what, args, deps] of [['Linux', [], { platform: 'linux', projectDir: unsafe.projectDir }], ['step 1 only', ['--skip-rayfin'], unsafe], ['--what-if', ['--what-if'], unsafe],
+    ['a safe folder', [], { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
+    assert.equal(statusOf(await preflight(args, deps)).folder, undefined, what);
+  }
 });
 
 test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {

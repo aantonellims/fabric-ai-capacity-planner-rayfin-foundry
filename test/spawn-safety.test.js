@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exec } from '../scripts/lib/cli.mjs';
-import { ACCEPTED, SHELL_UNSAFE, assertShellSafe, shapeProblems, usesShell } from '../scripts/lib/validate.mjs';
-import { BICEP_TEMPLATE, optionProblems, parseArgs } from '../scripts/deploy.mjs';
+import { exec, root } from '../scripts/lib/cli.mjs';
+import { ACCEPTED, SHELL_UNSAFE, assertShellSafe, projectFolderProblem, shapeProblems, usesShell } from '../scripts/lib/validate.mjs';
+import { azureBaseArgs, optionProblems, parseArgs } from '../scripts/deploy.mjs';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const SUB = 'eeeeeeee-5555-4555-8555-555555555555';
 const CAP = 'dddddddd-4444-4444-8444-444444444444';
@@ -38,16 +37,49 @@ test('a value that cmd.exe would read as more than text is refused, with the cha
   }
 });
 
-// ---------- exec: a shim gets a checked command line, everything else gets its arguments as they are ----------
-test('the Azure template is a path inside the project, which is where the commands run from, so a clone in a folder whose name has & or % in it still deploys', () => {
-  assert.equal(isAbsolute(BICEP_TEMPLATE), false);
-  assert.doesNotThrow(() => assertShellSafe(['deployment', 'sub', 'create', '--template-file', BICEP_TEMPLATE]));
-  assert.ok(existsSync(join(fileURLToPath(new URL('..', import.meta.url)), BICEP_TEMPLATE)), 'and it is where it says');
+// ---------- the project folder: what runs from it, and what goes to az ----------
+test('no path of this machine goes to az with the Azure template: it is given inside the project, where every command runs from', () => {
+  const args = azureBaseArgs({ subscription: SUB, location: 'swedencentral' }, ['environmentName=cuplanner']);
+  const template = args[args.indexOf('--template-file') + 1];
+  assert.equal(isAbsolute(template), false);
+  assert.ok(existsSync(join(root, template)), 'and it is where it says');
+  assert.doesNotThrow(() => assertShellSafe(args));
   const seen = [];
-  exec('az', ['deployment', 'sub', 'what-if', '--template-file', BICEP_TEMPLATE], { platform: 'win32', spawn: (command, args, options) => { seen.push(options.cwd); return { status: 0, stdout: '', stderr: '' }; } });
-  assert.equal(seen[0], fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]$/, ''), 'exec runs from the project folder unless told otherwise');
+  exec('az', ['deployment', 'sub', 'what-if', ...args], { platform: 'win32', spawn: (command, spawned, options) => { seen.push(options.cwd); return { status: 0, stdout: '', stderr: '' }; } });
+  assert.equal(seen[0], root, 'exec runs from the project folder unless told otherwise');
 });
 
+test('a project folder that cmd.exe would read as more than text is named on Windows, where the build of the app runs through it, and is no problem elsewhere', () => {
+  for (const [what, folder] of [['an ampersand', 'C:\\R&D\\planner'], ['a caret', 'C:\\a^b\\planner'], ['a percent sign', 'C:\\100%\\planner'], ['an exclamation mark', 'C:\\Hello!\\planner'],
+    ['a semicolon', 'C:\\a;b\\planner'], ['a backtick', 'C:\\a`b\\planner']]) {
+    const found = projectFolderProblem(folder, 'win32');
+    assert.ok(found, what);
+    assert.ok(found.problem.includes(folder), `${what}: the message shows the path`);
+    assert.match(found.fix, /Clone or copy the project to a folder whose path has none of & \^ % ! ; ` .*run again/);
+    for (const platform of ['linux', 'darwin']) assert.equal(projectFolderProblem(folder, platform), undefined, `${what} on ${platform}`);
+  }
+  assert.match(projectFolderProblem('C:\\R&D\\planner', 'win32').problem, /holds "&"/);
+  for (const folder of ['C:\\src\\planner', 'C:\\Users\\Jérôme Dupont\\Documents (travail)\\planner', 'D:\\Données\\app', '\\\\server\\share\\app', 'C:\\Users\\a.b-c_d\\x']) {
+    assert.equal(projectFolderProblem(folder, 'win32'), undefined, folder);
+  }
+});
+
+test('a run that builds the app is refused before anything is created when the project folder is one of those; a run that does not build it is not', () => {
+  const unsafe = { folder: 'C:\\R&D\\planner', platform: 'win32' };
+  const safe = { folder: 'C:\\src\\planner', platform: 'win32' };
+  const builds = ['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allow-all-models'];
+  assert.deepEqual(optionProblems(parseArgs(builds), 'all', safe), []);
+  for (const phase of ['all', 'rayfin']) {
+    const problems = optionProblems(parseArgs(builds), phase, unsafe);
+    assert.equal(problems.length, 1, phase);
+    assert.match(problems[0], /^The path of the project, "C:\\R&D\\planner", holds "&"\. .*Clone or copy the project to a folder whose path has none of /, phase);
+  }
+  for (const [what, args, phase] of [['--skip-rayfin', ['--subscription', SUB, '--skip-rayfin'], 'all'], ['--what-if', ['--subscription', SUB, '--what-if'], 'all'], ['step 1', ['--subscription', SUB], 'provision']]) {
+    assert.deepEqual(optionProblems(parseArgs(args, phase), phase, unsafe), [], what);
+  }
+});
+
+// ---------- exec: a shim gets a checked command line, everything else gets its arguments as they are ----------
 function fakeSpawn(calls) {
   return (command, args, options) => { calls.push({ command, args, shell: options.shell }); return { status: 0, stdout: '', stderr: '', error: undefined }; };
 }

@@ -63,7 +63,11 @@ const fieldName = (key) => {
 };
 
 // The reason a query failed, from the error the Power BI API gives (in the answer of a failed request, HTTP 400, or inside a result): the engine's own message when there is one.
-const reasonOf = (error) => oneLine(error?.['pbi.error']?.details?.find((entry) => entry?.code === 'DetailsMessage')?.detail?.value ?? error?.message ?? error?.code ?? 'no reason given');
+const reasonOf = (error) => {
+  const details = error?.['pbi.error']?.details;
+  const engine = Array.isArray(details) ? details.find((entry) => entry?.code === 'DetailsMessage')?.detail?.value : undefined;
+  return oneLine([engine, error?.message, error?.code].find((text) => typeof text === 'string' && text.trim()) ?? 'no reason given');
+};
 const QUERY_FAILED = 'The model answered with an error: open FUAM_Core_SM in Fabric and check that its data source can be read, then run the check again.';
 
 // What the Power BI REST API said to a query of one row: { newestMs } (null when FUAM holds no reading), or { problem } when the query itself failed.

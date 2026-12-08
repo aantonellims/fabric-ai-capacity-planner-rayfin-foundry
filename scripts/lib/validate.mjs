@@ -35,6 +35,20 @@ export function assertShellSafe(values) {
   }
 }
 
+// The folder of the project, where the build of the app runs from. On Windows the build goes through cmd.exe, and the command files that npm puts in node_modules\.bin read the name of
+// their own folder with a line that cmd.exe cuts at an ampersand and loses a caret in: it would fail when the Azure resources are already created. The same characters are refused
+// as in any value that reaches a shell. Returns { problem, fix }, or undefined when the folder is fine (always, where no shell runs the build).
+export function projectFolderProblem(folder, platform = process.platform) {
+  if (platform !== 'win32') return undefined;
+  const found = SHELL_UNSAFE.exec(String(folder));
+  if (!found) return undefined;
+  return {
+    problem: `the path of the project, "${String(folder).replace(/[\u0000-\u001f\u007f]/g, '?')}", holds ${describeChar(found[0])}`,
+    fix: 'On Windows the build of the app runs through cmd.exe, which reads that as more than text and cuts the path. Clone or copy the project to a folder whose path has none of & ^ % ! ; ` '
+      + '(for example C:\\src\\ai-capacity-planner), then run again.',
+  };
+}
+
 const LINE = /^[^\u0000-\u001f\u007f]*$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REGION = /^[a-z0-9]{2,40}$/;

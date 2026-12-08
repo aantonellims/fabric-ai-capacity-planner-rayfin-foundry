@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { activeTenant, az, azJson, azTsv, azureToken, ensureTenant, exec, explainFailure, fabric, GUID, isMain, loadState, log, recordedEnvironments, root, saveState, step } from './lib/cli.mjs';
-import { shapeProblems } from './lib/validate.mjs';
+import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, allowListProblems, allowListRecord, allowListValue, applyRecordedAllowList, describeAllowList } from './lib/allowlist.mjs';
 import { buildEnvironment, buildInfoLine, readBuildInfo } from './lib/build-info.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, isListedModel, modelList, movesToAnotherDeployment, unlistedModelProblem, versionOf } from './lib/model.mjs';
@@ -180,9 +180,12 @@ export function openingLines(options, phase, { reused, build = readBuildInfo(roo
   ];
 }
 
-// What is wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM.
-export function optionProblems(options, phase = 'all') {
+// What was wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM and builds the
+// app, from the folder of the project (`where` is for the tests).
+export function optionProblems(options, phase = 'all', where = {}) {
   const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
+  const folder = deploysApp(options, phase) ? projectFolderProblem(where.folder ?? root, where.platform) : undefined;
+  if (folder) problems.push(`${folder.problem[0].toUpperCase()}${folder.problem.slice(1)}. ${folder.fix}`);
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) problems.push('--environment must be 3-20 lowercase letters or digits.');
   if (options.capacityId && options.capacityName) problems.push('Give --capacity-id or --capacity-name, not both.');
   const given = (value) => String(value ?? '').trim() !== '';
@@ -285,16 +288,15 @@ export function ensureOwnResourceGroup(options, run = (args) => az(args, { allow
   }
 }
 
-// The template is given relative to the project folder, where every command of the scripts runs: a clone in a folder whose name has an `&` or a `%` in it (which az, a batch file, would
-// read as more than text) still deploys.
-export const BICEP_TEMPLATE = path.join('infra', 'main.bicep');
+// The Azure template is given inside the project, where every command of the scripts runs from: no path of this machine goes to az, which on Windows a shell reads.
+export const azureBaseArgs = (options, parameters) => ['--subscription', options.subscription, '--location', options.location, '--template-file', path.join('infra', 'main.bicep'), '--parameters', ...parameters];
 
 function deployAzure(options, state) {
   const principal = currentPrincipal();
   ensureOwnResourceGroup(options);
   const tenantId = azTsv(['account', 'show', '--query', 'tenantId']);
   const parameters = azureParameters(options, principal);
-  const base = ['--subscription', options.subscription, '--location', options.location, '--template-file', BICEP_TEMPLATE, '--parameters', ...parameters];
+  const base = azureBaseArgs(options, parameters);
   if (options.whatIf) {
     step('Azure what-if');
     log('Read-only preview: no role assignment, agent or Fabric item is created.');

@@ -164,6 +164,12 @@ test('a reading that cannot be had is a warning, never a failure, and names the 
   assert.match(dax[0].fix, /^The model answered with an error: open FUAM_Core_SM in Fabric and check that its data source can be read/);
   assert.match((await ask(() => ({ status: 400, json: { error: { code: 'DatasetExecuteQueriesError' } } })))[0].detail, /the query failed: DatasetExecuteQueriesError/);
   assert.match((await ask(() => ({ status: 400, json: 'Bad request: the query is not valid' })))[0].detail, /the query failed: Bad request: the query is not valid/);
+  // An answer of another shape is no reason to throw: the details are not always a list, and an empty message says nothing.
+  assert.match((await ask(() => ({ status: 400, json: { error: { code: 'DatasetExecuteQueriesError', 'pbi.error': { details: { code: 'DetailsMessage' } } } } })))[0].detail, /the query failed: DatasetExecuteQueriesError\)/);
+  assert.match((await ask(() => ({ status: 400, json: { error: { code: 'DatasetExecuteQueriesError', message: '' } } })))[0].detail, /the query failed: DatasetExecuteQueriesError\)/);
+  assert.match((await ask(() => ({ status: 400, json: { error: {} } })))[0].detail, /the query failed: no reason given\)/);
+  assert.match((await ask(() => ({ status: 400 })))[0].detail, /the query failed: no reason given\)/);
+  assert.match((await ask(() => ({ status: 200, json: { results: [{ error: { 'pbi.error': { details: 'a string' }, message: 'oops' } }] } })))[0].detail, /the query failed: oops\)/);
   assert.deepEqual(await readNewest({ execute: async () => rowOf(hoursAgo(1)), fuam, capacityId: CAP }), { newestMs: Math.floor((NOW - 3_600_000) / 30_000) * 30_000 });
 });
 

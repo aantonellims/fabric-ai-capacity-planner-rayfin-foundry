@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
 import { capacityEventsProblems } from './lib/capacity-events.mjs';
-import { shapeProblems } from './lib/validate.mjs';
+import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
@@ -23,8 +23,7 @@ export const MIN_AZ = [2, 50, 0];
 // are not declared to support them, but they have not been seen to fail.
 export const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 // Vite 8, which builds the app, declares ^20.19.0 || >=22.12.0: an older 20.x or 22.x passes the CLI's own engines check and then fails in the build.
-// These are the floors that the `engines` field of the root package.json states (test/repo.test.js compares them with nodeSupported) and that NODE_FLOORS of the notebook repeats
-// (test/deploy-notebook.test.js keeps those two equal).
+// NODE_FLOORS of the notebook repeats these floors (test/deploy-notebook.test.js keeps the two equal).
 export const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
 
 // How to get a Node.js that the project supports, said when the one found is older. docs/deployment.md#tools says the same (a test keeps them equal).
@@ -256,6 +255,10 @@ export async function runPreflight(options, deps = {}) {
     if (nodeNewer(nodeVersion)) return check('node', 'Node.js', 'warn', `${shown} is newer than the versions the Rayfin CLI declares support for (20, 22, 24)`, 'Continue; if the Rayfin step fails, install Node.js 24 LTS from https://nodejs.org and run again.');
     return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, NODE_HELP);
   });
+
+  // A line only when there is something to say: the build of the app runs through cmd.exe on Windows, and some folder names break it (see projectFolderProblem).
+  const folderProblem = phases.rayfin ? projectFolderProblem(deps.projectDir ?? root, deps.platform) : undefined;
+  if (folderProblem) checks.push(check('folder', 'Project folder', 'fail', folderProblem.problem, folderProblem.fix));
 
   let account;
   await attempt('az', 'Azure CLI', async () => {

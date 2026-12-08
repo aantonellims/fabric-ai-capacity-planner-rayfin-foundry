@@ -176,6 +176,8 @@ A value is checked when the options are read, before anything is called, and a v
 **What reaches a shell.** On Windows the Azure CLI and npm are batch files, which only `cmd.exe` can run, and `cmd.exe` reads a line for more than text (`&`, `|`, `<`, `>`, `^`, quotes, and `%`, which it expands even inside quotes). The scripts therefore start nothing through a shell except `az` and `npm` (Node.js, azd and Git are started directly, and so is everything on Linux and macOS, where no shell is used at all),
 and they refuse any argument for those two that holds a double quote, `&`, `|`, `<`, `>`, `^`, `%`, `!`, `;`, a backtick or a control character (a line break included) before anything is started, whichever option or recorded file it came from. Spaces and parentheses are fine: they are quoted. A name that only goes to the Fabric API as text (a workspace or capacity name) may hold punctuation, such as `R&D (prod)`, but not a line break.
 
+The folder of the project gets the same check on Windows when step 2 runs, because the build of the app goes through `cmd.exe` too: a path that holds one of those characters (`C:\R&D\planner`, for example) is refused before anything is created, with the advice to clone the project to a folder without them. On Linux and macOS any folder is fine.
+
 ### Which models the app may read
 
 The app's functions run as the person who deployed it, so finding, profiling and probing a semantic model works for every person who can open the app on every model **the deployer** can read, not only the ones that person is allowed to see. The deployment therefore asks you, once, which models the app may read, and does not start without an answer. Give exactly one of:
@@ -452,6 +454,7 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | `azd` is not found or is older than 1.37 | Install or upgrade it (the preflight prints the command), or pass `--azd-path <executable>` |
 | `Skill <name> has no resolved immutable version` | A Skill was not registered. Run `node scripts/deploy-agents.mjs --environment <environment>` again (without `--skip-skills`) |
 | Step 2 stops with `CapacityNotActive` | The capacity of the workspace is paused. Resume it and run step 2 again |
+| The preflight, or the start of step 2, says that the path of the project holds `&` (or `^`, `%`, `!`, `;`, a backtick) | On Windows the build of the app runs through `cmd.exe`, which misreads those characters. Clone or copy the project to a folder whose path has none of them (for example `C:\src\ai-capacity-planner`) and run again |
 | `npm ci` fails | The npm packages come from `registry.npmjs.org`, or from the registry or mirror that you configured for npm (`npm config set registry <url>`, an `.npmrc` or `NPM_CONFIG_REGISTRY`): allow that address, or deploy from a machine that can reach it |
 | `rayfin up` fails | The Rayfin CLI's own message is shown, with the end of its output. Fix the cause and run step 2 again: it continues where it stopped |
 | The smoke check warns that the app has not answered | A new address can take several minutes: run `node scripts/smoke.mjs` again. A 404 later means the capacity is paused |
