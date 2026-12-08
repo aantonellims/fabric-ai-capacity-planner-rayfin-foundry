@@ -51,7 +51,8 @@ test('no path of this machine goes to az with the Azure template: it is given in
 
 test('a project folder that cmd.exe cannot work from is named on Windows, where the build of the app and the Azure CLI run through it, and is no problem elsewhere', () => {
   for (const [what, folder, said] of [['an ampersand', 'C:\\R&D\\planner', 'holds "&"'], ['a semicolon', 'C:\\a;b\\planner', 'holds ";"'], ['a caret', 'C:\\a^b\\planner', 'holds "^"'],
-    ['a network path', '\\\\server\\share\\planner', 'is on a network path'], ['the network path of WSL', '\\\\wsl$\\Ubuntu\\home\\me\\planner', 'is on a network path']]) {
+    ['a network path', '\\\\server\\share\\planner', 'starts with two backslashes'], ['the network path of WSL', '\\\\wsl$\\Ubuntu\\home\\me\\planner', 'starts with two backslashes'],
+    ['a device path, which cmd.exe cannot work in either', '\\\\?\\C:\\src\\planner', 'starts with two backslashes']]) {
     const found = projectFolderProblem(folder, 'win32');
     assert.ok(found, what);
     assert.ok(found.problem.includes(said), `${what}: ${found.problem}`);
@@ -60,7 +61,7 @@ test('a project folder that cmd.exe cannot work from is named on Windows, where 
     for (const platform of ['linux', 'darwin']) assert.equal(projectFolderProblem(folder, platform), undefined, `${what} on ${platform}`);
   }
   // Measured with cmd.exe, started the way Node.js starts a command file, on the first lines of the command files that npm puts in node_modules\.bin: these come through.
-  for (const folder of ['C:\\src\\planner', 'C:\\Users\\Jérôme Dupont\\Documents (travail)\\planner', 'D:\\Données\\app', 'C:\\Users\\a.b-c_d\\x', 'C:\\100%\\planner', 'C:\\Hello!\\planner', 'C:\\a`b\\planner', '\\\\?\\C:\\src\\planner']) {
+  for (const folder of ['C:\\src\\planner', 'C:\\Users\\Jérôme Dupont\\Documents (travail)\\planner', 'D:\\Données\\app', 'C:\\Users\\a.b-c_d\\x', 'C:\\100%\\planner', 'C:\\Hello!\\planner', 'C:\\a`b\\planner', 'Z:\\planner']) {
     assert.equal(projectFolderProblem(folder, 'win32'), undefined, folder);
   }
 });

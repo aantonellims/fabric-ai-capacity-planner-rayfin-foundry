@@ -38,10 +38,10 @@ export function assertShellSafe(values) {
 // The folder of the project, where the build of the app and the Azure CLI run from on Windows, through cmd.exe. Measured, with cmd.exe started the way Node.js starts a command file and
 // the first lines of the command files that npm puts in node_modules\.bin: an ampersand cuts the folder name where the file reads its own place, a caret is dropped from it, and a
 // semicolon splits the PATH entry that npm adds for node_modules\.bin; a percent sign, an exclamation mark, a backtick, spaces, parentheses and accents come through. And cmd.exe
-// cannot work in a network path (\\server\share, \\wsl$\...): it falls back to the Windows folder. Returns { problem, fix }, or undefined when the folder is fine (always, where no
-// shell runs the build). A device path (\\?\C:\...) is a local one.
+// cannot work in a path that starts with two backslashes (a network path, \\server\share or \\wsl$\..., or a device path): it falls back to the Windows folder. Returns
+// { problem, fix }, or undefined when the folder is fine (always, where no shell runs the build).
 const BREAKS_CMD = /[&^;]/;
-const NETWORK_PATH = /^\\\\(?![?.]\\)/;
+const NETWORK_PATH = /^\\\\/;
 const MOVE = 'Move the project folder (or copy it with its infra/.deployment folder, which holds the state of earlier runs)';
 
 export function projectFolderProblem(folder, platform = process.platform) {
@@ -57,7 +57,7 @@ export function projectFolderProblem(folder, platform = process.platform) {
   }
   if (NETWORK_PATH.test(text)) {
     return {
-      problem: `the project is on a network path, "${shownPath}"`,
+      problem: `the path of the project, "${shownPath}", starts with two backslashes (a network path)`,
       fix: `On Windows the build of the app and the Azure CLI run through cmd.exe, which cannot work from a network path (\\\\server\\share). ${MOVE} to a local drive, for example C:\\src\\ai-capacity-planner, then run again.`,
     };
   }

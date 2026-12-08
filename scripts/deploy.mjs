@@ -201,6 +201,7 @@ export function optionProblems(options, phase = 'all') {
     if (options.whatIf) problems.push('--what-if previews the Azure part, which --foundry-endpoint leaves out: there is nothing to preview.');
     if (options.skipRayfin) problems.push('--skip-rayfin leaves step 2 out and --foundry-endpoint leaves step 1 out: nothing would be deployed.');
   }
+  if (options.whatIf && options.skipAzure) problems.push('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');
   if (options.workspaceId !== undefined && !GUID.test(options.workspaceId)) problems.push(`--workspace-id "${options.workspaceId}" is not a GUID.`);
   if (options.servicePrincipal !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}$/.test(options.servicePrincipal)) problems.push('--service-principal must start with a letter or digit, use only letters, digits, spaces, ".", "_" and "-", and be at most 120 characters.');
   return problems;
@@ -590,7 +591,6 @@ export async function runDeployment(argv, phase = 'all', where = {}) {
   for (const line of openingLines(options, phase, { reused })) log(line);
   applyPhase(options, phase);
   if (phase === 'all' && options.foundryEndpoint !== undefined) log('--foundry-endpoint names a project that already has the agent, so step 1 (the Azure resources and the agent) is left out.');
-  if (options.whatIf && options.skipAzure) throw new Error('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');
   const state = loadState(options.environment);
   if (phase === 'rayfin') {
     requireProvisioned(options, state);

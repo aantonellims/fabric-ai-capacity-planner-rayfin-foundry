@@ -100,6 +100,7 @@ test('the guide lists, for every option, what it accepts, in the words the scrip
   assert.match(guide, /\*\*What reaches a shell\.\*\*/);
   assert.match(guide, /refuse any argument for those two that holds a double quote/);
   assert.match(guide, /The folder of the project is checked the same way on Windows, in every run/);
+  assert.match(guide, /\*\*Region\.\*\* The accelerator's Eventstream receives the operation events of capacities in the region of its own workspace only.*Cross-region is not supported for Microsoft\.Fabric\.CapacityOperationEvents.*the \*\*same region\*\* as the capacities it watches/s, 'the accelerator section says that it has to be in the region of the capacities');
   assert.match(guide, /\| The preflight, or the start of a run, says that the path of the project holds `&`, `\^` or `;`, or is on a network path \|/, 'and the troubleshooting says what to do about it');
 });
 

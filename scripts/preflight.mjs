@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
-import { capacityEventsProblems } from './lib/capacity-events.mjs';
+import { acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-events.mjs';
 import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
@@ -498,10 +498,15 @@ export async function runPreflight(options, deps = {}) {
       checks.push(check('allowed-models', 'Allowed models', 'warn', 'not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models', ALLOW_LIST_NOT_GIVEN.replace(/\n\s+/g, ' ')));
     }
 
+    // The capacities the app will serve: those of the models it may read.
+    const served = checks.filter((entry) => entry.id.startsWith('allowed-model-') && entry.capacity).map((entry) => entry.capacity);
+    // The accelerator only receives the operation events of the capacities in its own region: said when it is connected, for the capacities whose region is known.
+    const events = options.capacityEventsUri ? acceleratorRegionCheck(served) : undefined;
+    if (events) checks.push(check('capacity-events-region', 'Accelerator region', events.status, events.detail, events.fix));
+
     // How recent FUAM's data is for the capacities the app will serve (those of the models it may read, or any capacity when it may read every model), as this account reads it. An old or an
     // unreadable reading is a warning with what to do, never a failure: the deployment does not need the data, the app's users do.
     if (fuamModel) {
-      const served = checks.filter((entry) => entry.id.startsWith('allowed-model-') && entry.capacity).map((entry) => entry.capacity);
       const execute = deps.executeQuery ?? (async (call) => {
         let token;
         try { token = (deps.powerBiToken ?? (() => (deps.token ?? azureToken)(POWER_BI_RESOURCE)))(); } catch { throw Object.assign(new Error('no token'), { code: 'NO_TOKEN' }); }

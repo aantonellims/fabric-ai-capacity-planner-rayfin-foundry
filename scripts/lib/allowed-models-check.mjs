@@ -68,8 +68,9 @@ export async function checkAllowedModels(ids, { resolveItems, request, capacitie
       continue;
     }
     const capacity = (await capacitiesOnce()).find((candidate) => String(candidate.id).toLowerCase() === String(workspace.capacityId).toLowerCase());
-    // The capacity is kept on the check (id and, when it is readable, name): the freshness of FUAM's data is asked for the capacities the app will serve.
-    const served = { capacity: { id: String(workspace.capacityId).toLowerCase(), ...(capacity ? { name: capacity.displayName } : {}) } };
+    // The capacity is kept on the check (id and, when it is readable, name and region): the freshness of FUAM's data is asked for the capacities the app will serve, and the region
+    // of the accelerator has to be theirs.
+    const served = { capacity: { id: String(workspace.capacityId).toLowerCase(), ...(capacity ? { name: capacity.displayName, ...(capacity.region ? { region: capacity.region } : {}) } : {}) } };
     if (!capacity) {
       checks.push(check(checkId, label, 'warn', `${name} in the workspace "${workspace.name}", on the capacity ${workspace.capacityId} (its name and state are not readable with this account)`,
         'This account lists only the capacities it administers or contributes to. The app still works.', served));

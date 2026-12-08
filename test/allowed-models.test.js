@@ -104,7 +104,7 @@ test('one line for each model: its name, its workspace, and the name and state o
   assert.deepEqual(checks.map((entry) => [entry.id, entry.status]), [['allowed-model-1', 'ok'], ['allowed-model-2', 'ok']]);
   assert.equal(checks[0].detail, `"Sales model" (${M1}) in the workspace "Sales", on the capacity Cap One (F64, Active)`);
   assert.equal(checks[1].detail, `"Stock model" (${M2}) in the workspace "Sales", on the capacity Cap One (F64, Active)`);
-  assert.deepEqual(checks[0].capacity, { id: CAP1, name: 'Cap One' }, 'the capacity is kept for the check of FUAM\'s data');
+  assert.deepEqual(checks[0].capacity, { id: CAP1, name: 'Cap One', region: 'West Europe' }, 'the capacity is kept for the checks of FUAM\'s data and of the accelerator\'s region');
   assert.equal(fake.asked.filter((route) => route === `/workspaces/${WS1}`).length, 1, 'a workspace is read once, however many models it holds');
   assert.ok(checks.every((entry) => entry.label === 'Allowed model'));
 });

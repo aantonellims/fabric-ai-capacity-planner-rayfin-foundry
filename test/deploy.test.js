@@ -454,6 +454,7 @@ test('the scripts refuse bad input before any call to Azure or Fabric, with a me
   const whatIf = run('deploy.mjs', '--subscription', SUB, '--skip-azure', '--what-if');
   assert.equal(whatIf.status, 1);
   assert.match(whatIf.stderr, /--what-if cannot be combined with --skip-azure/);
+  assert.match(optionProblems(parseArgs(['--subscription', SUB, '--skip-azure', '--what-if'])).join('\n'), /--what-if cannot be combined with --skip-azure/, 'it is an option problem, reported with the others whatever folder the project is in');
 
   // A run that does not say where FUAM is stops at once, whichever script it starts with; one that goes without FUAM, or only provisions Azure, is not stopped for it.
   for (const [script, args] of [['deploy.mjs', ['--subscription', SUB]], ['deploy-rayfin.mjs', ['--environment', 'cuplanner']]]) {

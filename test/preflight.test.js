@@ -309,6 +309,32 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], ...baseTable()] }))['entra-apps'], 'fail');
   assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
+  // The accelerator only receives the operation events of capacities in the region of its own workspace: said when it is connected, for the capacities the allowed models run on.
+  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
+  assert.equal(region.status, 'ok');
+  assert.match(region.detail, /^the capacities the app serves are in West Europe: the workspace of the accelerator has to be on a capacity in the same region$/);
+  assert.equal(statusOf(await preflight([])) ['capacity-events-region'], undefined, 'nothing is said without the accelerator');
+});
+
+test('with the accelerator connected, capacities of the app in two regions are a warning: one accelerator serves one region', async () => {
+  const SECOND = 'cccccccc-3333-4333-8333-333333333333';
+  const SECOND_MODEL = 'dddddddd-6666-4666-8666-666666666666';
+  const second = { ...capacity(SECOND, 'Cap France', 'Active', 'F8'), region: 'France Central' };
+  const items = new Map([[SALES, SALES_WS], [SECOND_MODEL, 'ffffffff-7777-4777-8777-777777777777']]);
+  const result = await preflight(['--allowed-models', `${SALES},${SECOND_MODEL}`, '--capacity-name', 'Cap One', '--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'], {
+    table: [[/^az ad app list/, ok('')], ...baseTable()],
+    resolveItems: async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: items.get(id) }])),
+    fabric: async (method, route) => {
+      if (route === '/workspaces/ffffffff-7777-4777-8777-777777777777') return { status: 200, json: { displayName: 'France', capacityId: SECOND } };
+      if (route === `/workspaces/ffffffff-7777-4777-8777-777777777777/items/${SECOND_MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'France model' } };
+      return fabricStub({ capacities: [capacity(CAP, 'Cap One', 'Active'), second] })(method, route);
+    },
+  });
+  const region = result.checks.find((entry) => entry.id === 'capacity-events-region');
+  assert.equal(region.status, 'warn');
+  assert.match(region.detail, /^the capacities the app serves are in 2 regions: Cap One \(West Europe\), Cap France \(France Central\)$/);
+  assert.match(region.fix, /Cross-region is not supported for Microsoft\.Fabric\.CapacityOperationEvents/);
+  assert.equal(result.ok, true, 'a warning, never a failure: the deployment does not depend on the events');
 });
 
 test('a run that does not name FUAM fails its check and says where FUAM is readable, and picks nothing; a run that names it searches nothing', async () => {
@@ -400,7 +426,7 @@ test('a project folder that cmd.exe cannot work from stops the run as a failing 
   assert.match(folder.fix, /^On Windows the build of the app runs through cmd\.exe.*then run again\.$/);
   assert.equal(refused.ok, false);
   assert.match(formatChecks(refused.checks), /\[FAIL\] Project folder +the path of the project/);
-  assert.match((await preflight([], { platform: 'win32', projectDir: '\\\\server\\share\\planner' })).checks.find((entry) => entry.id === 'folder').detail, /the project is on a network path/);
+  assert.match((await preflight([], { platform: 'win32', projectDir: '\\\\server\\share\\planner' })).checks.find((entry) => entry.id === 'folder').detail, /starts with two backslashes/);
   assert.equal(statusOf(await preflight(['--skip-rayfin'], unsafe)).folder, 'fail', 'step 1 runs the Azure CLI from the folder too');
   for (const [what, deps] of [['Linux', { platform: 'linux', projectDir: unsafe.projectDir }], ['a good folder', { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
     assert.equal(statusOf(await preflight([], deps)).folder, undefined, what);
