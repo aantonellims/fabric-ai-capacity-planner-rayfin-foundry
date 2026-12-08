@@ -48,6 +48,10 @@ afterEach(() => {
 describe('the model-first flow', () => {
   it('takes the admin from a model to a recommendation, with nothing typed but the usage', async () => {
     render(<App flowServices={fakeFlowServices()} />);
+    // Before a model is chosen the forecast area holds nothing of the plan: no size, no percentage, no score, no CU figure.
+    const forecast = await screen.findByRole('region', { name: 'Forecast' });
+    await within(forecast).findByRole('heading', { level: 2, name: 'Choose a semantic model to start' });
+    expect(forecast.textContent).not.toMatch(/\bF\d+\b|%|confidence|\bCUs?\b|CU-s|CU seconds/i);
     await chooseSales();
 
     // The capacity and its load are found, not asked for, and the size is read, not chosen.
@@ -83,6 +87,11 @@ describe('the model-first flow', () => {
     expect(within(step(3)).getByText('1,600 questions a day')).toBeInTheDocument();
     expect(await screen.findByText(/^Confidence: medium \(\d+\/100\)$/, undefined, SLOW)).toBeInTheDocument();
     expect(await screen.findByText(/F8 is enough/, undefined, SLOW)).toBeInTheDocument();
+    // And once a model is chosen and its numbers are in, the same area shows a size, a percentage, a score and CU figures.
+    expect(forecast.textContent).toMatch(/\bF8\b/);
+    expect(forecast.textContent).toContain('%');
+    expect(forecast.textContent).toMatch(/Confidence: medium/);
+    expect(forecast.textContent).toMatch(/\bCU\b/);
     // It says what it counts, and what it does not.
     expect(screen.getByText(/This counts the DAX queries the questions run/)).toBeInTheDocument();
     // And what margin its figures carry, so nobody has to guess.

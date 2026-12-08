@@ -736,7 +736,8 @@ describe('a scenario file that still carries one of the starter costs the planne
   });
 
   it('reads the older form of the same files, which gave the tokens of the data agent and not their sum', () => {
-    const { agentCuSeconds: _sum, ...rest } = RETIRED.typical;
+    const { name, queriesPerQuestion, daxCuMedian, daxCuP95 } = RETIRED.typical;
+    const rest = { name, queriesPerQuestion, daxCuMedian, daxCuP95 };
     // 50,000 input tokens, half of them cached, and 2,000 output come to 2,500 + 250 + 800 = 3,550 CU-seconds.
     const parsed = parseScenario(fileWith({ ...rest, inputTokens: 50_000, cachedInputSharePct: 50, outputTokens: 2_000 }));
     expect(parsed.ok && parsed.scenario.profiles[0]).toMatchObject({ name: UNMEASURED_NAME, agentCuSeconds: 0 });

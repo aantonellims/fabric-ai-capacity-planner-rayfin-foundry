@@ -19,6 +19,9 @@ import { isMetadataOnlyDax } from '@rayfin-app/shared';
 
 import { NOT_ALLOWED_MESSAGE, NOT_CONFIGURED, NOT_CONFIGURED_MESSAGE, allows, type AllowList } from './allow-list.js';
 
+// The parser has its own module (the events read needs it too); it is still reachable from here, where it used to be.
+export { parseAllowList } from './allow-list.js';
+
 export interface FabricIqRequest {
   /** DiscoverArtifacts, ResolveFabricItem, GetSemanticModelSchema, ValueSearch or ExecuteQuery (MCP), or DatasetProperties (Power BI REST). */
   tool: string;
