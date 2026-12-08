@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { scaled } from '@/test/timing';
 
 import { baselineBackgroundSeries, baselineSeries } from './baseline';
-import { PEAK_NOISE_PCT_AT_100_DAYS, getSku, peakNoisePts } from './constants';
+import { NOISE_REFERENCE_PERCENTILE, PEAK_NOISE_PCT_AT_100_DAYS, getSku, peakNoisePts, percentileNoiseFactor } from './constants';
 import { evaluateSku } from './evaluate';
 import { buildPlan, addedLoad } from './plan';
 import { buildSimulationRequest, defaultScenario, parseScenario, serializeScenario, starterProfile } from './scenario';
@@ -227,5 +227,42 @@ describe('the error the forecast states', () => {
     const loaded = Array.from({ length: 12 }, (_, salt) => measure(dedicated(runs, salt + 1), 'F32', 40).peak);
     loaded.forEach((peak, salt) => expect(peak).toBeCloseTo(alone[salt] + 40, 6));
     expect(deviation(loaded)).toBeCloseTo(deviation(alone), 6);
+  }, scaled(120_000));
+});
+
+describe('the error follows the percentile the plan is sized on', () => {
+  it('is the stated one at the default P95, and wider the further out the percentile is: the standard error of a sample quantile', () => {
+    expect(NOISE_REFERENCE_PERCENTILE).toBe(0.95);
+    expect(percentileNoiseFactor(0.95)).toBeCloseTo(1, 9);
+    // For a bell-shaped spread of the daily peaks the standard error of a quantile is sqrt(p (1 - p)) / density at the quantile.
+    expect(percentileNoiseFactor(0.9)).toBeCloseTo(0.809, 2);
+    expect(percentileNoiseFactor(0.99)).toBeCloseTo(1.766, 2);
+    expect(percentileNoiseFactor(0.999)).toBeCloseTo(4.44, 1);
+    expect(percentileNoiseFactor(0.5)).toBeCloseTo(0.593, 2);
+    for (const [low, high] of [[0.5, 0.75], [0.75, 0.9], [0.9, 0.95], [0.95, 0.99], [0.99, 0.999]]) expect(percentileNoiseFactor(high)).toBeGreaterThan(percentileNoiseFactor(low));
+  });
+
+  it('is held to the percentiles the planner offers, and never fails on what is not one', () => {
+    expect(percentileNoiseFactor(0.2)).toBe(percentileNoiseFactor(0.5));
+    expect(percentileNoiseFactor(1)).toBe(percentileNoiseFactor(0.999));
+    expect(Number.isFinite(percentileNoiseFactor(Number.NaN))).toBe(true);
+    expect(percentileNoiseFactor(Number.NaN)).toBe(1);
+  });
+
+  it('scales the error in points: 2 points at P95 and 100 days for an AI that peaks at half the capacity, 3.5 at P99', () => {
+    expect(peakNoisePts(100, 50, 0.95)).toBeCloseTo(2, 9);
+    expect(peakNoisePts(100, 50, 0.99)).toBeCloseTo(3.53, 2);
+    expect(peakNoisePts(100, 50)).toBe(peakNoisePts(100, 50, 0.95));
+  });
+
+  it('is what the simulation does at P99: the same plan, drawn from 24 other sets of days, varies by about the stated error', () => {
+    const measured = Array.from({ length: 24 }, (_, salt) => {
+      const scenario = dedicated(100, salt + 1);
+      return measure({ ...scenario, policy: { ...scenario.policy, percentile: 0.99 } }, 'F32', 0);
+    });
+    const stated = peakNoisePts(100, mean(measured.map((m) => m.aiPct)), 0.99);
+    const spread = deviation(measured.map((m) => m.peak));
+    expect(spread).toBeGreaterThan(stated * 0.5);
+    expect(spread).toBeLessThan(stated * 1.8);
   }, scaled(120_000));
 });

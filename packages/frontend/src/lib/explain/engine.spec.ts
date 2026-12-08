@@ -29,12 +29,19 @@ describe('the explanation of a borderline recommendation', () => {
   it('works out the distance to the ceiling, the error, twice the error, and what that means for another forecast', () => {
     const how = explainBorderline(edge, 100, scenario).how ?? '';
     expect(how).toContain('The P95 peak on F64, 78.0%, is 2.0 points under your 80% ceiling');
-    expect(how).toContain('about 3.1 points');
-    expect(how).toContain('4% of the AI’s own peak at 100 days');
+    expect(how).toContain('known to about 3.1 points');
+    expect(how).toContain('4% of the AI’s own peak at 100 days and P95');
     expect(how).toContain('the existing load adds none of it');
+    expect(how).toContain('Two forecasts of the same plan differ by about 1.4 times that');
     expect(how).toContain('Within twice that (6.2 points)');
     expect(how).toContain('1 time in 13');
     expect(how).toContain('F128, the next size up, is the safer choice (P95 peak 39.0%)');
+    expect(how).not.toContain('times the one at P95');
+  });
+
+  it('says that the error is wider at a higher percentile than P95, which is where it is measured', () => {
+    const p99 = { policy: { ...scenario.policy, percentile: 0.99 } };
+    expect(explainBorderline({ ...edge, errorPts: 5.5 }, 100, p99).how).toContain('at P99 the error is 1.8 times the one at P95');
   });
 
   it('says that the inputs are more uncertain than the simulation, and does not call it a guarantee', () => {
@@ -61,8 +68,9 @@ describe('the forecast precision control states the same error', () => {
       expect(how).toContain(`${runs} simulated days`);
       expect(how).toContain(`about ±${points} point`);
       expect(how).toContain('one standard deviation');
-      expect(how).toContain('4% of the AI’s own peak at 100 days');
+      expect(how).toContain('4% of the AI’s own peak at 100 days and the default P95');
       expect(how).toContain('the existing load adds none of it');
+      expect(how).toContain('at a higher percentile than P95 (about 1.8 times at P99)');
     }
   });
 });

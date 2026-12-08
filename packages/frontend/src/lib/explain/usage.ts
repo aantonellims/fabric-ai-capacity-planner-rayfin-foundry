@@ -104,7 +104,7 @@ export function explainPolicyField(field: PolicyField, value: number): Explanati
         kind: 'input',
         what: 'Forecast precision',
         source: 'Your choice of how many days the forecast simulates.',
-        how: `${value} simulated days. The planning peak varies by about ±${points} point${points === 1 ? '' : 's'} from one run to another at this setting (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days and the default P95, which is 2 points for an AI that peaks at half the capacity, more for a larger one, and less with more days; the existing load adds none of it). It is larger for a small group of users. A very large scenario simulates fewer days to stay responsive.`,
+        how: `${value} simulated days. The planning peak varies by about ±${points} point${points === 1 ? '' : 's'} from one run to another at this setting (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days and the default P95, which is 2 points for an AI that peaks at half the capacity, more for a larger one, and less with more days; the existing load adds none of it). It is larger for a small group of users, and at a higher percentile than P95 (about 1.8 times at P99). A very large scenario simulates fewer days to stay responsive.`,
         note: 'A recommendation whose peak is within twice that of your ceiling is marked borderline.',
       };
     }

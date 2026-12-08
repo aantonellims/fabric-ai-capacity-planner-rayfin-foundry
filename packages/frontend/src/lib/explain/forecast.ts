@@ -11,6 +11,7 @@ import {
   THROTTLE_MINUTES,
   TIMEPOINT_SECONDS,
   TIMEPOINTS_PER_DAY,
+  percentileNoiseFactor,
 } from '@/lib/planner/constants';
 import { formatCu, formatInt, formatPct } from '@/lib/planner/format';
 import { MONTH_DAYS, type MonthView } from '@/lib/planner/month';
@@ -46,7 +47,9 @@ export function explainBorderline(b: Borderline, runs: number, scenario: Pick<Sc
     source: `From the forecast’s own error: ${formatInt(runs)} random days were simulated, so another forecast of the same plan, drawn from other random days, would not give the same peak.`,
     how: [
       `The P${p} peak on ${b.sku}, ${formatPct(b.planningPeakPct, 1)}, is ${(b.ceilingPct - b.planningPeakPct).toFixed(1)} points under your ${b.ceilingPct}% ceiling.`,
-      `Two forecasts of the same plan differ by about ${b.errorPts.toFixed(1)} points (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days, less with more days; the existing load adds none of it, since it is the same on every simulated day; the figure of Forecast precision in Fine-tune).`,
+      `The planning peak of a forecast is known to about ${b.errorPts.toFixed(1)} points (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days and P95, less with more days${
+        Math.abs(percentileNoiseFactor(scenario.policy.percentile) - 1) < 0.05 ? '' : `; at P${p} the error is ${percentileNoiseFactor(scenario.policy.percentile).toFixed(1)} times the one at P95`
+      }; the existing load adds none of it, since it is the same on every simulated day; the figure of Forecast precision in Fine-tune). Two forecasts of the same plan differ by about 1.4 times that.`,
       `Within twice that (${b.withinPts.toFixed(1)} points) of the ceiling, another forecast has more than 1 time in 13 a peak over it, and then the smallest size within policy is the next one up.`,
       b.saferSku === null
         ? `There is no larger capacity to name than ${b.sku}.`

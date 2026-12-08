@@ -24,22 +24,23 @@ export interface Borderline {
 
 /**
  * The error of the forecast's planning peak on a size, in points of it: the error the forecast states (`peakNoisePts`), of
- * the AI's own planning peak, which is what the random days are of. `aiPeakCu` is that peak in CU (`AddedLoad.peakCu`).
+ * the AI's own planning peak, which is what the random days are of, at the percentile the plan is sized on. `aiPeakCu` is
+ * that peak in CU (`AddedLoad.peakCu`).
  */
-export function forecastErrorPts(runs: number, aiPeakCu: number, cus: number): number {
-  return peakNoisePts(runs, (Math.max(0, aiPeakCu) / cus) * 100);
+export function forecastErrorPts(runs: number, aiPeakCu: number, cus: number, percentile: number): number {
+  return peakNoisePts(runs, (Math.max(0, aiPeakCu) / cus) * 100, percentile);
 }
 
 /** Whether the recommendation is borderline, from the metrics of every size, the policy, the days simulated and the AI's planning peak in CU. */
 export function borderlineOf(
   metrics: readonly SkuMetrics[],
   recommended: SkuMetrics | null,
-  policy: Pick<Policy, 'ceilingPct'>,
+  policy: Pick<Policy, 'ceilingPct' | 'percentile'>,
   runs: number,
   aiPeakCu: number
 ): Borderline | null {
   if (!recommended) return null;
-  const errorPts = forecastErrorPts(runs, aiPeakCu, recommended.cus);
+  const errorPts = forecastErrorPts(runs, aiPeakCu, recommended.cus, policy.percentile);
   const withinPts = BORDERLINE_ERRORS * errorPts;
   if (policy.ceilingPct - recommended.planningPeakPct > withinPts) return null;
   const index = SKUS.findIndex((s) => s.name === recommended.sku);
@@ -59,7 +60,7 @@ export function borderlineOf(
 /** The sentence that says the plan is borderline, in words, for the summary, the Advisor and the verdict. */
 export function describeBorderline(b: Borderline, percentile: number): string {
   const p = Math.round(percentile * 100);
-  const peak = `The P${p} peak on ${b.sku} is ${formatPct(b.planningPeakPct, 1)}, within ${b.withinPts.toFixed(1)} points of your ${formatPct(b.ceilingPct)} ceiling: twice the forecast’s own error, about ${b.errorPts.toFixed(1)} points between two forecasts of the same plan. Another forecast, from other random days, could need a larger capacity.`;
+  const peak = `The P${p} peak on ${b.sku} is ${formatPct(b.planningPeakPct, 1)}, within ${b.withinPts.toFixed(1)} points of your ${formatPct(b.ceilingPct)} ceiling: twice the forecast’s own error, which is about ${b.errorPts.toFixed(1)} points (one standard deviation) from one forecast of the plan to another. Another forecast, from other random days, could need a larger capacity.`;
   const safer =
     b.saferSku === null
       ? `There is no larger capacity to name than ${b.sku}.`

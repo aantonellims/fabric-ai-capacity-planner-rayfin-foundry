@@ -141,16 +141,57 @@ export const PEAK_NOISE_PCT_AT_100_DAYS = 4;
  */
 export const NOISE_REFERENCE_AI_PEAK_PCT = 50;
 
-/** One standard deviation of the planning peak, in points of the capacity, when `runs` days are simulated and the AI's own planning peak is `aiPeakPct` of it. */
-export function peakNoisePts(runs: number, aiPeakPct: number = NOISE_REFERENCE_AI_PEAK_PCT): number {
-  return (PEAK_NOISE_PCT_AT_100_DAYS / 100) * aiPeakPct * Math.sqrt(100 / Math.max(1, runs));
+/** The planning percentile the stated error is measured at: the planner's default, P95. */
+export const NOISE_REFERENCE_PERCENTILE = 0.95;
+
+/** The standard normal quantile (Acklam's rational approximation, relative error about 1e-9), for 0 < p < 1. */
+function normalQuantile(p: number): number {
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+  const tail = (q: number) => (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  const low = 0.02425;
+  if (p < low) return tail(Math.sqrt(-2 * Math.log(p)));
+  if (p > 1 - low) return -tail(Math.sqrt(-2 * Math.log(1 - p)));
+  const q = p - 0.5;
+  const r = q * q;
+  return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+/** The standard error of a sample quantile at `p`, over the spread of the sample, for a bell-shaped sample: sqrt(p (1 - p)) over the density at the quantile. */
+function quantileError(p: number): number {
+  const z = normalQuantile(p);
+  return Math.sqrt(p * (1 - p)) / (Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI));
+}
+
+/**
+ * How much noisier the planning peak is at the percentile the plan is sized on than at P95, which the stated error is
+ * measured at. The planning peak is a quantile of the days' peaks, and the further out the quantile, the fewer of the
+ * days stand behind it: the standard error of a sample quantile is sqrt(p (1 - p)) over the density at it. That makes P90
+ * 0.81 times the error of P95 and P99 1.77 times (the planner's own measurements, over 40 other sets of days, gave 0.73
+ * and 1.3 to 3.9: more for a small group of users, whose daily peaks have a longer tail). Held to the percentiles the
+ * planner offers, 0.5 to 0.999.
+ */
+export function percentileNoiseFactor(percentile: number): number {
+  if (!Number.isFinite(percentile)) return 1;
+  const p = Math.min(Math.max(percentile, 0.5), 0.999);
+  return quantileError(p) / quantileError(NOISE_REFERENCE_PERCENTILE);
+}
+
+/**
+ * One standard deviation of the planning peak, in points of the capacity, when `runs` days are simulated, the AI's own
+ * planning peak is `aiPeakPct` of it, and the plan is sized on `percentile`.
+ */
+export function peakNoisePts(runs: number, aiPeakPct: number = NOISE_REFERENCE_AI_PEAK_PCT, percentile: number = NOISE_REFERENCE_PERCENTILE): number {
+  return (PEAK_NOISE_PCT_AT_100_DAYS / 100) * aiPeakPct * percentileNoiseFactor(percentile) * Math.sqrt(100 / Math.max(1, runs));
 }
 
 /**
  * A plan is borderline when its planning peak is within this many of those errors of the ceiling (the error of the
- * recommended size, in points). Another forecast of the same plan differs from this one by the square root of two times the error,
- * so with the peak 2 errors under the ceiling it reaches the other side about 1 time in 13 (8%), and with the peak 1 error
- * under it 1 time in 4 (24%): the smallest size within policy then depends on the random days, and the next size up is
- * the safer choice.
+ * recommended size, in points). Two forecasts of the same plan differ from each other by the square root of two times the
+ * error, so with the peak 2 errors under the ceiling the other one reaches the other side about 1 time in 13 (8%), and with
+ * the peak 1 error under it 1 time in 4 (24%): the smallest size within policy then depends on the random days, and the
+ * next size up is the safer choice.
  */
 export const BORDERLINE_ERRORS = 2;
