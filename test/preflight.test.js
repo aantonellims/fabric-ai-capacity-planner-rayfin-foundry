@@ -433,6 +433,25 @@ test('a project folder that cmd.exe cannot work from stops the run as a failing 
   }
 });
 
+test('--rayfin-login needs keytar, and an install that cannot load it is a failing check before step 1 creates anything; without the option keytar is not looked at', async () => {
+  const never = () => { throw new Error('keytar is only looked at for --rayfin-login'); };
+  const plain = await preflight([], { keytarProblem: never });
+  assert.equal(plain.checks.find((entry) => entry.id === 'rayfin').detail, 'installed');
+  assert.equal((await preflight([], { keytarProblem: never, exists: () => false })).checks.find((entry) => entry.id === 'rayfin').detail, 'will be installed by the deployment (npm ci --ignore-scripts, a couple of minutes)');
+
+  const loads = await preflight(['--rayfin-login'], { keytarProblem: () => undefined });
+  assert.deepEqual([loads.checks.find((entry) => entry.id === 'rayfin').status, loads.checks.find((entry) => entry.id === 'rayfin').detail], ['ok', 'installed, and keytar loads']);
+  const broken = await preflight(['--rayfin-login'], { keytarProblem: () => 'Error: Cannot find module keytar' });
+  const rayfin = broken.checks.find((entry) => entry.id === 'rayfin');
+  assert.equal(rayfin.status, 'fail');
+  assert.equal(broken.ok, false);
+  assert.equal(rayfin.detail, 'installed, but keytar does not load, and --rayfin-login needs it (Error: Cannot find module keytar)');
+  assert.match(rayfin.fix, /In the project folder run: npm rebuild keytar --ignore-scripts=false[\s\S]*leave --rayfin-login out/);
+  const fresh = await preflight(['--rayfin-login'], { keytarProblem: never, exists: () => false });
+  assert.equal(fresh.checks.find((entry) => entry.id === 'rayfin').status, 'ok');
+  assert.match(fresh.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed by the deployment with the install scripts of its packages, because --rayfin-login needs keytar/);
+});
+
 test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {
   const exhausted = (model) => ok([{ name: { value: `OpenAI.GlobalStandard.${model}` }, limit: 1000, currentValue: 1000 }]);
   const listings = (byLocation) => [

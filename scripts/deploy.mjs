@@ -441,7 +441,7 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   const workspace = await resolveWorkspace(options, state, { assertTenant });
   const workspaceId = workspace.id;
   const itemName = options.itemName ?? state.rayfin?.itemName ?? DEFAULT_ITEM_NAME;
-  const cli = rayfinCli();
+  const cli = rayfinCli({ rayfinLogin: options.rayfinLogin });
   // Installing the dependencies of a fresh clone takes minutes, which is time for another terminal to sign in elsewhere: the token below must be the right tenant's.
   assertTenant();
   const env = rayfinUpEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });

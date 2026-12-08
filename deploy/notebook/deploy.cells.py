@@ -1171,7 +1171,7 @@ attempt(p, "outbound", check_outbound)
 # Takes the project from the zip in `source_zip` (a zip uploaded to the Resources of this notebook, such as `builtin/<name>.zip`, or a file of a lakehouse), or, when
 # that is blank, downloads the repository at `ref` as a zip from GitHub (the way FUAM's deployment notebook does), and unpacks it. Running this again in the same
 # session keeps the folder when the version is the same, with its deployment state and installed dependencies. The app's own dependencies are installed by the
-# project's scripts (`npm ci` at the root of the project), so the notebook does not do it.
+# project's scripts (`npm ci --ignore-scripts` at the root of the project: the install scripts of the packages are not run), so the notebook does not do it.
 
 # %%
 attempt(p, "repository", download_repo, p)

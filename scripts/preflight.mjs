@@ -16,6 +16,7 @@ import {
   unlistedModelProblem,
 } from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
+import { KEYTAR_PROBLEM, keytarProblemIn } from './lib/rayfin.mjs';
 
 export const MIN_AZD = [1, 37, 0];
 export const MIN_AZ = [2, 50, 0];
@@ -456,9 +457,17 @@ export async function runPreflight(options, deps = {}) {
 
     await attempt('rayfin', 'Rayfin CLI', async () => {
       const installed = (deps.exists ?? fs.existsSync)(path.join(root, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json'));
+      // --rayfin-login is the Rayfin CLI's own sign-in, which keeps it with keytar, a native module: said here, before step 1 creates anything, rather than after it.
+      if (options.rayfinLogin) {
+        if (!installed) return check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment with the install scripts of its packages, because --rayfin-login needs keytar (github.com, or Python and a C++ compiler)');
+        const problem = (deps.keytarProblem ?? keytarProblemIn)(root);
+        return problem
+          ? check('rayfin', 'Rayfin CLI', 'fail', `installed, but keytar does not load, and --rayfin-login needs it (${problem})`, KEYTAR_PROBLEM)
+          : check('rayfin', 'Rayfin CLI', 'ok', 'installed, and keytar loads');
+      }
       return installed
         ? check('rayfin', 'Rayfin CLI', 'ok', 'installed')
-        : check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment (npm ci, a couple of minutes)');
+        : check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment (npm ci --ignore-scripts, a couple of minutes)');
     });
 
     // FUAM is the default source of the planner and is not deployed from here. It is checked where the options say it is: it is never looked for without being named, but a run that

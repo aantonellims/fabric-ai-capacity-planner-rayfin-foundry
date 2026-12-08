@@ -8,6 +8,7 @@ import { ACCEPTED } from '../scripts/lib/validate.mjs';
 import { helpText } from '../scripts/deploy.mjs';
 import { deployAgent } from '../scripts/deploy-agents.mjs';
 import { NODE_FLOORS, NODE_HELP } from '../scripts/preflight.mjs';
+import { KEYTAR_PROBLEM, KEYTAR_REBUILD } from '../scripts/lib/rayfin.mjs';
 import { SOURCE } from '../scripts/build-deploy-notebook.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -171,6 +172,24 @@ test('the npm packages come from registry.npmjs.org: the guides and the notebook
     assert.match(text, /npm config set registry <url>/, `${guide} says how a registry or mirror is configured`);
   }
   for (const [name, text] of [...Object.entries(sources), ...DOCS.map((doc) => [doc, read(doc)])]) assert.doesNotMatch(text, /ms-feed|vsblob|vsassets|pkgs\.visualstudio/i, name);
+});
+
+test('the guides say that the deployment installs its dependencies without install scripts, which packages have them, what --rayfin-login and the check of the app need instead, and that github.com is not needed for keytar', () => {
+  const guide = read('docs/deployment.md');
+  const notebook = read('docs/deploy-from-notebook.md');
+  assert.ok(guide.includes('`npm ci --ignore-scripts --no-audit --no-fund`'), 'the guide quotes the command that scripts/lib/rayfin.mjs runs');
+  for (const name of ['@azure/msal-node-extensions', '@swc/core', 'esbuild', 'protobufjs', 'keytar']) assert.ok(guide.includes(`\`${name}\``), `the guide names ${name}`);
+  assert.match(guide, /\*\*`github\.com` is not needed for `keytar`'s binary\*\*/);
+  assert.match(guide, /With `--rayfin-login` the deployment installs with `npm ci --ignore-scripts=false`[^\n]*`keytar` does not load[^\n]*`npm rebuild keytar --ignore-scripts=false`/);
+  assert.match(guide, /the smoke test does not ask the Rayfin CLI for a token, and the step is a warning that says so/);
+  assert.ok(KEYTAR_PROBLEM.includes(KEYTAR_REBUILD) && guide.includes(`\`${KEYTAR_REBUILD}\``), 'the message of the script and the guide give the same command');
+  assert.match(notebook, /`npm ci --ignore-scripts`[^\n]*neither `github\.com` for `keytar`'s binary nor a compiler/);
+  assert.match(notebook, /The notebook never uses `--rayfin-login`/);
+  assert.match(notebook, /\*\*Not tried yet\*\*[\s\S]*The install without install scripts/, 'and the list of what was not tried says that a whole deployment on such an install was not run');
+  const lockfile = JSON.parse(read('package-lock.json')).packages;
+  const withScripts = Object.entries(lockfile).filter(([, entry]) => entry.hasInstallScript).map(([key]) => key.replace(/^.*node_modules\//, ''));
+  for (const name of ['keytar', 'esbuild', '@swc/core', 'protobufjs', '@azure/msal-node-extensions']) assert.ok(withScripts.includes(name), `${name} has an install script in package-lock.json, which is why it is named`);
+  assert.deepEqual(withScripts.filter((name) => !guide.includes(`\`${name}\``)), [], 'a package of the lockfile with an install script that the guide does not name');
 });
 
 test('every option of the agent script is described in the deployment guide', async () => {

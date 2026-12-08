@@ -9,12 +9,41 @@ export const appDir = root;
 export const rayfinConfigFile = path.join(appDir, 'rayfin', 'rayfin.yml');
 
 // The Rayfin CLI of the project, installing the project's dependencies first when they are not there (the first run, in a fresh clone or in a notebook session).
-export function rayfinCli({ dir = appDir, run = exec, say = log } = {}) {
+// The install does not run the install scripts of the packages (--ignore-scripts): the deployment needs none of them, and the one that matters, keytar's, downloads a binary from
+// github.com (or compiles it, with Python and a C++ compiler) and can fail the whole install. The sign-in cache of the Rayfin CLI itself (--rayfin-login, and `rayfin login` for
+// the check of the deployed app: scripts/smoke.mjs) loads keytar: with --rayfin-login the install runs the scripts (--ignore-scripts=false, which also overrides an
+// `ignore-scripts=true` of the user's npm configuration), and keytar must load, whether the install was made now or by an earlier run without the option.
+export const KEYTAR_REBUILD = 'npm rebuild keytar --ignore-scripts=false';
+export const KEYTAR_PROBLEM = [
+  'keytar, the native module that the sign-in cache of the Rayfin CLI loads (it keeps the sign-in in the credential store of the operating system), does not load, and --rayfin-login (the sign-in of the Rayfin CLI itself) needs it.',
+  'The usual reason is that the dependencies of the project were installed without running install scripts, which is how the deployment installs them when --rayfin-login is not given.',
+  `In the project folder run: ${KEYTAR_REBUILD}`,
+  '(it downloads a prebuilt binary from github.com, or builds one: that needs Python and a C++ compiler, and on Linux the libsecret library and its headers), then run again.',
+  'Or leave --rayfin-login out: the Rayfin CLI is then signed in with your Azure CLI sign-in and needs no keychain.',
+].join('\n');
+const LOGIN_INSTALL_HINT = '--rayfin-login installs the dependencies with their install scripts, because keytar needs one: it downloads a binary from github.com, or builds one (Python, a C++ compiler, and on Linux the libsecret headers). Without --rayfin-login the install runs no install script and needs none of that.';
+
+// Why keytar cannot be loaded in a project, as the first line that Node.js printed for it, or undefined when it loads.
+export function keytarProblemIn(dir, run = exec) {
+  const result = run(process.execPath, ['-e', "require('keytar')"], { cwd: dir, allowFailure: true });
+  if (result.status === 0) return undefined;
+  const lines = String(result.stderr ?? '').replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
+  return (lines.find((line) => /^\w*Error\b/.test(line)) ?? lines.at(-1) ?? 'it could not be loaded').slice(0, 300);
+}
+
+export function rayfinCli({ dir = appDir, run = exec, say = log, rayfinLogin = false, keytarProblem = keytarProblemIn } = {}) {
   const manifestFile = path.join(dir, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json');
   if (!fs.existsSync(manifestFile)) {
-    say('\n==> Installing the app dependencies (npm ci, a few minutes the first time)');
-    run('npm', ['ci', '--no-audit', '--no-fund'], { cwd: dir, capture: false });
+    say(`\n==> Installing the app dependencies (npm ci${rayfinLogin ? '' : ' --ignore-scripts'}, a few minutes the first time)`);
+    try {
+      run('npm', ['ci', rayfinLogin ? '--ignore-scripts=false' : '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dir, capture: false });
+    } catch (error) {
+      if (!rayfinLogin) throw error;
+      throw Object.assign(new Error(`${error instanceof Error ? error.message : error}\n${LOGIN_INSTALL_HINT}`), { cause: error });
+    }
   }
+  const problem = rayfinLogin ? keytarProblem(dir) : undefined;
+  if (problem) throw new Error(`${KEYTAR_PROBLEM}\nWhat Node.js said: ${problem}`);
   const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
   return path.join(dir, 'node_modules', '@microsoft', 'rayfin-cli', manifest.bin.rayfin);
 }
