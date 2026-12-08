@@ -6,7 +6,7 @@ import { baselineBackgroundSeries, baselineSeries } from './baseline';
 import { NOISE_REFERENCE_PERCENTILE, PEAK_NOISE_PCT_AT_100_DAYS, getSku, peakNoisePts, percentileNoiseFactor } from './constants';
 import { evaluateSku } from './evaluate';
 import { buildPlan, addedLoad } from './plan';
-import { buildSimulationRequest, defaultScenario, parseScenario, serializeScenario, starterProfile } from './scenario';
+import { buildSimulationRequest, defaultScenario, parseScenario, serializeScenario } from './scenario';
 import { simulate, simulateAll } from './simulate';
 import type { ParametricProfile, Scenario } from './types';
 
@@ -16,9 +16,13 @@ import type { ParametricProfile, Scenario } from './types';
  * forecast are drawn from the seed of the scenario's policy (2026 to start), saved with it, so there is nothing else for
  * them to depend on.
  */
+
+/** What a pilot might give for a question: the planner has no cost of its own to start from, and a forecast needs one. */
+const pilot = (): ParametricProfile => ({ kind: 'parametric', id: 'starter', name: 'Pilot', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 3_550 });
+
 const quick = (change: Partial<Scenario> = {}): Scenario => {
   const base = defaultScenario();
-  return { ...base, ...change, policy: { ...base.policy, runs: 40, ...change.policy } };
+  return { ...base, profiles: [pilot()], ...change, policy: { ...base.policy, runs: 40, ...change.policy } };
 };
 
 const planOf = (scenario: Scenario) => buildPlan(scenario, simulateAll(buildSimulationRequest(scenario)));
@@ -142,7 +146,7 @@ describe('a what-if moves the forecast by the setting, because it is drawn from 
     const peaks: number[] = [];
     for (let users = 100; users <= 2_000; users += 100) {
       const base = quick();
-      const scenario: Scenario = { ...base, profiles: [{ ...starterProfile(), daxCuMedian: 4, daxCuP95: 40 }], workloads: [{ ...base.workloads[0], dailyActiveUsers: users }] };
+      const scenario: Scenario = { ...base, profiles: [{ ...pilot(), daxCuMedian: 4, daxCuP95: 40 }], workloads: [{ ...base.workloads[0], dailyActiveUsers: users }] };
       peaks.push(peakOf(scenario));
     }
     for (let i = 1; i < peaks.length; i += 1) expect(peaks[i]).toBeGreaterThanOrEqual(peaks[i - 1]);
@@ -152,7 +156,7 @@ describe('a what-if moves the forecast by the setting, because it is drawn from 
   it('a heavier query never lowers it either', () => {
     const peaks = [1, 2, 3, 4, 6, 9, 14].map((median) => {
       const base = quick();
-      return peakOf({ ...base, profiles: [{ ...starterProfile(), daxCuMedian: median, daxCuP95: median * 10 }] });
+      return peakOf({ ...base, profiles: [{ ...pilot(), daxCuMedian: median, daxCuP95: median * 10 }] });
     });
     for (let i = 1; i < peaks.length; i += 1) expect(peaks[i]).toBeGreaterThanOrEqual(peaks[i - 1]);
   }, scaled(60_000));

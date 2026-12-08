@@ -3,7 +3,9 @@ import type { ReactNode } from 'react';
 
 import { EstimatorLink } from '@/components/Disclaimer';
 import { Card } from '@/components/ui';
+import { APP_BUILD_TEXT } from '@/lib/build';
 import { DISCLAIMER } from '@/lib/disclaimer';
+import { MEASURE_ADVICE, TOKEN_BASIS_WARNING } from '@/lib/explain/cost';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -25,9 +27,9 @@ function List({ items }: { items: ReactNode[] }) {
 
 const SOURCES: { label: string; href: string; note: string }[] = [
   {
-    label: 'Copilot consumption, usage, and billing in Fabric',
-    href: 'https://learn.microsoft.com/en-us/fabric/fundamentals/copilot-fabric-consumption',
-    note: 'Token rates (100, 10 and 400 CU seconds per 1,000 tokens) and background classification.',
+    label: 'Data agent consumption',
+    href: 'https://learn.microsoft.com/fabric/fundamentals/data-agent-consumption',
+    note: 'The operation is AI Query, billed per 1,000 tokens (100 CU seconds of input, 10 of cached input, 400 of output) and classed as a background job. The queries the agent generates are billed separately, to the item that runs them.',
   },
   {
     label: 'Fabric operations',
@@ -38,6 +40,11 @@ const SOURCES: { label: string; href: string; note: string }[] = [
     label: 'Understand capacity throttling and smoothing',
     href: 'https://learn.microsoft.com/en-us/fabric/enterprise/throttling',
     note: '30-second timepoints, 5 to 64 minute interactive and 24 hour background smoothing, 10 and 60 minute stages.',
+  },
+  {
+    label: 'Manage surge protection',
+    href: 'https://learn.microsoft.com/fabric/enterprise/surge-protection',
+    note: 'A capacity admin can have the capacity reject new background operations once its 24-hour background percentage reaches a threshold, before deep throttling.',
   },
   {
     label: 'Explore Fabric capacity operation events',
@@ -51,9 +58,9 @@ const SOURCES: { label: string; href: string; note: string }[] = [
   },
 ];
 
-export function MethodView() {
+export function MethodView({ squeezed = false }: { squeezed?: boolean }) {
   return (
-    <div className="grid gap-400 xl:grid-cols-2">
+    <div className={`grid gap-400 ${squeezed ? 'min-[1720px]:grid-cols-2' : 'xl:grid-cols-2'}`}>
       <div className="flex flex-col gap-400">
         <Section title="What this planner is, and what it is not">
           <p>
@@ -72,6 +79,9 @@ export function MethodView() {
             it, to see what kind of figure it is (Measured, Your input, Assumption, Calculated or Microsoft
             figure), where it comes from and how it is calculated. The advisor’s answers are text, not figures
             on the page: it is asked to say where each figure it quotes comes from, too.
+          </p>
+          <p className="text-muted-foreground">
+            Version <span className="font-mono">{APP_BUILD_TEXT}</span>
           </p>
         </Section>
 
@@ -121,26 +131,31 @@ export function MethodView() {
             Nothing is assumed about what a query costs, or about what a data agent question costs.
             Until the model’s history, test queries, your own questions or a number you type gives the cost of a query
             (and, when you count the data agent, its cost per question), step 4 shows those fields empty and
-            the forecast stays a preview, with no recommendation. What remains an assumption is labeled as
-            one: the queries a question runs (3 to start; the app does not measure it), the spread of the cost of a
-            query (when only an average is known, a costly query, 1 in 20, is taken as 10 times the median)
+            the forecast stays a preview, with no recommendation; before a model is chosen there is no forecast at all.
+            What remains an assumption is labeled as one: the queries a question runs (3 to start, and the app
+            does not measure it: on one data agent that was checked, a question made one call to its tool and that
+            call ran a few DAX queries, but how many varies from agent to agent, so measure yours), the spread of the
+            cost of a query (when only an average is known, a costly query, 1 in 20, is taken as 10 times the median)
             and, when you tick it, the extra cost of row-level security.
           </p>
           <p>
             The data agent cost follows the published token rates: 100 CU seconds per 1,000 input
-            tokens, 10 for input served from cache, and 400 per 1,000 output tokens. Microsoft
-            publishes the rates, not the tokens a question uses, so you give the tokens, take the average of
-            the data agents this capacity already runs, or measure real questions in a pilot with real users. Besides the
-            question, which is only a few dozen tokens, the agent reads its instructions, the model’s schema,
-            example queries and the conversation, so tens of thousands of input tokens are common. The
-            documentation’s own example, 2,000 input and 500 output tokens, comes to 400 CU
-            seconds and is an illustration, not a typical question. For scale, not as a default: the data
-            agents of one capacity cost, when this was measured, 294 requests from 6 agents that averaged
-            3,504 CU seconds, with a median of 2,815 and single requests from 95 to 29,559, because what a
-            question costs depends on how hard it is. The data agent’s cost is a background load spread over
-            24 hours, so the average is what counts, not the heaviest question. For DAX, a costly query is one
-            that 19 in 20 queries stay below. These are the ones that create peaks; when only an average is
-            known, it is taken as 10 times the median.
+            tokens, 10 for input served from cache, and 400 per 1,000 output tokens. Microsoft’s page
+            for the data agent (see Sources) names the operation AI Query, classes it as a background job and bills
+            the queries the agent generates separately, to the item that runs them. It publishes the rates, not the
+            tokens a question uses, so you give the tokens, take the average of the data agents this capacity already
+            runs, or measure real questions on your own agent. The question is only a part of the input: the page says
+            the agent’s instructions, the instructions of the data source, example queries and the conversation
+            count as input tokens too. The documentation’s own example, 2,000 input and 500 output tokens, comes to
+            400 CU seconds and is an illustration, not a typical question.
+          </p>
+          <p>
+            <strong>Counting from tokens understates the cost.</strong> {TOKEN_BASIS_WARNING} {MEASURE_ADVICE}
+          </p>
+          <p>
+            The data agent’s cost is a background load spread over 24 hours, so the average is what counts, not the
+            heaviest question. For DAX, a costly query is one that 19 in 20 queries stay below. These are the ones
+            that create peaks; when only an average is known, it is taken as 10 times the median.
           </p>
         </Section>
 
@@ -164,7 +179,7 @@ export function MethodView() {
               'Capacity events (test queries): the Fabric Platform Monitoring accelerator’s CapacityOperation table holds one row for each operation the capacity ran, with the operation’s own cost. When the app is connected to the accelerator it reads that table by itself, through its own function, signed in as a service principal that can only read that database, to get what each test query cost: there is nothing for you to run or paste (see Level L2 below). The events are the same operations the other two sources list (in a test on an F8, all 758 Query operations had the same operation id and the same CU cost in the events and in the Capacity Metrics app), so each query has its own cost there and the median and the P95 of the test queries are those of single queries. The operations the capacity rejected while it was throttling never started: they cost nothing and are left out. The events hold every kind of traffic and cannot say under which role a query ran. The accelerator holds only what happened after it started collecting, so it cannot read back the past: the history of step 4 comes from FUAM or the Capacity Metrics app.',
               'Operations with no user (Capacity Metrics app only; FUAM counts every Query operation that ran): the hourly table counts them as queries, but they carry no user name and cost next to nothing, so the planner reads them apart (from the daily item history, for the whole days of the window), leaves them out of every figure and says how many there were and what they cost in all. The Capacity Metrics app does not say why they have no user (requests the capacity rejected while throttling, answers from a cache and work the service started are all possible, and it has no cache flag), and a cached answer that it attributes to a user cannot be told apart and stays in the average. If that read cannot be done in time and most of a model’s queries ran within a few hours at a very different cost from the rest (a test script, or those operations), the planner says so in plain numbers (how many, when, and what they averaged against the others). With FUAM, which keeps a total per day, the planner makes the same note by the day: when one day (or a few) holds most of a model’s queries at a very different cost from the rest, it says so with the numbers. What ran or when in the day is not known (a test script, a one-off load or real use that changed are all possible), so the average then follows that day: type the cost of the others, or measure your own questions. It is not Fabric’s “bursting”: a query costs the same CU seconds whenever it runs. The history mixes every kind of traffic on the model that Power BI counts as a query, so it only approximates what AI-generated DAX costs. What counts as a query: Fabric records an operation only when it lasted about 16 ms or more (the CU seconds of lighter ones are in the total, so the total is right), which makes CU-s ÷ operations a ceiling for a typical query, and a model load after an idle spell is a Query operation too (user “Power BI Service”); the info next to the cost gives the figures measured. Test queries and your own questions measure it better.',
               'Row-level security: nothing the app can read tells what it costs. Roles apply to viewers only, not to workspace Admin, Member or Contributor, and neither FUAM (a total per day) nor the Capacity Metrics app (who ran each query) records under which role a query ran. A cost read from the history therefore has the roles for the queries that viewers ran, so nothing is added to it and the step has no box for it: when the model defines roles it says so in one line, and a cost from the history is rated fair, not good, because the source cannot say how many of the queries were viewers’. For a cost that no real user’s queries measured (test queries, which run as the app owner, or a typed number) the planner asks Power BI whether the model defines roles, and when it does it ticks “Row-level security applies to the people who will ask” with an extra cost of 25% on every query. That figure is an assumption (the filters of a role are added to every query, and what that costs depends on the filter, the size of the tables and the cache; see SQLBI’s “Security cost in Power BI and Analysis Services Tabular”). Change it, or untick it, and a pilot with real users of the roles measures it. It lowers the confidence in the DAX cost while it is in the plan. A model that defines no roles gets no mention of row-level security.',
-              'Data agent (optional, when you count it): the cost of a question follows from the tokens it uses, at the published rates: change the input, cached and output tokens in step 4 and the cost follows at once. Or choose the average of the data agents of this capacity: every AI query operation over the same days, a question costing the total CU seconds divided by the number of requests. Those are all the data agents of the capacity, not necessarily the ones you plan, so they are a choice you make, not a recommendation. DAX is billed separately, on the model, so it is added.',
+              'Data agent (optional, when you count it): the cost of a question follows from the tokens it uses, at the published rates (a basis that understates the cost, as “When nothing is measured” says): change the input, cached and output tokens in step 4 and the cost follows at once. Or choose the average of the data agents of this capacity: every AI query operation over the same days, a question costing the total CU seconds divided by the number of requests. A lab measurement found that one question left 2 to 4 AI Query rows, so if the source counts rows as requests this average understates the cost of a question (that was not confirmed against FUAM). Those are all the data agents of the capacity, not necessarily the ones you plan, so they are a choice you make, not a recommendation. DAX is billed separately, on the model, so it is added.',
               'Enough to rely on: at least 30 queries on the model (20 requests for the data agent reference). With fewer, the planner asks before using them.',
               'Not seen: weeks or months beyond the 14 days the planner reads (the Capacity Metrics model keeps about that many; FUAM keeps what its pipelines have loaded), and a model nobody has queried yet. Your own questions measure those, and so do test queries, read back from the accelerator’s capacity events or the Capacity Metrics app.',
             ]}
@@ -232,6 +247,7 @@ export function MethodView() {
           <List
             items={[
               'Smoothing longer than 5 minutes for very large queries (up to 64 minutes). Using 5 minutes is the cautious choice for peaks.',
+              'Surge protection. A capacity admin can set the capacity to reject new background operations once its 24-hour background percentage reaches a threshold they choose, which can be before the 24-hour stage of throttling (without it, Fabric lets that percentage reach 100% first). The data agent’s AI Query is a background operation, so its requests could be rejected while the forecast says the capacity is within policy. The planner does not know whether surge protection is on or what its threshold is, and does not model it.',
               'The AI already in the existing load. The load is read from the days you pick, and whatever data agents, Copilot or other AI the capacity ran on those days is already in it; the forecast adds the AI you plan on top, so that part is counted twice. On the capacity this was built on, data agent requests were 12% of its CU seconds over 14 days and ontology operations 3% more, and on one day agents and ontology operations used about 612,000, close to the 691,200 that an F8 supplies in a day. Pick days with little AI if you want the new AI apart from it.',
               'Fabric IQ operations. An ontology’s own operations (Ontology AI Reasoning, Ontology Discovery) are billed as operations of their own, between 1,000 and 9,600 CU seconds each on that capacity, far above a DAX query. Only the DAX of the questions and, if you count it, the data agent’s tokens are counted here.',
               'Model loading and Direct Lake or DirectQuery work that questions can trigger on columns reports never touch. A pilot with real users measures these.',

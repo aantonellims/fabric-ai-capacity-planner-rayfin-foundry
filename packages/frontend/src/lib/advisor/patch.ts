@@ -9,7 +9,7 @@ import { averagePct, presetHourly } from '@/lib/planner/baseline';
 import { AI_MARGIN, LIMITS, SKUS } from '@/lib/planner/constants';
 import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { formatHour, formatInt, formatPct } from '@/lib/planner/format';
-import { applyValues, type ProfileValues } from '@/lib/planner/presets';
+import { applyValues, type ProfileValues } from '@/lib/planner/profiles';
 import { newId, scenarioIssues } from '@/lib/planner/scenario';
 import type {
   Baseline,

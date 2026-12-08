@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentTurnEvent, AgentTurnRequest, AgentTurnResult } from '@/lib/advisor/transport';
 
@@ -94,6 +94,69 @@ describe('the advisor in the planner', () => {
     fireEvent.keyDown(box(), { key: 'Escape' });
     expect(screen.queryByRole('complementary', { name: 'Advisor' })).toBeNull();
     expect(advisorButton()).toHaveFocus();
+  });
+
+  describe('making room for the open advisor', () => {
+    const screenAt = (matches: boolean) =>
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    const rail = () => screen.getByRole('complementary', { name: 'Scenario inputs' });
+    const forecast = () => screen.getByRole('region', { name: 'Forecast' });
+    const forecastFirst = () => (forecast().compareDocumentPosition(rail()) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('keeps the page clear of the panel while it is open, and the header in line with the page where the panel docks', () => {
+      render(<App />);
+      const main = screen.getByRole('main');
+      const header = screen.getAllByRole('banner')[0];
+      expect(main.className).not.toContain('pr-[calc(26rem+1.5rem)]');
+      expect(header.className).not.toContain('pr-[calc(26rem+1.5rem)]');
+
+      fireEvent.click(advisorButton());
+      // Where it slides over the page (1024 up to, not including, 1800 px) the page leaves its width free; where it docks (1800 px and up) the header leaves it too.
+      expect(main).toHaveClass('min-[1024px]:max-[1799.98px]:pr-[calc(26rem+1.5rem)]');
+      expect(header).toHaveClass('min-[1800px]:pr-[calc(26rem+1.5rem)]');
+
+      fireEvent.click(advisorButton());
+      expect(main.className).not.toContain('pr-[calc(26rem+1.5rem)]');
+      expect(header.className).not.toContain('pr-[calc(26rem+1.5rem)]');
+    });
+
+    it('puts the forecast before the steps, in the page as on the screen, where the open advisor leaves no room for two columns, and back again when it closes', () => {
+      screenAt(true);
+      render(<App />);
+      expect(forecastFirst()).toBe(false);
+
+      fireEvent.click(advisorButton());
+      expect(forecastFirst()).toBe(true);
+      // The same section and the same steps, moved: what was typed in them is not lost.
+      expect(forecast()).toBeInTheDocument();
+      expect(within(rail()).getByRole('region', { name: /^Step 1:/ })).toBeInTheDocument();
+
+      fireEvent.click(advisorButton());
+      expect(forecastFirst()).toBe(false);
+    });
+
+    it('leaves the steps first where there is room for both columns, or where the screen cannot be asked', () => {
+      screenAt(false);
+      render(<App />);
+      fireEvent.click(advisorButton());
+      expect(forecastFirst()).toBe(false);
+    });
+
+    it('keeps the steps and what was entered in them while the order changes', () => {
+      screenAt(true);
+      render(<App />);
+      enterByHand();
+      fireEvent.change(users(), { target: { value: '321' } });
+      fireEvent.click(advisorButton());
+      expect(forecastFirst()).toBe(true);
+      expect(users()).toHaveValue('321');
+      fireEvent.click(advisorButton());
+      expect(users()).toHaveValue('321');
+    });
   });
 
   it('toggles with the header button and keeps the conversation while closed', async () => {
@@ -236,6 +299,8 @@ describe('the advisor in the planner', () => {
         )
         .mockResolvedValueOnce(answer([say('Now on F32.')]));
       render(<App />);
+      // Without a model chosen there is no forecast to look at: the numbers by hand give the plan's own capacity (F64) to start from.
+      enterByHand();
       await screen.findByText('A day on F64', undefined, FORECAST_WAIT);
 
       fireEvent.click(screen.getByRole('button', { name: /^F128/ }));

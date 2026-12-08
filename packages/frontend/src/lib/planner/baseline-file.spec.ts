@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildPlan } from './plan';
 import { buildSimulationRequest, defaultScenario, parseScenario, serializeScenario } from './scenario';
 import { simulateAll } from './simulate';
-import type { Scenario, SpikeReport } from './types';
+import type { ParametricProfile, Scenario, SpikeReport } from './types';
 
 /**
  * What a reading of the capacity leaves with the baseline, and a saved scenario must keep: the share of each hour that is
@@ -12,6 +12,8 @@ import type { Scenario, SpikeReport } from './types';
  */
 const SPIKES: SpikeReport = { mode: 'kept', count: 19, sharePct: 63.5, material: true, addedPct: 12.34 };
 const BACKGROUND = Array.from({ length: 24 }, (_, hour) => 20 + hour);
+/** A cost a pilot might give: the planner starts with none, and a forecast with no AI load would not show what a file loses. */
+const PILOT: ParametricProfile = { kind: 'parametric', id: 'starter', name: 'Pilot', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 3_550 };
 
 const withBaseline = (extra: Record<string, unknown>): Scenario => {
   const base = defaultScenario();
@@ -37,7 +39,7 @@ describe('a saved scenario keeps the facts of its load', () => {
   });
 
   it('so that the same file is the same forecast after a load: a plan, with its shares of background use, is not changed by saving it', () => {
-    const scenario = withBaseline({ hourlyPct: Array<number>(24).fill(30), backgroundSharePct: Array<number>(24).fill(95), spikes: SPIKES, preset: 'custom' });
+    const scenario = { ...withBaseline({ hourlyPct: Array<number>(24).fill(30), backgroundSharePct: Array<number>(24).fill(95), spikes: SPIKES, preset: 'custom' }), profiles: [PILOT] };
     const plan = (s: Scenario) => buildPlan(s, simulateAll(buildSimulationRequest(s)));
     const before = plan(scenario);
     const after = plan(reload(scenario));

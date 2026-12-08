@@ -27,16 +27,20 @@ export function explainDataSource(source: BaselineSourceId): Explanation {
   };
 }
 
-/** How many models the list holds, matches and shows. */
-export function explainModelCount(input: { listed: number; matching: number; shown: number }, source: BaselineSourceId = DEFAULT_SOURCE): Explanation {
-  const { listed, matching, shown } = input;
+/** How many models the list holds, matches and shows; `allowed` is how many models the app's allow-list names, when it is a list. */
+export function explainModelCount(
+  input: { listed: number; matching: number; shown: number; allowed?: number | null },
+  source: BaselineSourceId = DEFAULT_SOURCE
+): Explanation {
+  const { listed, matching, shown, allowed = null } = input;
+  const base =
+    source === 'fuam'
+      ? 'FUAM: the semantic models it lists that have not been deleted.'
+      : '{Source}: the semantic models it has seen on the capacities you can read.';
   return {
     kind: 'measured',
     what: 'Models in the list',
-    source:
-      source === 'fuam'
-        ? 'FUAM: the semantic models it lists that have not been deleted.'
-        : '{Source}: the semantic models it has seen on the capacities you can read.',
+    source: allowed === null ? base : `${base} Only the ones this app may read are kept: its allow-list names ${formatInt(allowed)}.`,
     how:
       matching < listed
         ? `${formatInt(listed)} models listed; ${formatInt(matching)} match what you typed${shown < matching ? `; the list shows the first ${formatInt(shown)}` : ''}.`

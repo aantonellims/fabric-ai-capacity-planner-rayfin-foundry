@@ -222,6 +222,7 @@ function ReadingStatus({ status, advisor }: { status: ProbeStatus; advisor: Cali
  * as the cost of a query.
  */
 export function CalibrateView({
+  squeezed = false,
   models,
   available,
   advisor,
@@ -231,6 +232,8 @@ export function CalibrateView({
   onOpenAdvisor,
   onGoToPlan,
 }: {
+  /** The advisor is open beside the page, so the room is less than the screen's: two columns need more of it. */
+  squeezed?: boolean;
   /** The models the plan is for (step 1 of the Plan tab). */
   models: CalibrateModel[];
   /** What a query cost can be read back: not with FUAM alone, which keeps a total per day. */
@@ -262,7 +265,7 @@ export function CalibrateView({
   };
 
   return (
-    <div className="grid gap-400 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className={`grid items-start gap-400 ${squeezed ? 'min-[1720px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]'}`}>
       <div className="flex flex-col gap-400">
         <Card
           title="Measure your own questions"

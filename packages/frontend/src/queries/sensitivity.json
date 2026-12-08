@@ -16,7 +16,7 @@
           "field": "low",
           "type": "quantitative",
           "scale": { "padding": 44 },
-          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+          "axis": { "title": ["Change in planning peak", "(percentage points of capacity)"] }
         },
         "x2": { "field": "high" },
         "color": { "value": "#19a39d" }
@@ -35,7 +35,7 @@
           "field": "low",
           "type": "quantitative",
           "scale": { "padding": 44 },
-          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+          "axis": { "title": ["Change in planning peak", "(percentage points of capacity)"] }
         },
         "text": { "field": "lowLabel", "type": "nominal" }
       }
@@ -53,7 +53,7 @@
           "field": "high",
           "type": "quantitative",
           "scale": { "padding": 44 },
-          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+          "axis": { "title": ["Change in planning peak", "(percentage points of capacity)"] }
         },
         "text": { "field": "highLabel", "type": "nominal" }
       }
@@ -66,7 +66,7 @@
           "field": "value",
           "type": "quantitative",
           "scale": { "padding": 44 },
-          "axis": { "title": "Change in planning peak (percentage points of capacity)" }
+          "axis": { "title": ["Change in planning peak", "(percentage points of capacity)"] }
         }
       }
     }

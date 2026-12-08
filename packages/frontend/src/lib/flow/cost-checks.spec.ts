@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { starterProfile } from '@/lib/planner/scenario';
+import { costedProfile } from '@/test/costed';
 import type { EmpiricalProfile } from '@/lib/planner/types';
 
 import type { DaxEvidence, ProbeQuality } from './confidence';
@@ -96,7 +96,7 @@ describe('the history against the admin’s own questions', () => {
 describe('the check for a plan', () => {
   const pilot = (queries: number, daxCuSeconds: number): EmpiricalProfile => ({ kind: 'empirical', id: 'pilot', name: 'Pilot', samples: [{ queries, daxCuSeconds, aiCuSeconds: 0 }] });
   const history = { mean: 1.04, queries: 400 };
-  const typed = starterProfile();
+  const typed = costedProfile();
 
   it('compares the plan’s measured questions with the history of its one model', () => {
     // 24 questions, 1 query each, 6.144 CU-seconds in all: 0.256 a query.

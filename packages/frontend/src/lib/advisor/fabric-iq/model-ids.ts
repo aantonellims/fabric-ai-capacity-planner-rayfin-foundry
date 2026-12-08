@@ -141,7 +141,7 @@ function whyNot(hit: Exclude<Looked, { kind: 'model' }>): string {
   return `the id ${short(hit.id)} could not be looked up (${hit.failure.message.replace(/\.$/, '')})`;
 }
 
-const FAILURE_ORDER = ['aborted', 'not-allowed', 'no-permission', 'rate_limited', 'unavailable'];
+const FAILURE_ORDER = ['aborted', 'not-configured', 'not-allowed', 'no-permission', 'rate_limited', 'unavailable'];
 
 /** The failure that explains best why nothing was found: a refusal or an outage says more than an id that is unknown. */
 function mostImportantFailure(failures: FabricIqFailure[]): FabricIqFailure {
