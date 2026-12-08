@@ -129,7 +129,7 @@ describe('a borderline recommendation', () => {
     const note = screen.getByText(/The P95 peak on F128 is 78\.2%/);
     expect(note).toHaveTextContent('Borderline.');
     expect(note).toHaveTextContent('within 4.8 points of your 80% ceiling');
-    expect(note).toHaveTextContent('about 2.4 points (one standard deviation) from one forecast of the plan to another');
+    expect(note).toHaveTextContent('about 2.4 points (one standard deviation of its planning peak)');
     expect(note).toHaveTextContent('F256 is the safer choice (P95 peak 39.1%).');
   });
 

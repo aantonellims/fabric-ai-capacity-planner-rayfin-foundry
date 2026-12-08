@@ -159,7 +159,8 @@ describe('what a borderline plan says', () => {
     const text = describeBorderline(borderlineAt(78)!, 0.95);
     expect(text).toContain('The P95 peak on F64 is 78.0%');
     expect(text).toContain('within 6.2 points of your 80% ceiling');
-    expect(text).toContain('which is about 3.1 points (one standard deviation) from one forecast of the plan to another');
+    expect(text).toContain('twice the forecast’s own error, which is about 3.1 points (one standard deviation of its planning peak)');
+    expect(text).not.toContain('from one forecast of the plan to another');
     expect(text).toContain('F128 is the safer choice (P95 peak 39.0%)');
     expect(borderlineAdvice(borderlineAt(78)!)).toBe('Borderline: F128 is the safer choice.');
   });

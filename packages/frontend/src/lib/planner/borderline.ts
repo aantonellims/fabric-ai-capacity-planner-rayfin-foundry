@@ -60,7 +60,7 @@ export function borderlineOf(
 /** The sentence that says the plan is borderline, in words, for the summary, the Advisor and the verdict. */
 export function describeBorderline(b: Borderline, percentile: number): string {
   const p = Math.round(percentile * 100);
-  const peak = `The P${p} peak on ${b.sku} is ${formatPct(b.planningPeakPct, 1)}, within ${b.withinPts.toFixed(1)} points of your ${formatPct(b.ceilingPct)} ceiling: twice the forecast’s own error, which is about ${b.errorPts.toFixed(1)} points (one standard deviation) from one forecast of the plan to another. Another forecast, from other random days, could need a larger capacity.`;
+  const peak = `The P${p} peak on ${b.sku} is ${formatPct(b.planningPeakPct, 1)}, within ${b.withinPts.toFixed(1)} points of your ${formatPct(b.ceilingPct)} ceiling: twice the forecast’s own error, which is about ${b.errorPts.toFixed(1)} points (one standard deviation of its planning peak). Another forecast, from other random days, could need a larger capacity.`;
   const safer =
     b.saferSku === null
       ? `There is no larger capacity to name than ${b.sku}.`
