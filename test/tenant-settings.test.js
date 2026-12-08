@@ -45,12 +45,14 @@ test('the setting of the Power BI MCP server is not looked at, since the app cal
   assert.ok(!(await check(withIt)).detail.includes('PowerBIMCP'));
 });
 
-test('read as a Fabric administrator, settings that are on as needed and off as expected are an ok line that says what was compared', async () => {
+const NOT_LOOKED = '. Not looked at: "Fabric Apps (preview)", the setting that the Rayfin guide says enables Fabric data apps (its name in the admin API was not read): only the run itself tests it, when it creates the app';
+
+test('read as a Fabric administrator, settings that are on as needed and off as expected are an ok line that says what was compared, and what was not looked at', async () => {
   const result = await check(normal());
   assert.equal(result.id, 'tenant-settings');
   assert.equal(result.label, 'Tenant settings');
   assert.equal(result.status, 'ok');
-  assert.equal(result.detail, 'read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off');
+  assert.equal(result.detail, `read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off${NOT_LOOKED}`);
   assert.equal(result.fix, undefined);
   const request = answering(listed(normal()));
   await tenantSettingsCheck({ request, servicePrincipal: false, creatingWorkspace: true });
@@ -60,9 +62,9 @@ test('read as a Fabric administrator, settings that are on as needed and off as 
 test('only what was compared is counted: a setting that is not listed, or is off but does not matter, is not said to be on, and a list with none of them says that nothing was checked', async () => {
   const unlisted = await check(normal().filter((entry) => entry.settingName !== 'DatasetExecuteQueries' && !entry.settingName.startsWith('Enforce')));
   assert.equal(unlisted.status, 'ok');
-  assert.match(unlisted.detail, /^"Semantic Model Execute Queries REST API" \(DatasetExecuteQueries\) is not in the list that Fabric gave: not checked\nread as a Fabric administrator: the 2 settings that are needed are on for the tenant, and the 1 that should be off is off$/);
+  assert.match(unlisted.detail, /^"Semantic Model Execute Queries REST API" \(DatasetExecuteQueries\) is not in the list that Fabric gave: not checked\nread as a Fabric administrator: the 2 settings that are needed are on for the tenant, and the 1 that should be off is off\. Not looked at: /);
   const irrelevant = await check(normal({ CreateAppWorkspaces: { enabled: false } }), { workspaceExists: async () => true });
-  assert.match(irrelevant.detail, /^"title of CreateAppWorkspaces" \(CreateAppWorkspaces\) is off, which does not matter here[^\n]*\nread as a Fabric administrator: the 2 settings that are needed are on for the tenant, and the 2 that should be off are off$/);
+  assert.match(irrelevant.detail, /^"title of CreateAppWorkspaces" \(CreateAppWorkspaces\) is off, which does not matter here[^\n]*\nread as a Fabric administrator: the 2 settings that are needed are on for the tenant, and the 2 that should be off are off\. Not looked at: /);
   const nothing = await check([]);
   assert.equal(nothing.status, 'warn');
   assert.match(nothing.detail, /read as a Fabric administrator, but none of the settings that matter is in the list that Fabric gave: nothing was checked$/);
@@ -211,6 +213,7 @@ test('a refusal is normal for a deployer who is not a Fabric administrator: said
     assert.match(result.fix, /docs\/deployment\.md#tenant-settings-the-deployment-and-the-app-need/);
   }
   const lines = (await tenantSettingsCheck({ request: answering({ status: 403, json: {} }), servicePrincipal: true, creatingWorkspace: true })).detail;
+  assert.ok(lines.includes('\n  - Fabric Apps (preview) (the setting that the Rayfin guide says enables Fabric data apps (its name in the admin API was not read)): only the run itself tests it, when it creates the app'), 'the setting whose name is not known is listed, as such');
   assert.ok(lines.includes('(FabricGAWorkloads): only the run itself tests it, when it creates the app'));
   assert.ok(lines.includes('(CreateAppWorkspaces): only the run itself tests it, when it creates the workspace'));
   assert.ok(lines.includes('(DatasetExecuteQueries): the line FUAM data tests it (a warning, and not with --skip-fuam)'));

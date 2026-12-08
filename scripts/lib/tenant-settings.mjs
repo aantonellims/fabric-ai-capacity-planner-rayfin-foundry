@@ -54,6 +54,14 @@ export const NOT_NEEDED = [
   },
 ];
 
+// A setting that the Rayfin guide installed with the project says a tenant administrator must turn on before users can create Rayfin apps ("Fabric data apps"), under the title "Fabric
+// Apps (preview)". Its name in the admin API was not read, and none is guessed: it is not looked at, and every line of this check says so.
+export const NOT_LOOKED_AT = {
+  title: 'Fabric Apps (preview)',
+  why: 'the setting that the Rayfin guide says enables Fabric data apps (its name in the admin API was not read)',
+  testedBy: 'only the run itself tests it, when it creates the app',
+};
+
 // The settings that a run looks at: { servicePrincipal, creatingWorkspace, skipFuam }.
 export const settingsFor = (context) => TENANT_SETTINGS.filter((entry) => entry.when(context));
 
@@ -144,7 +152,7 @@ const FIX_SWITCHES = `What changes for the app, and what to do: ${SWITCHES_ANCHO
 
 // What a deployer who cannot read the settings is told: why, and for each setting what exercises it instead (nothing before the run, for some).
 function unread(why, cause, wanted) {
-  const lines = wanted.map((entry) => `\n  - ${entry.title} (${entry.name}): ${entry.testedBy}`).join('');
+  const lines = [...wanted.map((entry) => `\n  - ${entry.title} (${entry.name}): ${entry.testedBy}`), `\n  - ${NOT_LOOKED_AT.title} (${NOT_LOOKED_AT.why}): ${NOT_LOOKED_AT.testedBy}`].join('');
   return {
     id: 'tenant-settings', label: 'Tenant settings', status: 'warn',
     detail: `not read (${why}): ${cause} What exercises each setting instead:${lines}`,
@@ -176,7 +184,7 @@ export async function tenantSettingsCheck({ request, servicePrincipal, creatingW
   const off = compared.filter((finding) => finding.entry.kind === 'off-expected' && finding.level === 'fine').length;
   if (status === 'ok') {
     const parts = [on ? `the ${on} setting${on === 1 ? '' : 's'} that ${on === 1 ? 'is' : 'are'} needed ${on === 1 ? 'is' : 'are'} on for the tenant` : '', off ? `the ${off} that should be off ${off === 1 ? 'is' : 'are'} off` : ''].filter(Boolean);
-    if (parts.length) lines.push(`read as a Fabric administrator: ${parts.join(', and ')}`);
+    if (parts.length) lines.push(`read as a Fabric administrator: ${parts.join(', and ')}. Not looked at: "${NOT_LOOKED_AT.title}", ${NOT_LOOKED_AT.why}: ${NOT_LOOKED_AT.testedBy}`);
     else { status = 'warn'; lines.push('read as a Fabric administrator, but none of the settings that matter is in the list that Fabric gave: nothing was checked'); }
   }
   const result = { id: 'tenant-settings', label: 'Tenant settings', status, detail: lines.join('\n') };

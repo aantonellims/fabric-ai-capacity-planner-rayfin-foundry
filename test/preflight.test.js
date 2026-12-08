@@ -596,7 +596,7 @@ test('the tenant settings are read as the deployer in step 2: a Fabric administr
   const admin = await preflight([], { fabric: stub() });
   assert.equal(statusOf(admin)['tenant-settings'], 'ok');
   assert.deepEqual(asked.filter((route) => route.startsWith('/admin')), ['/admin/tenantsettings'], 'one call');
-  assert.equal(admin.checks.find((entry) => entry.id === 'tenant-settings').detail, 'read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off');
+  assert.match(admin.checks.find((entry) => entry.id === 'tenant-settings').detail, /^read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off\. Not looked at: "Fabric Apps \(preview\)"/);
 
   const off = await preflight([], { fabric: fabricStub({ settings: settingsAsNeeded({ CreateAppWorkspaces: false }) }) });
   assert.equal(statusOf(off)['tenant-settings'], 'fail');
