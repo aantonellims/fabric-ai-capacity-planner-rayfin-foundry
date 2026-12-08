@@ -1,7 +1,7 @@
 // Streams one agent round and prints a timeline of output items, to see where the time goes.
 // Usage: node scripts/stream-probe.mjs --q "message" [--conv conv_id] [--max-tool-calls n]
-import { execFileSync } from 'node:child_process';
 import { agentBase } from './agent-base.mjs';
+import { azToken } from './az-token.mjs';
 
 const BASE = agentBase();
 const args = process.argv.slice(2);
@@ -9,10 +9,7 @@ const arg = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : fallback;
 };
-const token = execFileSync('az', ['account', 'get-access-token', '--resource', 'https://ai.azure.com', '--query', 'accessToken', '-o', 'tsv'], {
-  encoding: 'utf8',
-  shell: process.platform === 'win32',
-}).trim();
+const token = azToken('foundry');
 const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
 let conversation = arg('conv');

@@ -5,9 +5,11 @@
 import type { Confidence, ConfidenceLevel, ConfidenceScore, FactorState } from '@/lib/flow/confidence';
 import type { Borderline } from '@/lib/planner/borderline';
 import {
+  DELAY_WINDOW_TIMEPOINTS,
   INTERACTIVE_SMOOTHING_TIMEPOINTS,
   INTERACTIVE_TAIL_TIMEPOINTS,
   PEAK_NOISE_PCT_AT_100_DAYS,
+  REJECTION_WINDOW_TIMEPOINTS,
   THROTTLE_MINUTES,
   TIMEPOINT_SECONDS,
   TIMEPOINTS_PER_DAY,
@@ -150,7 +152,7 @@ export function explainThrottlingRisk(input: { sku: string; pDelay: number; runs
     what: `Throttling risk on ${input.sku}`,
     source: `The forecast, over ${formatInt(input.runs)} simulated days, and Microsoft’s throttling rule.`,
     how: `${formatPct(input.pDelay * 100, 1)} of the simulated days had at least one moment in which the capacity of the next ${THROTTLE_MINUTES.interactiveDelay} minutes was already used up, by the carry-forward and by what smoothing had already scheduled into those minutes: the point at which Fabric starts to delay interactive requests. They are rejected when the next ${THROTTLE_MINUTES.interactiveRejection} minutes are used up.`,
-    note: 'Microsoft Learn: Understand capacity throttling and smoothing. How the planner counts what smoothing has scheduled is its own reading of that rule, which reproduced the throttling that FUAM recorded on the one capacity it was checked against: an estimate.',
+    note: 'Microsoft Learn: Understand capacity throttling and smoothing. How the planner counts what smoothing has scheduled is its own reading of that rule, fitted on the throttling levels that FUAM records for two capacities (see the interactive tail): an estimate.',
   };
 }
 
@@ -382,21 +384,21 @@ export const explainThrottleStages = (): Explanation => ({
   what: 'Throttling',
   source: 'Microsoft Learn: Understand capacity throttling and smoothing.',
   how: `Usage above 100% of the capacity is consumed from the future. Fabric delays new interactive requests when the capacity of the next ${THROTTLE_MINUTES.interactiveDelay} minutes is used up, rejects them when the next ${THROTTLE_MINUTES.interactiveRejection} minutes are, and rejects every request when the next 24 hours are. What smoothing has already scheduled counts as used.`,
-  note: `A background operation is spread over 24 hours, so its use in a timepoint repeats in each of the next ones: the planner counts the background use of the current timepoint for the whole window (the next 10 minutes, the next 60). An interactive one is spread over at least 5 minutes, and the planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints of its use as still to come. That is its own reading of the rule, which reproduced the throttling FUAM recorded on the one capacity it was checked against: an estimate, not a guarantee.`,
+  note: `A background operation is spread over 24 hours, so its use in a timepoint repeats in each of the next ones: the planner counts the background use of the current timepoint for the whole window (the next 10 minutes, the next 60). An interactive one is spread over at least 5 minutes, and the planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints of its use as still to come (see the interactive tail). That is its own reading of the rule, fitted on the delay and rejection levels FUAM records for two capacities: an estimate, not a guarantee.`,
 });
 
 /**
  * The tail of the interactive smoothing: how much of the interactive use is still to be spread into the next 10 and 60
  * minutes. Microsoft Learn gives the five minutes, not where the first slice of an operation falls, so the figure is the
- * planner's reading, and what to check it against is said here.
+ * planner's reading, fitted on FUAM's own throttling columns, and the fit is said here.
  */
 export const explainInteractiveTail = (): Explanation => ({
   kind: 'assumed',
   what: 'Interactive tail',
   source:
-    'Microsoft Learn: Understand capacity throttling and smoothing says Fabric smooths interactive operations over a minimum of five minutes, and that throttling looks at the next 10 and the next 60 minutes. How much of an operation is still to come in those windows is the planner’s own reading.',
-  how: `Five minutes are ${INTERACTIVE_SMOOTHING_TIMEPOINTS} timepoints of 30 seconds. For a steady interactive load, each timepoint’s use smoothed over those ${INTERACTIVE_SMOOTHING_TIMEPOINTS}, (${INTERACTIVE_SMOOTHING_TIMEPOINTS} − 1) ÷ 2 = ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints of use are still to be spread into the next 10 and 60 minutes, when the first tenth of an operation lands in its own timepoint. The planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints.`,
-  note: `Microsoft Learn says smoothing spreads use over future timepoints but does not say whether the first tenth of an operation lands in its own timepoint or in the next one; if it lands in the next, the tail is (${INTERACTIVE_SMOOTHING_TIMEPOINTS} + 1) ÷ 2 = ${(INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2}. A check against the delay and rejection levels that FUAM records for each 30-second reading (InteractiveDelayPercentage and InteractiveRejectionPercentage, against BackgroundPercentage and InteractivePercentage) fitted ${(INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2} better on the one capacity it was run on, so the planner may count about one timepoint of interactive use too little. It matters only when the next 10 minutes are almost used up. The planner keeps ${INTERACTIVE_TAIL_TIMEPOINTS} until that check has been made on more capacities.`,
+    'Microsoft Learn: Understand capacity throttling and smoothing says Fabric smooths interactive operations over a minimum of five minutes, and that throttling looks at the next 10 and the next 60 minutes. How much of an operation is still to come in those windows is the planner’s own reading, fitted on FUAM’s throttling columns.',
+  how: `Five minutes are ${INTERACTIVE_SMOOTHING_TIMEPOINTS} timepoints of 30 seconds. For a steady interactive load, each timepoint’s use smoothed over those ${INTERACTIVE_SMOOTHING_TIMEPOINTS}: (${INTERACTIVE_SMOOTHING_TIMEPOINTS} + 1) ÷ 2 = ${(INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2} timepoints of use are still to be spread into the next 10 and 60 minutes when the first tenth of an operation lands in the next timepoint, and (${INTERACTIVE_SMOOTHING_TIMEPOINTS} − 1) ÷ 2 = ${(INTERACTIVE_SMOOTHING_TIMEPOINTS - 1) / 2} when it lands in its own. The planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints: ${INTERACTIVE_TAIL_TIMEPOINTS} ÷ ${DELAY_WINDOW_TIMEPOINTS} = ${(INTERACTIVE_TAIL_TIMEPOINTS / DELAY_WINDOW_TIMEPOINTS).toFixed(3)} of an interactive timepoint’s use in the 10-minute level and ${INTERACTIVE_TAIL_TIMEPOINTS} ÷ ${REJECTION_WINDOW_TIMEPOINTS} = ${(INTERACTIVE_TAIL_TIMEPOINTS / REJECTION_WINDOW_TIMEPOINTS).toFixed(4)} in the 60-minute level, and the whole of a background timepoint’s use in both.`,
+  note: `Microsoft Learn gives the five minutes but does not say whether the first tenth of an operation lands in its own timepoint or in the next one. FUAM’s own columns do: for each 30-second reading it records InteractiveDelayPercentage (the 10-minute level) and InteractiveRejectionPercentage (the 60-minute level), beside BackgroundPercentage and InteractivePercentage. On the readings of two capacities of different size (an F32 and an F64, 39,287 readings), taken at least 3 hours after the capacity last went over 100% so that no carry-forward is left, and with the readings above 500% left out, the 10-minute level follows 1.00 × background + 0.276 × interactive and the 60-minute level 1.00 × background + 0.046 × interactive (R² 0.99 or more on each of the three windows): a tail of ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints (5.52 fitted). The other candidate, ${(INTERACTIVE_SMOOTHING_TIMEPOINTS - 1) / 2} (0.225 and 0.0375), fits worse. With carry-forward left, the same fit cannot tell the tail from the debt (R² 0.45 to 0.80), which is why only calm readings were used. It is the planner’s fitted reading of Fabric’s rule, not a figure from Microsoft, and it matters only when the next 10 minutes are almost used up.`,
 });
 
 /** The greyed-out forecast shown while the plan does not yet rest on the admin's own data. */
