@@ -7,6 +7,9 @@ import path from 'node:path';
 import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
 import { capacityEventsProblems } from './lib/capacity-events.mjs';
 import { shapeProblems } from './lib/validate.mjs';
+import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
+import { checkAllowedModels } from './lib/allowed-models-check.mjs';
+import { resolveFabricItems } from './lib/fabric-iq.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
@@ -183,6 +186,8 @@ export async function runPreflight(options, deps = {}) {
   const request = deps.fabric ?? fabric;
   const pause = deps.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const nodeVersion = deps.nodeVersion ?? process.versions.node;
+  // A line for each check as it starts: some of them take a minute (the first call to Microsoft Graph, the quota of a region), and a run that says nothing looks stuck.
+  const progress = deps.progress ?? (() => {});
   const checks = [];
   const phases = {
     azure: !options.skipAzure,
@@ -190,6 +195,7 @@ export async function runPreflight(options, deps = {}) {
     rayfin: !options.skipRayfin && !options.whatIf,
   };
   const attempt = async (id, label, body) => {
+    progress(`  checking ${label} ...`);
     try {
       checks.push(await body());
     } catch (error) {
@@ -423,6 +429,23 @@ export async function runPreflight(options, deps = {}) {
           : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model. ${fix}`);
       });
     }
+
+    // The models the app may read: every id of a list is looked up as the app's functions will (name, workspace, capacity), and --allow-all-models is said for what it is. Run on its
+    // own, without a deployment in mind, the preflight is only told that a deployment will need the choice.
+    const listed = options.allowedModels !== undefined ? parseAllowedModels(options.allowedModels) : undefined;
+    if (options.allowAllModels) {
+      checks.push(check('allowed-models', 'Allowed models', 'warn', describeAllowList(options), ALLOW_ALL_WARNING.replace(/^WARNING: /, '')));
+    } else if (listed?.ids.length && !listed.bad.length) {
+      progress('  checking the allowed models ...');
+      try {
+        const resolveItems = deps.resolveItems ?? ((ids) => resolveFabricItems(ids, { token: (deps.token ?? azureToken)('https://api.fabric.microsoft.com'), request: deps.fetch ?? fetch }));
+        checks.push(...await checkAllowedModels(listed.ids, { resolveItems, request, capacities: () => listCapacities(request), progress }));
+      } catch (error) {
+        checks.push(check('allowed-models', 'Allowed models', 'warn', `the models could not be looked up (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`, 'Run the check again.'));
+      }
+    } else if (options.allowedModels === undefined) {
+      checks.push(check('allowed-models', 'Allowed models', 'warn', 'not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models', ALLOW_LIST_NOT_GIVEN.replace(/\n\s+/g, ' ')));
+    }
   }
 
   return summarize(checks);
@@ -451,16 +474,16 @@ async function main() {
   const { parseArgs } = await import('./deploy.mjs');
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM.');
+    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--allowed-models <ids> | --allow-all-models] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM. With --allowed-models it looks up each model (name, workspace, capacity).');
     return;
   }
-  const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
+  const problems = [...shapeProblems(options), ...capacityEventsProblems(options), ...allowListProblems(options, { required: false })];
   if (problems.length) {
     console.error(problems.join('\n'));
     process.exitCode = 1;
     return;
   }
-  const result = await runPreflight(options);
+  const result = await runPreflight(options, { progress: log });
   log(formatChecks(result.checks, { skipFuam: options.skipFuam }));
   process.exitCode = result.ok ? 0 : 1;
 }

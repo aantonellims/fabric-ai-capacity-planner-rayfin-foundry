@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   PHASES, agentName, agentSecrets, applyPhase, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
-  nextStepAfterProvision, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv,
+  nextStepAfterProvision, openingLines, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv, deploysApp,
 } from '../scripts/deploy.mjs';
 import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
 import { FUAM_NOT_GIVEN } from '../scripts/lib/fuam.mjs';
+import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListValue } from '../scripts/lib/allowlist.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -35,8 +36,9 @@ test('the defaults are the ones the documentation gives, and a model that is kno
   assert.equal(parse('--model-capacity', '150').modelCapacityAuto, false, 'a capacity that was asked for is never lowered');
   assert.equal(parse('--model', 'another-model').modelVersion, undefined, 'a model the scripts do not know needs --model-version');
   assert.equal(parse('--model', 'another-model', '--model-version', '1').modelVersion, '1');
-  assert.deepEqual(optionProblems(parse('--skip-fuam')), []);
-  assert.deepEqual(optionProblems(parse()), [FUAM_NOT_GIVEN], 'FUAM has to be named: nothing is looked for by itself');
+  assert.deepEqual(optionProblems(parse('--skip-fuam', '--allow-all-models')), []);
+  assert.deepEqual(optionProblems(parse('--allow-all-models')), [FUAM_NOT_GIVEN], 'FUAM has to be named: nothing is looked for by itself');
+  assert.deepEqual(optionProblems(parse('--skip-fuam')), [ALLOW_LIST_NOT_GIVEN], 'and so do the models the app may read');
 });
 
 test('an unknown option, a missing value and a stray argument are refused with their name', () => {
@@ -89,8 +91,8 @@ test('every option the help shows is accepted by the step it is shown for', () =
 });
 
 test('options that cannot work together or are not in the shape Azure and Fabric accept are found before anything is created', () => {
-  // The options of a run that names FUAM, unless a test says otherwise: without a FUAM option every run is refused (the test after this one).
-  const problems = (...args) => optionProblems(parse('--fuam-workspace', 'FUAM', ...args)).join('\n');
+  // The options of a run that names FUAM and the models it may read, unless a test says otherwise: without them every run is refused (the tests after this one).
+  const problems = (...args) => optionProblems(parse('--fuam-workspace', 'FUAM', ...(args.includes('--allowed-models') ? [] : ['--allow-all-models']), ...args)).join('\n');
   assert.match(problems('--environment', 'Bad_Name'), /--environment must be 3-20 lowercase/);
   assert.match(problems('--capacity-id', CAP, '--capacity-name', 'x'), /not both/);
   assert.match(problems('--capacity-metrics-model-id', MODEL), /go together/);
@@ -110,7 +112,7 @@ test('options that cannot work together or are not in the shape Azure and Fabric
 });
 
 test('a run that does not say where FUAM is is refused before anything is called, unless it goes without FUAM or never reaches step 2', () => {
-  const bare = (...args) => optionProblems(parse(...args)).join('\n');
+  const bare = (...args) => optionProblems(parse('--allow-all-models', ...args)).join('\n');
   assert.equal(bare(), FUAM_NOT_GIVEN);
   assert.equal(bare('--fuam-workspace', 'FUAM'), '', 'a name is enough: the model is FUAM_Core_SM unless --fuam-model says otherwise');
   assert.equal(bare('--fuam-workspace', WS, '--fuam-model', MODEL), '', 'ids do as well as names');
@@ -123,11 +125,33 @@ test('a run that does not say where FUAM is is refused before anything is called
   assert.equal(bare('--skip-rayfin'), '', 'a run that stops before the Fabric app does not need it');
   assert.equal(bare('--what-if'), '', 'a preview of the Azure part does not need it');
   assert.deepEqual(optionProblems(parseArgs(['--subscription', SUB], 'provision'), 'provision'), []);
-  assert.deepEqual(optionProblems(parseArgs([], 'rayfin'), 'rayfin'), [FUAM_NOT_GIVEN], 'step 2 on its own needs it');
-  assert.deepEqual(optionProblems(parseArgs(['--skip-fuam'], 'rayfin'), 'rayfin'), []);
-  assert.deepEqual(optionProblems(parseArgs(['--fuam-workspace', 'FUAM'], 'rayfin'), 'rayfin'), []);
+  assert.deepEqual(optionProblems(parseArgs(['--allow-all-models'], 'rayfin'), 'rayfin'), [FUAM_NOT_GIVEN], 'step 2 on its own needs it');
+  assert.deepEqual(optionProblems(parseArgs(['--skip-fuam', '--allow-all-models'], 'rayfin'), 'rayfin'), []);
+  assert.deepEqual(optionProblems(parseArgs(['--fuam-workspace', 'FUAM', '--allow-all-models'], 'rayfin'), 'rayfin'), []);
   assert.throws(() => parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM'], 'provision'), /belongs to step 2/);
   assert.throws(() => parseArgs(['--fuam-workspace-id', WS, '--fuam-model-id', MODEL], 'rayfin'), /Unknown option: --fuam-workspace-id/, 'the options that took the ids are gone');
+});
+
+test('a run that deploys the app needs exactly one of --allowed-models and --allow-all-models, and says what each means', () => {
+  const run = (phase, ...args) => optionProblems(parseArgs(phase === 'provision' ? ['--subscription', SUB, ...args] : ['--subscription', SUB, '--fuam-workspace', 'FUAM', ...args], phase), phase);
+  assert.deepEqual(run('all'), [ALLOW_LIST_NOT_GIVEN]);
+  assert.deepEqual(run('rayfin'), [ALLOW_LIST_NOT_GIVEN]);
+  assert.deepEqual(run('all', '--allowed-models', `${MODEL}, ${WS.toUpperCase()}`), [], 'ids in any letter case, with spaces');
+  assert.deepEqual(run('all', '--allow-all-models'), []);
+  assert.deepEqual(run('rayfin', '--allow-all-models'), []);
+  assert.match(run('all', '--allowed-models', MODEL, '--allow-all-models').join('\n'), /--allowed-models or --allow-all-models, not both/);
+  assert.match(run('all', '--allowed-models', `${MODEL},nope`).join('\n'), /--allowed-models must be semantic model ids \(GUIDs\) separated by commas: "nope" is not one/);
+  assert.match(run('all', '--allowed-models', '').join('\n'), /--allowed-models must be semantic model ids/, 'a blank list is not a choice');
+  // Step 1 never sets the secret, and a run that stops before step 2 does not need the choice; a choice that is given is still checked.
+  assert.deepEqual(run('provision'), []);
+  assert.deepEqual(run('all', '--skip-rayfin'), []);
+  assert.deepEqual(run('all', '--what-if'), []);
+  assert.match(run('all', '--skip-rayfin', '--allowed-models', 'nope').join('\n'), /--allowed-models must be semantic model ids/);
+  assert.throws(() => parseArgs(['--subscription', SUB, '--allow-all-models'], 'provision'), /--allow-all-models is not an option of scripts\/provision\.mjs.*belongs to step 2/s);
+  assert.equal(deploysApp(parseArgs(['--subscription', SUB]), 'all'), true);
+  assert.equal(deploysApp(parseArgs(['--subscription', SUB, '--skip-rayfin']), 'all'), false);
+  assert.equal(deploysApp(parseArgs([], 'rayfin'), 'rayfin'), true);
+  assert.equal(deploysApp(parseArgs(['--subscription', SUB]), 'provision'), false);
 });
 
 // ---------- Azure ----------
@@ -345,35 +369,40 @@ test('the frontend is told where FUAM is refreshed in a file git does not track,
 });
 
 // ---------- the secrets and what is said ----------
-test('the functions are given the project and the agent, the address without its closing slash, and the allow-list only when one was given', () => {
-  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p/', 'cu-planner-advisor'), {
-    FOUNDRY_PROJECT_ENDPOINT: 'https://a.services.ai.azure.com/api/projects/p', FOUNDRY_AGENT_NAME: 'cu-planner-advisor',
+test('the functions are given the project and the agent, the address without its closing slash, and always the models the app may read', () => {
+  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p/', 'cu-planner-advisor', '*'), {
+    FOUNDRY_PROJECT_ENDPOINT: 'https://a.services.ai.azure.com/api/projects/p', FOUNDRY_AGENT_NAME: 'cu-planner-advisor', ALLOWED_MODEL_IDS: '*',
   });
-  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p', 'x', ` ${MODEL.toUpperCase()}, ${WS} `), {
+  assert.deepEqual(agentSecrets('https://a.services.ai.azure.com/api/projects/p', 'x', allowListValue({ allowedModels: ` ${MODEL.toUpperCase()}, ${WS}, ${MODEL} ` })), {
     FOUNDRY_PROJECT_ENDPOINT: 'https://a.services.ai.azure.com/api/projects/p', FOUNDRY_AGENT_NAME: 'x', ALLOWED_MODEL_IDS: `${MODEL},${WS}`,
   });
+  assert.deepEqual(Object.keys(agentSecrets('https://a.services.ai.azure.com/api/projects/p', 'x', '*')), ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME', 'ALLOWED_MODEL_IDS'], 'in the order they are set');
   assert.equal(agentName(), 'cu-planner-advisor', 'the agent the app calls is the one of agent/agent.json');
 });
 
 test('what a run ends with tells where the app is, what it is connected to and how to update and remove it, with the environment when it is not the default', () => {
   const result = { portalUrl: 'https://app.fabric.microsoft.com/example', foundryEndpoint: 'https://a.services.ai.azure.com/api/projects/p', fuam: { modelName: 'FUAM_Core_SM', workspaceName: 'FUAM' } };
-  const text = summaryLines(parse(), result).join('\n');
+  const text = summaryLines(parse('--allowed-models', `${MODEL},${WS}`), result).join('\n');
   assert.match(text, /Open the app in Fabric:\nhttps:\/\/app\.fabric\.microsoft\.com\/example/);
   assert.match(text, /Foundry project: https:\/\/a\.services\.ai\.azure\.com\/api\/projects\/p \(agent cu-planner-advisor\)/);
   assert.match(text, /FUAM: FUAM_Core_SM in "FUAM"/);
+  assert.match(text, /Models the app may read: 2 semantic models/);
   assert.match(text, /Capacity Events: not connected \(add --capacity-events-uri/);
   assert.match(text, /node scripts\/teardown\.mjs --yes/);
   assert.doesNotMatch(text, /--environment/);
 
-  const other = summaryLines(parse('--environment', 'team'), { ...result, fuam: undefined, capacityEvents: { database: 'Capacity Utilization', expires: '2027-02-01' } }).join('\n');
+  const other = summaryLines(parse('--environment', 'team', '--allow-all-models'), { ...result, fuam: undefined, capacityEvents: { database: 'Capacity Utilization', expires: '2027-02-01' } }).join('\n');
   assert.match(other, /FUAM: not connected \(--skip-fuam\)/);
+  assert.match(other, /Models the app may read: every semantic model the deployer can read \(--allow-all-models\)/);
   assert.match(other, /KQL database "Capacity Utilization".*expires on 2027-02-01/);
   assert.match(other, /node scripts\/teardown\.mjs --environment team --yes/);
   assert.match(text, /read access to FUAM's core semantic model/);
   assert.doesNotMatch(other, /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
   assert.match(other, /read access to the models they plan for\. Without FUAM the app takes the capacity's load typed by hand/);
-  assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team --fuam-workspace <name or id>/);
-  assert.match(nextStepAfterProvision(parse()).join('\n'), /node scripts\/deploy-rayfin\.mjs --fuam-workspace <name or id>\n.*--skip-fuam/);
+  assert.match(nextStepAfterProvision(parse('--environment', 'team')).join('\n'), /node scripts\/deploy-rayfin\.mjs --environment team --fuam-workspace <name or id> --allowed-models <model ids>/);
+  const next = nextStepAfterProvision(parse()).join('\n');
+  assert.match(next, /node scripts\/deploy-rayfin\.mjs --fuam-workspace <name or id> --allowed-models <model ids>\n.*--skip-fuam/);
+  assert.match(next, /Name the semantic models the app may read: --allowed-models <id>,<id>.*--allow-all-models/s);
 });
 
 // ---------- the scripts, as they are started ----------
@@ -389,7 +418,7 @@ test('the scripts refuse bad input before any call to Azure or Fabric, with a me
   assert.equal(run('deploy-rayfin.mjs', '--help').status, 0);
   assert.equal(run('provision.mjs', '--help').status, 0);
 
-  const model = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--model', 'another-model');
+  const model = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--allow-all-models', '--model', 'another-model');
   assert.equal(model.status, 1);
   assert.match(model.stderr, /--model another-model needs --model-version <version>.*gpt-5\.5/s);
   const mixed = run('provision.mjs', '--subscription', SUB, '--capacity-name', 'x');
@@ -414,4 +443,30 @@ test('the scripts refuse bad input before any call to Azure or Fabric, with a me
   assert.equal(run('provision.mjs', '--subscription', SUB, '--fuam-workspace', 'FUAM').status, 1, 'step 1 does not take FUAM');
   const asked = run('deploy.mjs', '--help');
   assert.match(asked.stdout, /--fuam-workspace <name\|id>.*Needed unless --skip-fuam/s);
+
+  // The same for the models the app may read: neither option is refused at once, by both scripts that deploy the app, with what to do; step 1 does not need them. Another environment
+  // name than the default is used, so that no state of this machine (a recorded choice) decides the outcome.
+  for (const [script, args] of [['deploy.mjs', ['--subscription', SUB, '--skip-fuam']], ['deploy-rayfin.mjs', ['--skip-fuam']]]) {
+    const refused = run(script, ...args, '--environment', 'refusaltest');
+    assert.equal(refused.status, 1, script);
+    assert.match(refused.stderr, /--allowed-models <id>,<id>.*GUID after \/semanticmodels\/.*--allow-all-models.*every semantic model that the person who deploys can read/s, script);
+  }
+  const twice = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--environment', 'refusaltest', '--allowed-models', MODEL, '--allow-all-models');
+  assert.equal(twice.status, 1);
+  assert.match(twice.stderr, /--allowed-models or --allow-all-models, not both/);
+  assert.equal(run('provision.mjs', '--help').status, 0);
+  assert.match(asked.stdout, /--allowed-models <ids>.*Needed unless --allow-all-models/s);
+  assert.match(asked.stdout, /--allow-all-models +Needed unless --allowed-models/);
+});
+
+test('a run opens by saying which code it deploys, which allow-list it keeps and, with --allow-all-models, what that lets people do', () => {
+  const build = { version: '1.0.0', commit: 'abc1234', commitKnown: true };
+  const all = openingLines(parse('--allow-all-models'), 'all', { build });
+  assert.equal(all[0], 'AI Capacity Planner v1.0.0 (abc1234)');
+  assert.equal(all.length, 2);
+  assert.ok(all[1].startsWith(ALLOW_ALL_WARNING));
+  assert.match(all[1], /the app's functions run as the person who deploys, not as the user/);
+  assert.deepEqual(openingLines(parse('--allow-all-models', '--skip-rayfin'), 'all', { build }), ['AI Capacity Planner v1.0.0 (abc1234)'], 'a run that does not deploy the app says nothing about its models');
+  assert.deepEqual(openingLines(parse('--allowed-models', MODEL), 'all', { build: { version: '1.0.0', commit: '', commitKnown: false }, reused: 'Reusing the allow-list recorded for this environment: 1 semantic model.' }),
+    ['AI Capacity Planner v1.0.0', 'Reusing the allow-list recorded for this environment: 1 semantic model.']);
 });

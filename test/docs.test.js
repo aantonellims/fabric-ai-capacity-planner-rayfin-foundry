@@ -61,13 +61,14 @@ test('every script and npm command that the documentation tells you to run exist
   assert.deepEqual(problems, []);
 });
 
-test('every command that the documentation gives for step 2, or for both steps, names the workspace of FUAM or goes without it: the scripts refuse to start otherwise', () => {
+test('every command that the documentation gives for step 2, or for both steps, names the workspace of FUAM or goes without it, and the models the app may read: the scripts refuse to start otherwise', () => {
   const problems = [];
   let checked = 0;
   for (const doc of DOCS) {
     for (const [command, args] of read(doc).matchAll(/\b(?:node (?:\.\/)?scripts\/deploy(?:-rayfin)?\.mjs|npm run deploy(?::rayfin)?(?![\w:-]))([^`\n]*)/g)) {
       checked += 1;
-      if (!/--(?:help|fuam-workspace|skip-fuam)\b/.test(args)) problems.push(`${doc}: ${command.trim()}`);
+      if (!/--(?:help|fuam-workspace|skip-fuam)\b/.test(args)) problems.push(`${doc}: ${command.trim()} does not name FUAM`);
+      if (!/--(?:help|allowed-models|allow-all-models)\b/.test(args)) problems.push(`${doc}: ${command.trim()} does not say which models the app may read`);
     }
   }
   assert.ok(checked >= 10, `only ${checked} commands were checked`);

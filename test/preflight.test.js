@@ -142,27 +142,37 @@ const baseTable = () => [
   [/^azd version/, ok('azd version 1.37.3 (commit abc)')],
 ];
 const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+// The model the app may read in most tests: in a workspace of its own, on the capacity of the other tests.
+const SALES = '77777777-7777-4777-8777-777777777777';
+const SALES_WS = '88888888-8888-4888-8888-888888888888';
 // What Fabric answers: the capacities, the workspaces (one, FUAM), the semantic models of that workspace and the catalog search, for the models that are given as catalog entries.
 const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
   if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
   if (route === '/catalog/search') return { status: 200, json: { value: models } };
   if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }] } };
   if (route === `/workspaces/${WS}/items?type=SemanticModel`) return { status: 200, json: { value: models.map(({ id, displayName, type }) => ({ id, displayName, type })) } };
+  if (route === `/workspaces/${SALES_WS}`) return { status: 200, json: { displayName: 'Sales', capacityId: CAP } };
+  if (route === `/workspaces/${SALES_WS}/items/${SALES}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'Sales model' } };
   return { status: 404, json: {} };
 };
+// What Fabric IQ answers for an id: a semantic model in the Sales workspace.
+const resolveSales = async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: SALES_WS }]));
 const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
-  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, ...deps,
+  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, ...deps,
 });
 // A run that names FUAM's workspace, unless the test names FUAM itself or goes without it: a run that does not name it fails its check (the tests of that are below).
 const namesFuam = (args) => (args.some((arg) => arg === '--skip-fuam' || arg.startsWith('--fuam-')) ? args : ['--fuam-workspace', 'FUAM', ...args]);
-const preflight = (args, deps) => checksOf(['--subscription', SUB, ...namesFuam(args)], deps);
+// And the model the app may read, unless the test chooses.
+const namesModels = (args) => (args.some((arg) => arg === '--allowed-models' || arg === '--allow-all-models') ? args : ['--allowed-models', SALES, ...args]);
+const preflight = (args, deps) => checksOf(['--subscription', SUB, ...namesFuam(namesModels(args))], deps);
 const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [entry.id, entry.status]));
 
 test('everything in place: every check is ok and the run may go on', async () => {
   const result = await preflight([]);
   assert.equal(result.ok, true);
-  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok' });
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
+  assert.equal(result.checks.find((entry) => entry.id === 'allowed-model-1').detail, `"Sales model" (${SALES}) in the workspace "Sales", on the capacity Cap One (F8, Active)`);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
   assert.match(formatChecks(result.checks), /read access to FUAM's core semantic model/);
   assert.doesNotMatch(formatChecks(result.checks, { skipFuam: true }), /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
@@ -326,13 +336,81 @@ test('a run that does not name FUAM fails its check and says where FUAM is reada
 test('a what-if checks Azure only, and each step checks what it needs', async () => {
   const whatIf = await preflight(['--what-if']);
   assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
-  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM']), skipAzure: true, skipAgents: true }, {
-    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false,
+  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
+    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales,
   });
-  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam']);
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
   const stepOne = await preflight(['--skip-rayfin']);
   assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
   const noToken = await preflight([], { token: () => { throw new Error('no token'); } });
   assert.match(noToken.checks.find((entry) => entry.id === 'fabric').fix, /az login --tenant/);
+});
+
+test('every model of --allowed-models is looked up and shown on a line of its own, and an id that cannot be read stops the run with what to do', async () => {
+  const OTHER = '99999999-9999-4999-8999-999999999999';
+  const asked = [];
+  const resolve = async (ids) => { asked.push(ids); return new Map([[SALES, { kind: 'found', itemType: 'SemanticModel', workspaceId: SALES_WS }], [OTHER, { kind: 'missing' }]]); };
+  const result = await preflight(['--allowed-models', `${SALES}, ${OTHER.toUpperCase()}, ${SALES}`], { resolveItems: resolve });
+  assert.deepEqual(asked, [[SALES, OTHER]], 'the ids are looked up as the secret will hold them: lower case, each once');
+  assert.deepEqual(result.checks.filter((entry) => entry.id.startsWith('allowed-model')).map((entry) => [entry.id, entry.status]), [['allowed-model-1', 'ok'], ['allowed-model-2', 'fail']]);
+  assert.equal(result.ok, false, 'an id that cannot be read stops the deployment before it creates anything');
+  const text = formatChecks(result.checks);
+  assert.match(text, /\[ ok \] Allowed model +"Sales model" \(77777777[^\n]*in the workspace "Sales", on the capacity Cap One \(F8, Active\)/);
+  assert.match(text, /\[FAIL\] Allowed model +99999999-9999-4999-8999-999999999999 was not found, or this account cannot read it\n +-> A model's id is the GUID after \/semanticmodels\//);
+});
+
+test('without --allowed-models the models are not looked up: --allow-all-models is a warning that says what it lets people do, and a run with neither is told what a deployment needs', async () => {
+  const resolve = async () => { throw new Error('no id to look up'); };
+  const all = await preflight(['--allow-all-models'], { resolveItems: resolve });
+  const warned = all.checks.find((entry) => entry.id === 'allowed-models');
+  assert.equal(warned.status, 'warn');
+  assert.equal(warned.detail, 'every semantic model the deployer can read (--allow-all-models)');
+  assert.match(warned.fix, /every person who can open the app run model inspection, value look-ups and test queries on every semantic model that the person who deploys can read/);
+  assert.equal(all.ok, true, 'a warning does not stop a deployment');
+
+  const neither = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM'], { resolveItems: resolve });
+  assert.equal(neither.ok, true, 'run on its own, to see where FUAM is, the preflight does not insist on the choice: the deployment scripts do');
+  const told = neither.checks.find((entry) => entry.id === 'allowed-models');
+  assert.equal(told.status, 'warn');
+  assert.match(told.detail, /not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models/);
+  assert.match(told.fix, /GUID after \/semanticmodels\//);
+
+  // Step 1 does not read or set the models, so nothing about them is checked.
+  for (const args of [['--skip-rayfin'], ['--what-if']]) {
+    const stepOne = await preflight(args, { resolveItems: resolve });
+    assert.ok(!stepOne.checks.some((entry) => entry.id.startsWith('allowed-model')), args.join(' '));
+  }
+});
+
+test('the lookup of the models uses the token of the signed-in account against Fabric IQ, and a token that cannot be had makes it a warning, not a crash', async () => {
+  const sent = [];
+  const fetchStub = async (url, init) => {
+    sent.push({ url: String(url), auth: init.headers.Authorization, method: JSON.parse(init.body).method });
+    const body = JSON.parse(init.body);
+    const text = body.method === 'tools/call' ? JSON.stringify({ result: { content: [{ type: 'text', text: JSON.stringify({ fabricItemId: SALES, itemType: 'SemanticModel', workspaceId: SALES_WS }) }] } }) : '{}';
+    return { status: 200, headers: { get: () => 'session' }, text: async () => text };
+  };
+  const result = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES], { resolveItems: undefined, fetch: fetchStub });
+  assert.equal(statusOf(result)['allowed-model-1'], 'ok');
+  assert.deepEqual(sent.map((call) => call.method), ['initialize', 'notifications/initialized', 'tools/call']);
+  assert.ok(sent.every((call) => call.url === 'https://api.fabric.microsoft.com/v1/mcp/fabriciq' && call.auth === 'Bearer a-token'));
+
+  const noToken = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES], { resolveItems: undefined, token: () => { throw new Error('no token'); } });
+  assert.equal(statusOf(noToken).fabric, 'fail', 'the Fabric check says so');
+  assert.equal(statusOf(noToken)['allowed-models'], 'warn');
+  assert.match(noToken.checks.find((entry) => entry.id === 'allowed-models').detail, /the models could not be looked up \(no token\)/);
+});
+
+test('each check says so when it starts, so that a run that takes a minute is not silent, and nothing is printed unless a progress function is given', async () => {
+  const lines = [];
+  await preflight([], { progress: (line) => lines.push(line) });
+  assert.deepEqual(lines.slice(0, 4), ['  checking Node.js ...', '  checking Azure CLI ...', '  checking Azure sign-in ...', '  checking Subscription ...']);
+  for (const label of ['Microsoft Entra', 'Model quota', 'Azure Developer CLI', 'Fabric access', 'Rayfin CLI', 'FUAM']) assert.ok(lines.includes(`  checking ${label} ...`), label);
+  assert.ok(lines.some((line) => line.startsWith('  checking the allowed model ')), 'and each model');
+  const quiet = [];
+  const original = console.log;
+  console.log = (...args) => quiet.push(args.join(' '));
+  try { await preflight([]); } finally { console.log = original; }
+  assert.deepEqual(quiet, [], 'the preflight prints nothing by itself: the script that runs it does');
 });

@@ -22,7 +22,7 @@ The deployment is two scripts that you can run on their own or together. **Every
 | Azure | A resource group `rg-<environment>-foundry`, tagged `workload=ai-capacity-planner` and `environment=<environment>`. In it: a Microsoft Foundry account `aif-<environment>-<suffix>` (Microsoft Entra only, no API keys), a project `<environment>-project`, a model deployment named after the model (`gpt-6.1-terra`, GlobalStandard, 600K tokens per minute by default, or what is free when that is less, 200K at least), and the **Azure AI User** role of the person who deploys on the account | Step 1, with [`infra/main.bicep`](../infra/main.bicep) |
 | Microsoft Foundry | The three Skills of `agent/skills/` as versioned Skills of the project, and the agent `cu-planner-advisor` on the Microsoft Copilot harness, with those versions pinned. A Skill or an agent whose content did not change is left as it is | Step 1, with [`scripts/deploy-agents.mjs`](../scripts/deploy-agents.mjs) and `azd` |
 | Fabric | A workspace `AI Capacity Planner` on your capacity (an existing one is used as it is), and in it the Rayfin app `ai-capacity-planner`: web site, functions, the connector `fuamcore` to FUAM (and `capacitymetrics`, only when you name the model) | Step 2, with the Rayfin CLI (`rayfin up`) |
-| The Rayfin app | The secrets `FOUNDRY_PROJECT_ENDPOINT` and `FOUNDRY_AGENT_NAME`; with `--allowed-models`, `ALLOWED_MODEL_IDS`; with `--capacity-events-uri`, the five `CAPACITY_EVENTS_*` secrets | Step 2 |
+| The Rayfin app | The secrets `FOUNDRY_PROJECT_ENDPOINT`, `FOUNDRY_AGENT_NAME` and `ALLOWED_MODEL_IDS` (the semantic models the app may read: the list you give with `--allowed-models`, or `*` with `--allow-all-models`); with `--capacity-events-uri`, the five `CAPACITY_EVENTS_*` secrets | Step 2 |
 | Microsoft Entra and KQL | Only with `--capacity-events-uri`: the app registration `sp-<environment>-capevents` with a 90-day secret, and its *Viewer* role on the accelerator's KQL database | Step 2 |
 | Your computer | `infra/.deployment/<environment>/state.json` (git-ignored), `agent/.deploy/` (the rendered agent project, git-ignored), `packages/frontend/.env.production.local` (git-ignored) and, in `rayfin/rayfin.yml`, the connectors of your tenant | Both steps |
 
@@ -73,24 +73,26 @@ git clone https://github.com/aantonellims/fabric-ai-capacity-planner-rayfin-foun
 cd fabric-ai-capacity-planner-rayfin-foundry
 az login          # add --tenant <tenant id> if you have several
 
-node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps, and where your account can read FUAM_Core_SM
+node scripts/preflight.mjs  --subscription <subscription-id> --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and says where your account can read FUAM_Core_SM
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure, Microsoft Foundry, the Skills and the agent
-node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
+node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>"`) runs both steps in one command.
+`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`) runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1.
 Add `--what-if` to step 1 to preview the Azure part without creating anything.
 
 **FUAM has to be named.** `deploy.mjs` and `deploy-rayfin.mjs` stop at once, before any call to Azure or Fabric, when they are given neither `--fuam-workspace` nor `--skip-fuam`: nothing is looked for by itself, so a deployment cannot end up connected to a FUAM you did not choose.
 If you do not know where FUAM is, `node scripts/preflight.mjs` says in which workspaces your account can read `FUAM_Core_SM`; it only tells you, it picks nothing. [Keep FUAM recent](#keep-fuam-recent) says what to do about its data.
 
+**The models the app may read have to be named too.** For the same reason, `deploy.mjs` and `deploy-rayfin.mjs` stop at once unless you give exactly one of `--allowed-models <ids>` and `--allow-all-models` ([Which models the app may read](#which-models-the-app-may-read)).
+
 | # | Phase | What happens | Who can do it |
 |---|---|---|---|
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](../README.md#prerequisites)) | You |
 | 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only (notebook: `mode = "check"`) | Anyone who can sign in |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription |
-| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
+| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app |
 
 ### Options
@@ -120,7 +122,8 @@ Every option is checked before anything is created; a wrong value or a combinati
 | `--fuam-model <name or id>` | 2 | FUAM's core semantic model in that workspace, by name or id. Default `FUAM_Core_SM`. Needs `--fuam-workspace` |
 | `--skip-fuam` | 2 | Deploy without the connector to FUAM, instead of `--fuam-workspace`. Not with `--fuam-workspace` or `--fuam-model` |
 | `--capacity-metrics-workspace-id <guid>`, `--capacity-metrics-model-id <guid>` | 2 | Optional, and **not supported by Microsoft**: the Fabric Capacity Metrics model, to let the planner read it. They go together |
-| `--allowed-models <ids>` | 2 | Comma-separated model ids: the only models the app may read (the `ALLOWED_MODEL_IDS` secret) |
+| `--allowed-models <ids>` | 2 | **Needed unless `--allow-all-models`.** The semantic models the app may read: their ids (GUIDs), separated by commas, at most 100. It is the `ALLOWED_MODEL_IDS` secret; the app refuses every other model. Not with `--allow-all-models`. [Which models the app may read](#which-models-the-app-may-read) |
+| `--allow-all-models` | 2 | **Needed unless `--allowed-models`.** The app may read every semantic model that the person who deploys can read (the secret is `*`), and says so in a warning. Not with `--allowed-models` |
 | `--capacity-events-uri <url>`, `--capacity-events-database <name>`, `--service-principal <name>` | 2 | Connect the Capacity Events accelerator ([below](#connect-the-capacity-events-accelerator)). The database is `Capacity Utilization` unless named; the service principal is `sp-<environment>-capevents` unless named |
 | `--foundry-endpoint <url>` | 2 | Use a Foundry project you already have ([below](#use-a-foundry-project-you-already-have)). Step 1 is then not needed |
 | `--skip-smoke` | 2 | Do not check the deployed app at the end |
@@ -165,6 +168,26 @@ A value is checked when the options are read, before anything is called, and a v
 **What reaches a shell.** On Windows the Azure CLI and npm are batch files, which only `cmd.exe` can run, and `cmd.exe` reads a line for more than text (`&`, `|`, `<`, `>`, `^`, quotes, and `%`, which it expands even inside quotes). The scripts therefore start nothing through a shell except `az` and `npm` (Node.js, azd and Git are started directly, and so is everything on Linux and macOS, where no shell is used at all),
 and they refuse any argument for those two that holds a double quote, `&`, `|`, `<`, `>`, `^`, `%`, `!`, `;`, a backtick or a control character (a line break included) before anything is started, whichever option or recorded file it came from. Spaces and parentheses are fine: they are quoted. A name that only goes to the Fabric API as text (a workspace or capacity name) may hold punctuation, such as `R&D (prod)`, but not a line break.
 
+### Which models the app may read
+
+The app's functions run as the person who deployed it, so finding, profiling and probing a semantic model works for every person who can open the app on every model **the deployer** can read, not only the ones that person is allowed to see. The deployment therefore asks you, once, which models the app may read, and does not start without an answer. Give exactly one of:
+
+- `--allowed-models <id>,<id>` (**recommended**): the app may read these models only, and refuses every other model with a message that says so. At most 100 ids, each a GUID.
+- `--allow-all-models`: the app may read every semantic model the deployer can read. The deployment prints a warning, because every user of the app can then run model inspection, value look-ups and test queries on all of them.
+
+Both together, or neither, stops the script before anything is created, with these two options and where to find an id. In the notebook the parameters are `allowed_model_ids` and `allow_all_models`, and `mode = "check"` and `mode = "deploy"` refuse the same way.
+
+**Finding the id of a model.** Open the model in the Fabric portal: the address contains `/semanticmodels/<id>` (or `/datasets/<id>`, in the older form). Copy that GUID. The GUID after `/groups/` is the workspace, not the model.
+
+**What the check does with a list.** `node scripts/preflight.mjs` and `mode = "check"` look each id up as the app's functions will (the Fabric IQ tool `ResolveFabricItem`, as you), then ask Fabric for the workspace and its capacity, and print one line for each model: its name, its workspace, and the name and state of its capacity. An id that cannot be used is refused with what to do:
+*not found, or no access* (Fabric answers the same for a wrong id and for a model you cannot read: the deployer has to be able to open the model, so ask its owner for access or leave it out), *not a semantic model* (the id of a report or of a workspace), *Fabric IQ turned this account away* (HTTP 401 or 403), and *the workspace is not on a Fabric capacity* (the planner sizes Fabric capacities only: leave the model out, or move its workspace to one).
+A lookup that could not be made at all (the service did not answer), a capacity this account cannot list, and a paused capacity are warnings, not failures: run the check again, or resume the capacity. With `--allow-all-models` the check prints the same warning as the deployment, and with neither option it says that a deployment will need one.
+
+**Reruns.** The choice is recorded in `infra/.deployment/<environment>/state.json` (`allowedModels`). A rerun that gives neither option reuses it and prints it; a rerun that gives the other option sets the secret again, so you can move from a list to `--allow-all-models` and back.
+In a new notebook session or on a new machine nothing is recorded, so give the choice again.
+
+What is still reachable inside a model that is allowed is described in [Architecture](architecture.md#who-runs-what).
+
 ### Choosing names and the capacity
 
 Everything is named from `--environment` unless you say otherwise. A name you choose on the first run is **kept on every later run**, and another name for the same environment is refused, because it would build a second set of resources beside the first.
@@ -174,7 +197,7 @@ Everything is named from `--environment` unless you say otherwise. A name you ch
 node scripts/provision.mjs --subscription <id> --environment team --location westeurope --resource-group rg-planner --foundry-name aif-planner-team --foundry-project planner
 
 # Step 2: the capacity, by name, and the name of the workspace that is created on it
-node scripts/deploy-rayfin.mjs --environment team --capacity-name "My Capacity" --workspace-name "Capacity Planner (team)" --fuam-workspace "FUAM"
+node scripts/deploy-rayfin.mjs --environment team --capacity-name "My Capacity" --workspace-name "Capacity Planner (team)" --fuam-workspace "FUAM" --allowed-models "<model id>"
 ```
 
 To run a second environment, use another `--environment` in both steps **and** another workspace.
@@ -190,12 +213,12 @@ To run a second environment, use another `--environment` in both steps **and** a
 
 **Step 2, `deploy-rayfin.mjs`.**
 
-1. The prerequisite checks of the Fabric side: the sign-in, the capacity (or workspace), the Rayfin CLI, and FUAM (the workspace and model you named, found with your account).
+1. The prerequisite checks of the Fabric side: the sign-in, the capacity (or workspace), the Rayfin CLI, FUAM (the workspace and model you named, found with your account), and the models you allow (each id looked up: [Which models the app may read](#which-models-the-app-may-read)).
 2. The workspace: the one you name, the one recorded for the environment, or one found by its name, or created on the capacity. A workspace that the deployment created is remembered as such, so that teardown can tell.
 3. FUAM and what the app reads: the workspace you named with `--fuam-workspace` is looked up (by its name, or taken from its id), and in it the model `FUAM_Core_SM` (or the one `--fuam-model` names), with FUAM's refresh pipeline `Load_Capacity_Metrics_E2E`. Nothing is searched for: when no workspace is named the deployment has already stopped. The ids are written into `rayfin/rayfin.yml` as the connector `fuamcore` (and `capacitymetrics`, when you named that model),
    and the ids of FUAM's workspace and pipeline into `packages/frontend/.env.production.local`, which only builds the link of step 2 of the planner to the pipeline.
 4. `rayfin up --dry-run`, then `rayfin up --yes`: creates or updates the app (web site, functions, connectors). The hosting URL that Rayfin adds to `rayfin.yml` is taken out again.
-5. The secrets, with `rayfin secret set <name> --stdin` (values are never printed): the Foundry project and agent, and what you asked for.
+5. The secrets, with `rayfin secret set <name> --stdin` (values are never printed): the Foundry project and agent, the models the app may read (`ALLOWED_MODEL_IDS`: your list, or `*`), and what else you asked for.
 6. With `--capacity-events-uri`: the reader of the accelerator ([below](#connect-the-capacity-events-accelerator)).
 7. [`scripts/smoke.mjs`](../scripts/smoke.mjs): a check of the deployed app. A problem it finds is the script's exit code.
 
@@ -246,7 +269,7 @@ Without the script, from a clone and a signed-in Rayfin CLI (`npx rayfin login`)
    also rewrites `packages/frontend/src/lib/connectors.ts` from the connectors it finds; the deployment script writes only `rayfin.yml`. The app is wired to both connectors by name, so a connector that is not declared is reported as not connected.
 3. For the refresh link of step 2 of the planner, set `VITE_FUAM_WORKSPACE_ID` (the workspace of FUAM) and `VITE_FUAM_REFRESH_PIPELINE_ID` (its `Load_Capacity_Metrics_E2E` pipeline) in `packages/frontend/.env.production.local`: they are not secrets, they only build the link, and without them the app says which pipeline to run instead.
 4. `npx rayfin up --workspace-id <workspace guid> --item-name ai-capacity-planner`. `npx rayfin up functions deploy` redeploys only the functions. After adding a connector, run the full `npx rayfin up` (add `--exclude-services staticHosting,functions` to apply only the settings).
-5. The secrets: `echo "<project endpoint>" | npx rayfin secret set FOUNDRY_PROJECT_ENDPOINT --stdin`, and `echo "cu-planner-advisor" | npx rayfin secret set FOUNDRY_AGENT_NAME --stdin`.
+5. The secrets: `echo "<project endpoint>" | npx rayfin secret set FOUNDRY_PROJECT_ENDPOINT --stdin`, `echo "cu-planner-advisor" | npx rayfin secret set FOUNDRY_AGENT_NAME --stdin`, and the models the app may read, `echo "<model id>,<model id>" | npx rayfin secret set ALLOWED_MODEL_IDS --stdin` (lower-case ids, or the single character `*` for every model; without this secret the app refuses every model).
 6. Give the app owner **Azure AI User** on the Foundry account.
 
 ### Re-running
@@ -255,10 +278,10 @@ Run the same command again to update. What a rerun does:
 
 | You change | Run | Notes |
 |---|---|---|
-| The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>"` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused. FUAM is named every time (or `--skip-fuam`) |
+| The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused. FUAM is named every time (or `--skip-fuam`). The models the app may read are reused when you give neither `--allowed-models` nor `--allow-all-models`; a new choice sets the secret again |
 | The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs` (Node.js 22.18 or newer), then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published |
 | Anything in Azure (the model, the capacity, the region) | `node scripts/provision.mjs --subscription <id> --environment <environment>` with the new option | The names you chose and the capacity that is deployed are kept |
-| Everything | `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` | As for step 2, FUAM is named every time (or `--skip-fuam`) |
+| Everything | `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` | As for step 2, FUAM is named every time (or `--skip-fuam`), and so are the models the app may read unless the recorded ones are meant |
 | The secret of the accelerator reader | Step 2 again, with the same `--capacity-events-uri` | A new secret is made when the recorded one ends within 14 days, or none is recorded |
 
 A run on a **new machine, or in a new notebook session**, has no state: step 1 finds the resource group and the Foundry account by their names (the preflight looks for the model deployment in Azure and keeps its capacity), and step 2 finds the workspace by its name and updates the same app item.
@@ -275,7 +298,8 @@ and the accelerator reader. It is written with permissions for you only and git 
 
 Step 2 ends with `node scripts/smoke.mjs`; run it on its own at any time: `node scripts/smoke.mjs --environment <environment>` (add `--skip-app` to check the cloud resources only). It changes nothing. It checks the resource group and the Foundry account and model deployment, that the person who is signed in has the
 Azure AI User role, that the agent in the project is the one in `agent/agent.json` (harness, Skills, tools), the Fabric workspace and app and that its capacity is active, that the web site answers, and that the app has the secrets the functions need (names only; values are never read).
-Then it asks the deployed app itself: it opens a session on it, the token exchange the Fabric portal makes for a user, and calls two read-only functions, one of which sends one short message to the advisor. That proves what no other check can: the secrets reached the functions, the owner can call the agent, and the agent answers.
+Then it asks the deployed app itself: it opens a session on it, the token exchange the Fabric portal makes for a user, and calls its read-only functions: `capacityEventsStatus`, `buildInfo` (the version, and the commit, of the app that is deployed, against this source: another version or commit is a failure that names both, and an app too old to have the function is a warning),
+`allowedModels` (the models the app may read, as the app itself reads its secret: a list, every model, or none because the secret is missing or unusable, which is a warning with what to do) and `agentTurn`, which sends one short message to the advisor. That proves what no other check can: the secrets reached the functions, the app is the version of this source, the owner can call the agent, and the agent answers.
 That last step needs a token that carries the `Item.Execute.All` permission. The Azure CLI cannot issue one (Microsoft Entra answers `AADSTS65002`: the Azure CLI is not pre-authorized for that permission), so sign in once with the Rayfin CLI, `npx rayfin login --tenant <tenant id>`; the smoke test reads that sign-in silently and never opens a browser. Without a sign-in the step is a warning, and so it is when the app refuses the sign-in it finds (the Rayfin CLI holds the sign-in of another account or tenant: `npx rayfin login status` shows which): sign in again with the account that deployed the app.
 
 Two things are told apart from failures. The address of the app is behind Azure Front Door, and a new one can take several minutes to start answering: for 15 minutes after a deployment an address that does not answer is a warning. A role assigned a moment ago can take a few minutes to reach Foundry: the advisor is asked again for up to six minutes. A request that does not reach Foundry at all (a dropped connection) is sent up to three times, three seconds apart, before it is a failure, and the failure then names the network error instead of a bare `fetch failed`.
@@ -367,6 +391,9 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The preflight says a Fabric capacity is `Inactive` | Resume it in the Azure portal, then run again |
 | The preflight says more than one capacity is active | Pass `--capacity-name <name>`, `--capacity-id <guid>` or `--workspace-id <guid>` (a terminal asks which instead) |
 | The deployment stops with `--fuam-workspace is needed`, or the preflight says that the workspace of FUAM is not given | The deployment does not look for FUAM by itself. Run `node scripts/preflight.mjs`: it says in which workspaces your account can read `FUAM_Core_SM`. Then give that workspace with `--fuam-workspace "<name>"`, or use `--skip-fuam` to deploy without FUAM |
+| The deployment stops with `The app has to be told which semantic models it may read` | It does not start without a choice: give `--allowed-models <id>,<id>` (the ids of the models the app may read) or `--allow-all-models`, not both. [Which models the app may read](#which-models-the-app-may-read) says where to find an id. In the notebook set `allowed_model_ids` or `allow_all_models = True` |
+| The preflight says an allowed model `was not found, or this account cannot read it` | The id is wrong (the GUID after `/groups/` is the workspace, not the model), or the account that deploys cannot open that model: the app reads models as that account. Ask the owner of the model for access, or leave it out |
+| The app, or the Advisor, says that the allow-list is not set and refuses every model | The app has no usable `ALLOWED_MODEL_IDS` secret: an older deployment, or a value that holds no id. A secret set a moment ago can take a few minutes to reach the functions. If it persists, run step 2 again with `--allowed-models <ids>` or `--allow-all-models` |
 | The preflight says `No workspace called "<name>" is available to this account` | The name does not match a workspace that this account has a role in (any letter case is accepted, but not another spelling), or the account has no role in it. Give the name as the Fabric portal shows it, or the workspace's id (the GUID after `/groups/` in its address) |
 | The preflight says the workspace has no semantic model called `FUAM_Core_SM` | The core model has another name, or this account cannot read it. The message lists the workspace's semantic models: give the right one with `--fuam-model <name or id>`, or ask for read access. If the tenant has no FUAM, deploy it first ([fabric-toolbox](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring)) or use `--skip-fuam` |
 | The preflight says more than one workspace (or model) has the name | It lists their ids: give the id of the one you mean |

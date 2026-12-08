@@ -27,7 +27,8 @@
 # 1. **Check what you need** (the list is below, and in the README). This notebook uses the Python runtime (not Spark) and needs no lakehouse.
 # 2. **Get the project.** A public repository needs nothing: the notebook downloads it. For a private one, choose **Code, Download ZIP** on GitHub, open
 #    **Resources** in this notebook (the left pane), choose **Built-in** and upload the zip there.
-# 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself) and, for a private
+# 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself), the models the app may read
+#    (`allowed_model_ids`, the ids of the semantic models, or `allow_all_models = True`: see "Which models the app may read" below) and, for a private
 #    repository, `source_zip = "builtin/<the name of the zip>"`. Leave `mode = "check"` the first time: it also tells where your account can read FUAM's core model.
 # 4. **Select Run all.** The notebook installs the tools it needs in this session and asks you to sign in: it prints a code and an address; open the
 #    address in a browser, enter the code and sign in. Read the result of the check. When it is clean, set `mode = "deploy"` and select **Run all** again.
@@ -38,8 +39,8 @@
 #
 # | `mode` | What it does | Creates something |
 # |---|---|---|
-# | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank) and a preview of the Azure part (`--what-if`). | no |
-# | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`. | yes |
+# | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank; and a look-up of every id of `allowed_model_ids`) and a preview of the Azure part (`--what-if`). It needs `allowed_model_ids` or `allow_all_models = True`. | no |
+# | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`, and while neither `allowed_model_ids` nor `allow_all_models = True` is set. | yes |
 # | `update-agents` | Only the Foundry Skills and agent (`scripts/deploy-agents.mjs`). It needs the state of a deployment made in this session. | yes |
 # | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report and ends the run with it when everything passes, or with an error when something does not. | no |
 #
@@ -52,6 +53,15 @@
 #   workspace and a Rayfin app, with read access to FUAM's core model. Enough model quota in the region.
 # - For the optional connection to the Capacity Events accelerator (`capacity_events_uri`): administrator of its KQL database, and permission to create a Microsoft Entra
 #   app registration.
+#
+# **Which models the app may read**
+#
+# The app's functions run as the person who deploys, so without a limit every person who can open the app could run model inspection, value look-ups and test queries on every semantic model that you can read.
+# A deployment therefore always says which models the app may read, and `mode = "check"` and `mode = "deploy"` stop, before anything is done, until it does:
+#
+# - `allowed_model_ids`: the ids of the semantic models, separated by commas (recommended). Open a model in Fabric: its id is the GUID after `/semanticmodels/` (or `/datasets/`) in the address; the GUID after
+#   `/groups/` is its workspace. The check looks up every id (the model's name, its workspace, the name and state of its capacity) and refuses one that your account cannot read.
+# - `allow_all_models = True` instead: the app may read every semantic model that you can read. Use it only when every person who can open the app may see all of them.
 #
 # **Security**
 #
@@ -69,7 +79,7 @@
 # would be owned by the service principal.
 
 # %% tags=["parameters"]
-# Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace and, for a private repository, source_zip need your attention at first.
+# Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace, allowed_model_ids (or allow_all_models) and, for a private repository, source_zip need your attention at first.
 
 # ---- What to do ---------------------------------------------------------------------------------------------------------------------------
 mode = "check"                  # "check" (reads only), "deploy", "update-agents" or "selftest"
@@ -96,7 +106,8 @@ capacity_metrics_workspace_id = ""   # optional, and not supported by Microsoft:
 capacity_metrics_model_id = ""  # the id of the Capacity Metrics semantic model (with capacity_metrics_workspace_id)
 capacity_events_uri = ""        # optional: the query address of the "Capacity Utilization" KQL database of the Capacity Events accelerator (lets the planner read the cost of its test queries)
 capacity_events_database = ""   # blank: "Capacity Utilization"
-allowed_model_ids = ""          # optional: comma-separated semantic model ids, the only models the app may read
+allowed_model_ids = ""          # needed to check or deploy, unless allow_all_models: comma-separated semantic model ids, the only models the app may read (the id is the GUID after /semanticmodels/ in the model's address)
+allow_all_models = False        # True instead of allowed_model_ids: the app may read EVERY model that you can read. Every user of the app can then run inspection, value look-ups and test queries on all of them, as you
 
 # ---- Using a Foundry project you already have ---------------------------------------------------------------------------------------------
 foundry_endpoint = ""           # with mode "deploy" only the Fabric app is deployed, against this project (https://<account>.services.ai.azure.com/api/projects/<project>) whose agent you deployed yourself
@@ -479,7 +490,7 @@ REACHABILITY = [
 ]
 PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model_capacity",
                    "fabric_capacity_name", "workspace_name", "fuam_workspace", "fuam_model", "capacity_metrics_workspace_id", "capacity_metrics_model_id",
-                   "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "foundry_endpoint", "source_zip",
+                   "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "allow_all_models", "foundry_endpoint", "source_zip",
                    "sp_client_id_secret", "sp_client_secret_secret")
 # The options of the project's scripts that a parameter sets: (parameter, option, the scripts that take it). An empty parameter leaves the option out.
 VALUE_OPTIONS = [
@@ -495,13 +506,19 @@ VALUE_OPTIONS = [
     ("capacity_metrics_model_id", "--capacity-metrics-model-id", ("deploy-rayfin",)),
     ("capacity_events_uri", "--capacity-events-uri", ("preflight", "deploy-rayfin")),
     ("capacity_events_database", "--capacity-events-database", ("deploy-rayfin",)),
-    ("allowed_model_ids", "--allowed-models", ("deploy-rayfin",)),
+    ("allowed_model_ids", "--allowed-models", ("preflight", "deploy-rayfin")),
     ("foundry_endpoint", "--foundry-endpoint", ("deploy-rayfin",)),
 ]
 # The switches of the project's scripts that a True parameter turns on: (parameter, option, the scripts that take it).
 FLAG_OPTIONS = [
     ("skip_fuam", "--skip-fuam", ("preflight", "deploy-rayfin")),
+    ("allow_all_models", "--allow-all-models", ("preflight", "deploy-rayfin")),
 ]
+MAX_ALLOWED_MODELS = 100        # the most ids the scripts accept (scripts/lib/allowlist.mjs)
+ALLOW_LIST_NOT_GIVEN = ("the app has to be told which semantic models it may read: set allowed_model_ids to the ids of the models, separated by commas, or set allow_all_models = True. "
+                        "A model's id is the GUID after /semanticmodels/ (or /datasets/) in the address that the Fabric portal shows when you open the model; the GUID after /groups/ is its workspace. "
+                        "allow_all_models = True lets every user of the app run model inspection, value look-ups and test queries on every semantic model that you, the person who deploys, can read: "
+                        "the app's functions run as you")
 
 
 def parse_secret_url(url):
@@ -549,7 +566,7 @@ def read_parameters(values):
     """Takes the variables of the parameters cell (a dict such as globals()), checks them and returns them as one clean dict. A wrong value stops the
     notebook before anything is done."""
     p = {name: str(values.get(name, "") if values.get(name) is not None else "").strip() for name in PARAMETER_NAMES}
-    for name in ("skip_fuam",):
+    for name in ("skip_fuam", "allow_all_models"):
         p[name] = str(values.get(name, False)).strip().lower() in ("true", "1", "yes")
     problems = []
     if p["mode"] not in MODES:
@@ -587,8 +604,15 @@ def read_parameters(values):
         problems.append("capacity_events_uri must be the query address of a Fabric KQL database, such as https://<name>.<zone>.kusto.fabric.microsoft.com")
     if p["capacity_events_database"] and not p["capacity_events_uri"]:
         problems.append("capacity_events_database needs capacity_events_uri")
-    if p["allowed_model_ids"] and not all(GUID.match(item.strip()) for item in p["allowed_model_ids"].split(",")):
+    allowed = [item.strip() for item in p["allowed_model_ids"].split(",")] if p["allowed_model_ids"] else []
+    if allowed and not all(GUID.match(item) for item in allowed):
         problems.append("allowed_model_ids must be semantic model ids (GUIDs) separated by commas")
+    elif len({item.lower() for item in allowed}) > MAX_ALLOWED_MODELS:
+        problems.append(f"allowed_model_ids lists {len({item.lower() for item in allowed})} models: at most {MAX_ALLOWED_MODELS} are accepted. Give fewer, or set allow_all_models = True")
+    if p["allowed_model_ids"] and p["allow_all_models"]:
+        problems.append("use allowed_model_ids or allow_all_models, not both: the first limits the app to the models you list, the second lifts every limit")
+    elif p["mode"] in ("check", "deploy") and not p["allowed_model_ids"] and not p["allow_all_models"]:
+        problems.append(ALLOW_LIST_NOT_GIVEN)
     if p["foundry_endpoint"] and not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.services\.ai\.azure\.com/api/projects/[A-Za-z0-9][A-Za-z0-9_-]*/?", p["foundry_endpoint"], re.IGNORECASE):
         problems.append("foundry_endpoint must be the address of a Foundry project, https://<account>.services.ai.azure.com/api/projects/<project>")
     if len(p["workspace_name"]) > 256 or not p["workspace_name"].isprintable():
@@ -948,6 +972,17 @@ def do_update_agents(p):
     run_script("deploy-agents", p, "agents (scripts/deploy-agents.mjs)")
 
 
+def describe_allowed_models(record):
+    """The recorded choice of the models the app may read, in words (the text of the check and of the summary), or None."""
+    record = record or {}
+    if record.get("mode") == "all":
+        return "every semantic model you can read (allow_all_models)"
+    ids = record.get("ids")
+    if record.get("mode") == "list" and isinstance(ids, list) and ids:
+        return f"{len(ids)} semantic model{'' if len(ids) == 1 else 's'}"
+    return None
+
+
 def state_facts(environment):
     """The facts of a deployment that are safe to show. The state file also holds the client secret of the Capacity Events reader (when there is one), so it is read
     for these fields only and never printed as a whole."""
@@ -959,6 +994,7 @@ def state_facts(environment):
     return {"state_file": str(file), "app": rayfin.get("portalUrl"), "hosting_url": rayfin.get("hostingUrl"), "workspace_id": rayfin.get("workspaceId"),
             "resource_group": azure.get("resourceGroupName"), "foundry_endpoint": rayfin.get("foundryEndpoint") or azure.get("projectEndpoint"),
             "fuam": f"{fuam.get('modelName')} in \"{fuam.get('workspaceName')}\"" if fuam.get("modelName") else None,
+            "allowed_models": describe_allowed_models(state.get("allowedModels")),
             "capacity_events": events.get("database"), "capacity_events_expires": events.get("secretExpires")}
 
 
@@ -984,6 +1020,8 @@ def summary_lines(p, facts, deploy_output):
     if facts.get("foundry_endpoint"):
         lines.append(f"  Foundry project:      {facts['foundry_endpoint']}")
     lines.append(f"  FUAM:                 {facts['fuam']}" if facts.get("fuam") else "  FUAM:                 not connected (skip_fuam)")
+    if facts.get("allowed_models"):
+        lines.append(f"  Models the app may read: {facts['allowed_models']}")
     if facts.get("capacity_events"):
         lines.append(f"  Capacity Events:      {facts['capacity_events']} (its reader's secret expires on {facts.get('capacity_events_expires')}; run again before then)")
     lines += [""]

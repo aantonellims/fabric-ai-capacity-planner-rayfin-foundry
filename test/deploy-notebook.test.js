@@ -78,10 +78,12 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.equal(parameters[0], notebook.cells.find((cell) => cell.cell_type === 'code'), 'the parameters cell is the first code cell');
   const text = sourceOf(parameters[0]);
   for (const name of ['mode', 'subscription_id', 'source_zip', 'repo', 'ref', 'github_token_secret', 'environment', 'location', 'model_capacity', 'fabric_capacity_name', 'workspace_name', 'fuam_workspace', 'fuam_model',
-    'skip_fuam', 'capacity_metrics_workspace_id', 'capacity_metrics_model_id', 'capacity_events_uri', 'capacity_events_database', 'allowed_model_ids', 'foundry_endpoint', 'tenant_id', 'sp_client_id_secret', 'sp_client_secret_secret']) {
+    'skip_fuam', 'capacity_metrics_workspace_id', 'capacity_metrics_model_id', 'capacity_events_uri', 'capacity_events_database', 'allowed_model_ids', 'allow_all_models', 'foundry_endpoint', 'tenant_id', 'sp_client_id_secret', 'sp_client_secret_secret']) {
     assert.match(text, new RegExp(`^${name} = `, 'm'), `${name} is a parameter`);
   }
   assert.match(text, /^mode = "check"/m, 'the first run only reads');
+  assert.match(text, /^allowed_model_ids = ""/m, 'the models the app may read are not guessed: blank until the person who deploys chooses');
+  assert.match(text, /^allow_all_models = False/m, 'and the opt-out is never the default');
   assert.match(text, /^environment = "cuplanner"/m);
   assert.match(text, /^location = "swedencentral"/m);
   assert.match(text, /^repo = "aantonellims\/fabric-ai-capacity-planner-rayfin-foundry"/m);
@@ -181,6 +183,12 @@ const PARAMETER_PROBLEMS = [
   [{ capacity_events_uri: 'https://example.com' }, 'capacity_events_uri'],
   [{ capacity_events_database: 'Capacity Utilization' }, 'needs capacity_events_uri'],
   [{ allowed_model_ids: `${G(2)},nope` }, 'allowed_model_ids'],
+  [{ allowed_model_ids: `${G(2)},` }, 'allowed_model_ids must be semantic model ids'],
+  [{ allowed_model_ids: Array.from({ length: 101 }, (_, index) => `${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`).join(',') }, 'at most 100 are accepted'],
+  [{ allow_all_models: true }, 'not both'],
+  [{ mode: 'check', allowed_model_ids: '' }, 'set allowed_model_ids to the ids of the models'],
+  [{ mode: 'deploy', subscription_id: SUB, fuam_workspace: 'FUAM', allowed_model_ids: '' }, 'allow_all_models = True'],
+  [{ mode: 'deploy', subscription_id: SUB, fuam_workspace: 'FUAM', allowed_model_ids: '' }, 'the GUID after /semanticmodels/'],
   [{ foundry_endpoint: 'https://example.com/api/projects/p' }, 'foundry_endpoint'],
   [{ source_zip: 'builtin/missing.zip' }, 'source_zip'],
   [{ github_token_secret: 'ghp_notaurl' }, 'github_token_secret'],
@@ -188,29 +196,43 @@ const PARAMETER_PROBLEMS = [
   [{ sp_client_id_secret: 'https://v.vault.azure.net/secrets/a', sp_client_secret_secret: 'https://v.vault.azure.net/secrets/b' }, 'needs tenant_id'],
 ];
 
-test('the parameters are checked before anything is done, and the defaults are valid', withPython, () => {
+test('the parameters are checked before anything is done, and the defaults are valid once the models the app may read are chosen', withPython, () => {
   const outcome = inNotebook(`
 defaults = {name: globals()[name] for name in PARAMETER_NAMES}
 defaults["skip_fuam"] = skip_fuam
-def problem(changes):
+defaults["allow_all_models"] = allow_all_models
+# The shipped parameters with the one choice that a check or a deployment needs: the models the app may read.
+chosen = {**defaults, "allowed_model_ids": "${G(2)}"}
+def attempt_with(base, changes):
     try:
-        read_parameters({**defaults, **changes})
+        read_parameters({**base, **changes})
         return None
     except ValueError as error:
         return str(error)
-result = {"defaults": problem({}), "bad": [problem(changes) for changes in json.loads(${JSON.stringify(JSON.stringify(PARAMETER_PROBLEMS.map(([changes]) => changes)))})],
+def problem(changes):
+    return attempt_with(chosen, changes)
+result = {"shipped": attempt_with(defaults, {}), "defaults": problem({}), "bad": [problem(changes) for changes in json.loads(${JSON.stringify(JSON.stringify(PARAMETER_PROBLEMS.map(([changes]) => changes)))})],
           "good": problem({"mode": "deploy", "subscription_id": "${SUB}", "tenant_id": "contoso.onmicrosoft.com", "github_token_secret": "https://v.vault.azure.net/secrets/token/0123",
                            "fabric_capacity_name": "My Capacity", "capacity_events_uri": "https://abc.z1.kusto.fabric.microsoft.com/", "allowed_model_ids": "${G(2)}, ${G(3)}",
                            "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x_1/", "fuam_workspace": "FUAM Monitoring"}),
           "without_fuam": problem({"mode": "deploy", "subscription_id": "${SUB}", "skip_fuam": True}),
           "checked_blank": problem({"mode": "check", "subscription_id": "${SUB}"}),
-          "flags": [read_parameters({**defaults, "skip_fuam": value})["skip_fuam"] for value in (True, "true", "Yes", "1", False, "no", "", None)]}
+          "all_models": attempt_with(defaults, {"mode": "deploy", "subscription_id": "${SUB}", "fuam_workspace": "FUAM", "allow_all_models": True}),
+          "other_modes": [attempt_with(defaults, {"mode": mode}) for mode in ("update-agents", "selftest")],
+          "flags": [read_parameters({**chosen, "skip_fuam": value})["skip_fuam"] for value in (True, "true", "Yes", "1", False, "no", "", None)],
+          "all_flags": [read_parameters({**defaults, "mode": "selftest", "allow_all_models": value})["allow_all_models"] for value in (True, "true", "Yes", "1", False, "no", "", None)]}
 `);
-  assert.equal(outcome.defaults, null, 'the parameters as shipped are valid: the first run is a check, which says where FUAM is readable');
+  assert.match(outcome.shipped, /^Fix the parameters cell:\n- the app has to be told which semantic models it may read/, 'as shipped, even the first check is refused until the models are chosen');
+  assert.equal(outcome.shipped.split('\n').length, 2, 'and that is the only thing that is wrong with the shipped parameters');
+  assert.match(outcome.shipped, /set allowed_model_ids to the ids of the models.*allow_all_models = True.*GUID after \/semanticmodels\/ \(or \/datasets\/\).*GUID after \/groups\/ is its workspace.*every user of the app run model inspection, value look-ups and test queries on every semantic model that you, the person who deploys, can read/s);
+  assert.equal(outcome.defaults, null, 'with the models chosen the first run is a check, which says where FUAM is readable');
   assert.equal(outcome.good, null);
   assert.equal(outcome.without_fuam, null, 'a deployment may go without FUAM when it says so');
   assert.equal(outcome.checked_blank, null, 'a check does not need FUAM\'s workspace: it is what tells where FUAM is readable');
+  assert.equal(outcome.all_models, null, 'allow_all_models = True is a choice');
+  assert.deepEqual(outcome.other_modes, [null, null], 'updating the agents and the self-test do not read or set the models, so they do not need the choice');
   assert.deepEqual(outcome.flags, [true, true, true, true, false, false, false, false]);
+  assert.deepEqual(outcome.all_flags, [true, true, true, true, false, false, false, false]);
   PARAMETER_PROBLEMS.forEach(([changes, wanted], index) => {
     const message = outcome.bad[index] ?? '';
     assert.match(message, /^Fix the parameters cell/, `${JSON.stringify(changes)} is refused`);
@@ -223,14 +245,17 @@ test('the options the notebook passes are the options the scripts accept, and th
   const commands = inNotebook(`
 defaults = {name: globals()[name] for name in PARAMETER_NAMES}
 defaults["skip_fuam"] = skip_fuam
+defaults["allow_all_models"] = allow_all_models
 full = read_parameters({**defaults, "mode": "deploy", "subscription_id": "${SUB}", "tenant_id": "contoso.onmicrosoft.com", "environment": "contoso", "location": "westeurope",
                         "model_capacity": 300, "fabric_capacity_name": "My Capacity", "workspace_name": "My Planner Workspace", "fuam_workspace": "FUAM Monitoring", "fuam_model": "My FUAM Core",
                         "capacity_metrics_workspace_id": "${G(4)}", "capacity_metrics_model_id": "${G(5)}", "capacity_events_uri": "https://abc.z1.kusto.fabric.microsoft.com",
                         "capacity_events_database": "Capacity Utilization", "allowed_model_ids": "${G(3)},${G(5)}", "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x"})
-without_fuam = read_parameters({**defaults, "subscription_id": "${SUB}", "skip_fuam": True})
-blank = read_parameters(defaults)
+without_fuam = read_parameters({**defaults, "subscription_id": "${SUB}", "skip_fuam": True, "allowed_model_ids": "${G(3)}"})
+all_models = read_parameters({**defaults, "mode": "deploy", "subscription_id": "${SUB}", "skip_fuam": True, "allow_all_models": True})
+blank = read_parameters({**defaults, "allowed_model_ids": "${G(2)}"})
 scripts = ("preflight", "provision", "deploy-rayfin", "deploy-agents")
 result = {"full": {name: script_command(name, full) for name in scripts}, "without_fuam": {name: script_command(name, without_fuam) for name in scripts},
+          "all_models": {name: script_command(name, all_models) for name in scripts},
           "blank": {name: script_command(name, blank) for name in scripts}, "what_if": script_command("provision", full, ["--what-if"]),
           "teardown": teardown_command("contoso"), "preflight_extra": [preflight_extra(full), preflight_extra(blank)]}
 `);
@@ -243,6 +268,7 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   const preflight = parseArgs(argv(full.preflight, 'preflight'));
   assert.deepEqual([preflight.subscription, preflight.environment, preflight.location, preflight.modelCapacity, preflight.capacityName, preflight.fuamWorkspace, preflight.fuamModel, preflight.capacityEventsUri],
     [SUB, 'contoso', 'westeurope', '300', 'My Capacity', 'FUAM Monitoring', 'My FUAM Core', 'https://abc.z1.kusto.fabric.microsoft.com']);
+  assert.equal(preflight.allowedModels, `${G(3)},${G(5)}`, 'the check looks up the models the notebook was told about');
   assert.deepEqual(optionProblems(preflight), [], 'what the notebook passes is valid for the scripts');
   const provision = parseArgs(argv(full.provision, 'provision'), 'provision');
   assert.deepEqual([provision.subscription, provision.environment, provision.location, provision.modelCapacity, provision.modelCapacityAuto], [SUB, 'contoso', 'westeurope', '300', false]);
@@ -252,6 +278,7 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
     [G(4), G(5), 'https://abc.z1.kusto.fabric.microsoft.com', 'Capacity Utilization', `${G(3)},${G(5)}`, 'https://aif-x.services.ai.azure.com/api/projects/x']);
   assert.deepEqual(optionProblems(rayfin, 'rayfin'), []);
   assert.ok(!argv(full.provision, 'provision').includes('--workspace-name') && !argv(full.preflight, 'preflight').includes('--workspace-name'), 'only step 2 takes the workspace name');
+  assert.ok(!argv(full.provision, 'provision').includes('--allowed-models'), 'step 1 does not take the models the app may read');
   assert.equal(parseAgentArgs(argv(full['deploy-agents'], 'deploy-agents')).environment, 'contoso');
   assert.equal(parseArgs(argv(commands.what_if, 'provision'), 'provision').whatIf, true);
   assert.equal(parseArgs(argv(commands.without_fuam['deploy-rayfin'], 'deploy-rayfin'), 'rayfin').skipFuam, true);
@@ -261,6 +288,15 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
     assert.ok(!words.some((word) => word.startsWith('--fuam-')), `${script}: a deployment without FUAM names no FUAM, even with the default model name of the parameters cell`);
     assert.deepEqual(optionProblems(parseArgs(words, phase), phase), [], script);
   }
+  // allow_all_models = True is passed as the switch, never as a list, and the scripts accept it for the two that take it.
+  for (const [script, phase] of [['preflight', 'all'], ['deploy-rayfin', 'rayfin']]) {
+    const words = argv(commands.all_models[script], script);
+    assert.ok(words.includes('--allow-all-models') && !words.includes('--allowed-models'), script);
+    const options = parseArgs(words, phase);
+    assert.equal(options.allowAllModels, true, script);
+    assert.deepEqual(optionProblems(options, phase), [], script);
+  }
+  assert.ok(!argv(commands.all_models.provision, 'provision').includes('--allow-all-models'), 'step 1 does not take it');
 
   // Each step gets only the options of its own step, so the other step's refusal ("belongs to step 2") never happens.
   for (const option of argv(full.provision, 'provision').filter((word) => word.startsWith('--'))) assert.ok(!STEP_TWO_OPTIONS.includes(option.slice(2)), option);
@@ -268,8 +304,8 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
 
   // A blank parameter leaves its option out, so the script's own default applies: the recommended capacity, which the prerequisite checks may lower to the quota that is free.
   assert.deepEqual(argv(blank.provision, 'provision'), ['--environment', 'cuplanner', '--location', 'swedencentral']);
-  assert.deepEqual(argv(blank['deploy-rayfin'], 'deploy-rayfin'), ['--environment', 'cuplanner']);
-  assert.deepEqual(argv(blank.preflight, 'preflight'), ['--environment', 'cuplanner', '--location', 'swedencentral']);
+  assert.deepEqual(argv(blank['deploy-rayfin'], 'deploy-rayfin'), ['--environment', 'cuplanner', '--allowed-models', G(2)]);
+  assert.deepEqual(argv(blank.preflight, 'preflight'), ['--environment', 'cuplanner', '--location', 'swedencentral', '--allowed-models', G(2)]);
   const unset = parseArgs(argv(blank.provision, 'provision'), 'provision');
   assert.deepEqual([unset.modelCapacity, unset.modelCapacityAuto], ['600', true]);
   assert.equal(parseArgs(argv(blank['deploy-rayfin'], 'deploy-rayfin'), 'rayfin').workspaceName, 'AI Capacity Planner', 'a blank workspace_name leaves the default workspace of the script');
@@ -363,7 +399,7 @@ base = {name: globals()[name] for name in PARAMETER_NAMES}
 def lines(mode, facts, output=()):
     return summary_lines({**base, "mode": mode}, facts, list(output))
 facts = {"app": "https://app.example/x", "workspace_id": "ws", "resource_group": "rg-x", "foundry_endpoint": "https://a.services.ai.azure.com/api/projects/p", "fuam": 'FUAM_Core_SM in "FUAM"',
-         "capacity_events": "Capacity Utilization", "capacity_events_expires": "2027-02-01", "state_file": "/tmp/state.json"}
+         "allowed_models": "2 semantic models", "capacity_events": "Capacity Utilization", "capacity_events_expires": "2027-02-01", "state_file": "/tmp/state.json"}
 folder = Path(tempfile.mkdtemp())
 REPO_DIR = folder
 (folder / "infra" / ".deployment" / "cuplanner").mkdir(parents=True)
@@ -371,16 +407,22 @@ REPO_DIR = folder
     "azure": {"resourceGroupName": "rg-x", "projectEndpoint": "https://a.services.ai.azure.com/api/projects/p"},
     "rayfin": {"portalUrl": "https://app.example/x", "workspaceId": "ws", "foundryEndpoint": "https://b.services.ai.azure.com/api/projects/q"},
     "fuam": {"modelName": "FUAM_Core_SM", "workspaceName": "FUAM"},
+    "allowedModels": {"mode": "list", "ids": ["${G(2)}", "${G(3)}"]},
     "capacityEvents": {"database": "Capacity Utilization", "secretExpires": "2027-02-01", "clientSecret": "THE-CLIENT-SECRET"}}))
 read = state_facts("cuplanner")
+all_models = describe_allowed_models({"mode": "all"})
 result = {"check": lines("check", {}), "update": lines("update-agents", {}), "deploy": lines("deploy", facts, ["noise", "Done. Open the app in Fabric:", "https://app.example/x"]),
-          "skipped": lines("deploy", {"app": "https://app.example/x"}), "facts": read, "none": state_facts("nothere"), "teardown": teardown_command("cuplanner")}
+          "skipped": lines("deploy", {"app": "https://app.example/x"}), "facts": read, "none": state_facts("nothere"), "teardown": teardown_command("cuplanner"),
+          "described": [describe_allowed_models(None), describe_allowed_models({}), all_models, describe_allowed_models({"mode": "list", "ids": ["${G(2)}"]}), describe_allowed_models({"mode": "list", "ids": []})]}
 `);
   assert.match(outcome.check.join('\n'), /nothing was created.*set mode = "deploy"/s);
   assert.match(outcome.update.join('\n'), /agent of the environment cuplanner are up to date/);
   const deployed = outcome.deploy.join('\n');
   assert.match(deployed, /App address:\s+https:\/\/app\.example\/x/);
   assert.match(deployed, /FUAM_Core_SM in "FUAM"/);
+  assert.match(deployed, /Models the app may read: 2 semantic models/);
+  assert.equal(outcome.facts.allowed_models, '2 semantic models', 'the recorded choice is read for its count, never printed as ids of a list that could be long');
+  assert.deepEqual(outcome.described, [null, null, 'every semantic model you can read (allow_all_models)', '1 semantic model', null]);
   assert.match(deployed, /Capacity Events:\s+Capacity Utilization \(its reader's secret expires on 2027-02-01/);
   assert.match(deployed, /What the deployment script reported at its end:\nDone\. Open the app in Fabric:/);
   assert.doesNotMatch(deployed, /noise/, 'only what follows the closing line of the script is repeated');
