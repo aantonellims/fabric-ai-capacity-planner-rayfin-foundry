@@ -41,7 +41,7 @@ export function fuamHint(sources) {
   const where = [...new Set(sources.filter((source) => sameName(source.displayName, FUAM_MODEL_NAME) && (source.workspaceName ?? source.workspaceId)).map((source) => `"${source.workspaceName ?? source.workspaceId}"`))];
   return where.length
     ? `${FUAM_MODEL_NAME} is readable with this account in the workspace${where.length > 1 ? 's' : ''} ${where.join(', ')}.`
-    : `No semantic model called ${FUAM_MODEL_NAME} is readable with this account: FUAM has to be deployed in the tenant first (${FUAM_URL}), and the account that deploys needs read access to its core model.`;
+    : `No semantic model called ${FUAM_MODEL_NAME} is readable with this account: FUAM has to be deployed in the tenant first (${FUAM_URL}), and the account that deploys needs the Viewer role on its workspace and read access to its core model (the Read permission; Build too, to read its data).`;
 }
 
 // Every item of a list of the Fabric REST API, page after page. A refusal is an error that says what could not be listed.
@@ -70,7 +70,7 @@ async function findWorkspace(name, request) {
   if (matches.length > 1) {
     return { reason: `More than one workspace is called "${name}", so none was picked for you; give the id of the one you mean:\n${matches.map((workspace) => `  - ${workspace.displayName} (${workspace.id})`).join('\n')}` };
   }
-  return { reason: `No workspace called "${name}" is available to this account. Give its name as the Fabric portal shows it, or its id (the GUID after /groups/ in its address), and check that this account has a role in it.` };
+  return { reason: `No workspace called "${name}" is available to this account. Give its name as the Fabric portal shows it, or its id (the GUID after /groups/ in its address), and check that this account has a role in it. The least it needs is the Viewer role: an Admin of the workspace adds it (Manage access).` };
 }
 
 // The semantic model that a name (any letter case) or an id points to inside a workspace: { model: { id, displayName } } or { reason }.

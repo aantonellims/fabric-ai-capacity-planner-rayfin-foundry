@@ -146,6 +146,9 @@ const baseTable = () => [
   [/^az group show/, { status: 3, stderr: "ERROR: (ResourceGroupNotFound) Resource group 'rg-cuplanner-foundry' could not be found." }],
 ];
 const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+// What Microsoft Graph answers about the policy of the tenant on registering applications: every user may, unless a test says otherwise.
+const POLICY_CALL = /^az rest --method get --url https:\/\/graph\.microsoft\.com\/v1\.0\/policies\/authorizationPolicy --query defaultUserRolePermissions\.allowedToCreateApps -o tsv$/;
+const allowedToRegister = [[POLICY_CALL, ok('true\n')]];
 // The model the app may read in most tests: in a workspace of its own, on the capacity of the other tests.
 const SALES = '77777777-7777-4777-8777-777777777777';
 const SALES_WS = '88888888-8888-4888-8888-888888888888';
@@ -419,6 +422,33 @@ test('a workspace that was named is checked for access and for a capacity that r
   assert.equal(statusOf(await preflight(['--capacity-id', WS])).fabric, 'fail');
 });
 
+test('the right to create the app registration of the accelerator reader is read from the policy of the tenant when Microsoft Graph lets this account, and otherwise it is said to be found by step 2, with the role and the setting that give it', async () => {
+  const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
+  const listed = [/^az ad app list/, ok('')];
+  const entra = async (policy) => (await preflight(uri, { table: [listed, ...(policy ? [[POLICY_CALL, policy]] : []), ...baseTable()] })).checks.find((entry) => entry.id === 'entra-apps');
+
+  const allowed = await entra(ok('true\n'));
+  assert.equal(allowed.status, 'ok');
+  assert.equal(allowed.detail, 'can read app registrations, and the tenant lets users register applications (the deployment creates one for the reader of the Capacity Events accelerator)');
+
+  const refused = await entra(ok('false\n'));
+  assert.equal(refused.status, 'warn');
+  assert.equal(refused.detail, 'can read app registrations, but the tenant does not let every user register applications: this account needs an Entra role that can (Application Developer, Application Administrator or Cloud Application Administrator), which this does not look at');
+  assert.match(refused.fix, /^Ask a tenant administrator for the Application Developer role \(Microsoft Entra, Roles and administrators\), or to turn on "Users can register applications" \(Microsoft Entra, User settings\); or leave --capacity-events-uri out\.$/);
+
+  for (const policy of [undefined, { status: 1, stderr: 'Insufficient privileges to complete the operation' }, ok('')]) {
+    const unknown = await entra(policy);
+    assert.equal(unknown.status, 'warn', JSON.stringify(policy));
+    assert.equal(unknown.detail, 'can read app registrations; whether this account may create one could not be told (the policy of the tenant is not readable with this sign-in): step 2 finds out when it creates the app registration, and stops there if the account may not');
+    assert.match(unknown.fix, /^It needs "Users can register applications" to be on \(Microsoft Entra, User settings\) or the Application Developer role, which a tenant administrator gives; or leave --capacity-events-uri out\.$/);
+  }
+  const overall = await preflight(uri, { table: [listed, [POLICY_CALL, { status: 1, stderr: 'Forbidden' }], ...baseTable()] });
+  assert.equal(overall.ok, true, 'a right that cannot be read does not stop the run');
+  assert.match(formatChecks(overall.checks), /Ready to deploy \(1 warning\)\./);
+  const noList = await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], [POLICY_CALL, () => { throw new Error('the policy is only read when the list could be read'); }], ...baseTable()] });
+  assert.equal(statusOf(noList)['entra-apps'], 'fail');
+});
+
 test('FUAM named by its ids is checked as it is named, and the Capacity Events reader needs the right to read app registrations', async () => {
   const request = async (method, route) => {
     if (route.startsWith('/capacities')) return { status: 200, json: { value: [capacity(CAP, 'Cap One')] } };
@@ -433,11 +463,11 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
   assert.match(missing.checks.find((entry) => entry.id === 'fuam').detail, /is not available to this account \(HTTP 404\)/);
 
   const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
-  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
+  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()] }))['entra-apps'], 'ok');
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], ...baseTable()] }))['entra-apps'], 'fail');
   assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
   // The accelerator only receives the operation events of capacities in the region of its own workspace: said when it is connected, for the capacities the allowed models run on.
-  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
+  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
   assert.equal(region.status, 'ok');
   assert.match(region.detail, /^the capacities the app serves are in West Europe: the workspace of the accelerator has to be on a capacity in the same region$/);
   assert.equal(statusOf(await preflight([])) ['capacity-events-region'], undefined, 'nothing is said without the accelerator');
@@ -449,7 +479,7 @@ test('with the accelerator connected, capacities of the app in two regions are a
   const second = { ...capacity(SECOND, 'Cap France', 'Active', 'F8'), region: 'France Central' };
   const items = new Map([[SALES, SALES_WS], [SECOND_MODEL, 'ffffffff-7777-4777-8777-777777777777']]);
   const result = await preflight(['--allowed-models', `${SALES},${SECOND_MODEL}`, '--capacity-name', 'Cap One', '--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'], {
-    table: [[/^az ad app list/, ok('')], ...baseTable()],
+    table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()],
     resolveItems: async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: items.get(id) }])),
     fabric: async (method, route) => {
       if (route === '/workspaces/ffffffff-7777-4777-8777-777777777777') return { status: 200, json: { displayName: 'France', capacityId: SECOND } };
