@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SUPPORTED_NODE_MAJORS } from '../scripts/preflight.mjs';
+import { SUPPORTED_NODE_MAJORS, nodeSupported } from '../scripts/preflight.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n');
@@ -20,8 +20,24 @@ test('every npm script of the deployment starts a script that exists, and the en
     const file = /^node (\S+\.mjs)/.exec(command)?.[1];
     assert.ok(file && existsSync(join(root, file)), `${name} starts ${file}, which does not exist`);
   }
-  const lines = [...pkg.engines.node.matchAll(/>=(\d+)\.0\.0 <(\d+)\.0\.0/g)].map((match) => Number(match[1]));
-  assert.deepEqual(lines, SUPPORTED_NODE_MAJORS, 'package.json engines and SUPPORTED_NODE_MAJORS name the same Node.js lines');
+  const clauses = [...pkg.engines.node.matchAll(/>=(\d+)\.(\d+)\.(\d+) <(\d+)\.0\.0/g)].map(([, major, minor, patch, next]) => ({ major: Number(major), minor: Number(minor), patch: Number(patch), next: Number(next) }));
+  assert.deepEqual(clauses.map(({ major }) => major), SUPPORTED_NODE_MAJORS, 'package.json engines and SUPPORTED_NODE_MAJORS name the same Node.js lines');
+  // The preflight refuses what engines excludes and accepts what it includes: the first supported version of each line, and the last one below it.
+  for (const { major, minor, patch, next } of clauses) {
+    assert.equal(next, major + 1, `engines closes the line ${major} at ${next}.0.0`);
+    assert.equal(nodeSupported(`${major}.${minor}.${patch}`), true, `engines starts at ${major}.${minor}.${patch}, which the preflight refuses`);
+    const below = minor > 0 ? `${major}.${minor - 1}.99` : `${major - 1}.99.99`;
+    assert.equal(nodeSupported(below), false, `${below} is below engines, and the preflight accepts it`);
+  }
+});
+
+test('the root and the four workspaces, and the lockfile, are at the one version that the release is tagged with', () => {
+  const version = JSON.parse(read('package.json')).version;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  for (const name of ['data', 'frontend', 'functions', 'shared']) assert.equal(JSON.parse(read(`packages/${name}/package.json`)).version, version, `packages/${name}/package.json`);
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(lock.version, version, 'package-lock.json');
+  assert.equal(lock.packages[''].version, version, 'package-lock.json, root package');
 });
 
 test('the CI workflow runs the tests of the deployment on every Node.js line that is supported, and the checks of the app', () => {
