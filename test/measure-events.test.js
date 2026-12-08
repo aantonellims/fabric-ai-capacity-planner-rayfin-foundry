@@ -117,7 +117,7 @@ test('the operations of the models are read as figures, and more rows than the l
   const { events } = reader([reply(answer(columns, [['o1', MODEL_A, 'Query', '2026-12-08T10:00:19.6000000Z', 31, 496]]))]);
   assert.deepEqual(await events.modelOperations({ modelIds: [MODEL_A], fromMs: T0, toMs: T0 + 60_000 }), [{ rowId: 'o1', itemId: MODEL_A.toLowerCase(), operationName: 'Query', startMs: T0 + 19_600, durationMs: 31, cuMs: 496 }]);
   const crowd = Array.from({ length: MODEL_ROW_LIMIT + 1 }, (_, i) => [`o${i}`, MODEL_A, 'Query', '2026-12-08T10:00:00Z', 1, 1]);
-  await assert.rejects(reader([reply(answer(columns, crowd))]).events.modelOperations({ modelIds: [MODEL_A], fromMs: T0, toMs: T0 + 60_000 }), /more than 20000 operations/);
+  await assert.rejects(reader([reply(answer(columns, crowd))]).events.modelOperations({ modelIds: [MODEL_A], fromMs: T0, toMs: T0 + 60_000 }), new RegExp(`more than ${MODEL_ROW_LIMIT} operations`));
   const rows = Array.from({ length: AGENT_ROW_LIMIT + 1 }, (_, i) => [`r${i}`, '2026-12-08T10:00:00Z', 60000, 1, 'Background', 'u', 'Success']);
   await assert.rejects(reader([reply(answer(['rowId', 'startUtc', 'durationMs', 'cuMs', 'utilization', 'identity', 'status'], rows))]).events.agentRows({ agentId: AGENT, fromMs: T0, toMs: T0 + 1 }), /more than 5000 rows/);
 });

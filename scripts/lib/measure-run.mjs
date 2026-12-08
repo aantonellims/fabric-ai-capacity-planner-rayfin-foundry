@@ -129,6 +129,15 @@ async function execute(options, io) {
   }
   const base = await route.workloadBase({ workspaceId: workspace.id, agentId: agent.id, capacityId: workspace.capacityId });
 
+  // Whether anybody uses the models now: their queries cannot be told from the agent's, so a busy model makes the DAX figures high, and an idle one is loaded by the first question.
+  // The agent's rows of the same minutes are read too: that is the first time the query for them is run, so a table of the accelerator that lacks a column that it needs fails here, not after the questions.
+  let recentQueries = null;
+  if (declared.length > 0) {
+    const recent = await events.modelOperations({ modelIds: declared.map((model) => model.id), fromMs: held.serverNowMs - IDLE_BEFORE_MS, toMs: held.serverNowMs + 1000 });
+    recentQueries = recent.filter((operation) => operation.operationName === 'Query').length;
+  }
+  const recentRows = await events.agentRows({ agentId: agent.id, fromMs: held.serverNowMs - IDLE_BEFORE_MS, toMs: held.serverNowMs + 1000 });
+
   // ---- the plan ----
   const count = questions.length;
   const spacing = options.spacingSeconds;
@@ -136,6 +145,13 @@ async function execute(options, io) {
   say(`Plan: ${plural(count, 'question', 'questions')} (${count === 1 ? 'q1' : `q1 to q${count}`}), at least ${spacing} seconds after each answer, on the ${options.stage} stage of the agent.`);
   say(`Budget: at most ${options.maxQuestions} questions; this run sends ${count}. A question is never sent twice.`);
   say(allowed ? `Models: ${plural(declared.length, 'semantic model', 'semantic models')}, all in --allowed-models.` : `Models: ${sources.ok ? plural(declared.length, 'semantic model', 'semantic models') : 'not known beforehand'}; --allow-all-models.`);
+  if (recentQueries === 0) say(`The models had no query in the last ${IDLE_BEFORE_MS / 60_000} minutes: they are idle, and the first question may make Fabric load them.`);
+  if (recentQueries > 0) {
+    warn(`${plural(recentQueries, 'Query operation', 'Query operations')} ran on the models in the last ${IDLE_BEFORE_MS / 60_000} minutes: other people use them. Their queries cannot be told from the agent's, so some may fall in the windows of your questions and be counted as their DAX. A quiet moment gives a cleaner figure.`);
+  }
+  if (recentRows.length > 0) {
+    warn(`The agent had ${plural(recentRows.length, 'AI Query row', 'AI Query rows')} in the last ${IDLE_BEFORE_MS / 60_000} minutes: somebody used it. Rows of other people are left out of the result when they carry another identity than yours; a quiet agent is still the cleaner measurement.`);
+  }
   say(`Accelerator: the newest event of ${plural(needed.length, 'capacity', 'capacities')} is ${Math.round(Math.max(...newest) / 1000)} seconds old at most.`);
   if (Math.abs(offsetMs) >= 1000) say(`The clock of this computer is ${Math.round(Math.abs(offsetMs) / 1000)} seconds ${offsetMs > 0 ? 'ahead of' : 'behind'} the accelerator's; the times of the run are corrected by that.`);
   say(`Time: about ${minutes} minutes, with the wait for the rows that reach the accelerator up to ${LATENCY_ALLOWANCE_SECONDS} seconds after the last answer.`);

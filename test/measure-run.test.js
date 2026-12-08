@@ -245,7 +245,7 @@ test('a dry run checks everything and sends nothing: it prints the plan, the bud
   const done = await run(world, [...ALL, '--dry-run']);
   assert.equal(done.exitCode, 0, warned(world));
   sendsNothing(world);
-  assert.deepEqual(world.calls, ['resolveWorkspace', 'resolveAgent', 'dataSources', 'serverClock', 'capacities', 'workloadBase']);
+  assert.deepEqual(world.calls, ['resolveWorkspace', 'resolveAgent', 'dataSources', 'serverClock', 'capacities', 'workloadBase', 'modelOperations', 'agentRows']);
   const text = said(world);
   assert.match(text, /3 questions \(q1 to q3\)/);
   assert.match(text, /Budget: at most 30 questions; this run sends 3/);
@@ -254,6 +254,28 @@ test('a dry run checks everything and sends nothing: it prints the plan, the bud
   assert.match(text, /Dry run: nothing was sent/);
   assert.equal(world.files.has(OUTPUT_FILE), false);
   assert.deepEqual(world.sleeps, []);
+});
+
+test('whether the models are in use is said before the run: an idle model is loaded by the first question, and a busy one makes the DAX figures high', async () => {
+  const idle = makeWorld();
+  await run(idle, [...ALL, '--dry-run']);
+  assert.match(said(idle), /The models had no query in the last 10 minutes: they are idle, and the first question may make Fabric load them/);
+  assert.doesNotMatch(warned(idle), /ran on the models in the last 10 minutes/);
+
+  const recent = { rowId: 'recent', itemId: IDS.modelA, operationName: 'Query', startMs: Date.parse('2026-12-08T08:58:07.000Z'), durationMs: 30, cuMs: 496 };
+  const busy = makeWorld({ extraOperations: [recent, { ...recent, rowId: 'recent-2' }, { ...recent, rowId: 'recent-xmla', operationName: 'XMLA Read Operation' }] });
+  assert.equal((await run(busy, [...ALL, '--dry-run'])).exitCode, 0);
+  assert.match(warned(busy), /2 Query operations ran on the models in the last 10 minutes: other people use them/);
+  assert.doesNotMatch(said(busy), /they are idle/);
+
+  const unknown = makeWorld({ definition: 'unreadable' });
+  await run(unknown, [...ALL, '--dry-run']);
+  assert.ok(!unknown.calls.includes('modelOperations'), 'with no known model there is nothing to ask about');
+
+  const used = makeWorld({ extraAgentRows: [{ rowId: 'earlier', startMs: Date.parse('2026-12-08T08:57:00.000Z'), durationMs: 60_000, cuMs: 1_000_000, utilization: 'Background', identity: IDS.other, status: 'Success' }] });
+  await run(used, [...ALL, '--dry-run']);
+  assert.match(warned(used), /The agent had 1 AI Query row in the last 10 minutes: somebody used it/);
+  assert.doesNotMatch(warned(idle), /The agent had/);
 });
 
 test('a dry run still refuses what a run refuses: a model outside the allow-list, a stale accelerator, too many questions', async () => {
@@ -270,7 +292,7 @@ test('rows are not read before the 75 s that they can take, and a row that comes
   const world = makeWorld({ lateness: (index) => (index === 2 ? 100_000 : 60_000) });
   const reads = [];
   const read = world.events.agentRows;
-  world.events.agentRows = async (...args) => { reads.push(world.server()); return read(...args); };
+  world.events.agentRows = async (...args) => { if (world.asks.length === 3) reads.push(world.server()); return read(...args); };
   const done = await run(world);
   assert.equal(done.exitCode, 0, warned(world));
   const lastAnswer = world.asks[2].answeredServer;
@@ -376,7 +398,7 @@ test('a route that refuses at the first question ends the run with its explanati
   const done = await run(world);
   assert.equal(done.exitCode, 1);
   assert.match(warned(world), /refused \(HTTP 404\)/);
-  assert.ok(!world.calls.includes('agentRows'));
+  assert.equal(world.calls.filter((name) => name === 'agentRows').length, 1, 'the accelerator was read once before the question, and not after it');
   assert.equal(world.files.has(OUTPUT_FILE), false);
 });
 
@@ -416,12 +438,12 @@ test('a read of the accelerator that fails after the questions were sent is trie
   const world = makeWorld();
   const read = world.events.agentRows;
   let calls = 0;
-  world.events.agentRows = async (...args) => { calls += 1; if (calls <= 2) throw new EventsError('The KQL database is busy (HTTP 429). Try again in a minute.'); return read(...args); };
+  world.events.agentRows = async (...args) => { if (world.asks.length > 0) calls += 1; if (world.asks.length > 0 && calls <= 2) throw new EventsError('The KQL database is busy (HTTP 429). Try again in a minute.'); return read(...args); };
   assert.equal((await run(world)).exitCode, 0, warned(world));
   assert.ok(calls >= 4, 'it failed twice, and then read until nothing changed');
 
   const stuck = makeWorld();
-  stuck.events.agentRows = async () => { throw new EventsError('The KQL database did not answer (ECONNRESET).'); };
+  stuck.events.agentRows = async () => { if (stuck.asks.length === 0) return []; throw new EventsError('The KQL database did not answer (ECONNRESET).'); };
   const done = await run(stuck);
   assert.equal(done.exitCode, 1);
   assert.match(warned(stuck), /could not be read after the questions were sent: The KQL database did not answer \(ECONNRESET\)\. The questions ran from 2026-12-08T09:03:07\.000Z to 2026-12-08T09:05:42\.000Z \(UTC\) and spent the agent's capacity, but nothing was written/);

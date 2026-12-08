@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { sleep as wait } from './cli.mjs';
 
 // Rows that one read returns at the most. A run of at most 100 questions leaves a few hundred rows of the agent; a model that other people use heavily during the run can leave
-// more than that, and a figure from a cut list would be wrong without saying so, so a read that would be cut is an error instead.
+// many more than that, and a figure from a cut list would be wrong without saying so, so a read that would be cut is an error instead.
 export const AGENT_ROW_LIMIT = 5000;
-export const MODEL_ROW_LIMIT = 20_000;
+export const MODEL_ROW_LIMIT = 100_000;
 const ATTEMPTS = 4;
 const TIMEOUT_MS = 90_000;
 const SERVER_TIMEOUT = '00:01:30';
