@@ -34,6 +34,8 @@ infra/.deployment/
 infra/**/*.parameters.local.json
 # The agent project that scripts/deploy-agents.mjs renders and deploys from, and its azd environment
 agent/.deploy/
+# Transcripts of node agent/scripts/eval.mjs (a run from the root writes here, a run from agent/ writes to agent/evals/results, which agent/.gitignore covers): they hold what the Advisor said
+evals/results
 # Written by scripts/deploy-rayfin.mjs: the ids of FUAM in your tenant (also matched by *.local below)
 packages/frontend/.env.production.local
 
