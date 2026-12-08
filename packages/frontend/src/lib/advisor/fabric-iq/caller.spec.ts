@@ -370,7 +370,7 @@ describe('normalizeOutcome', () => {
       expect(failure(normalizeOutcome({ ok: false, code: 'tool_error', message }))).toEqual({ ok: false, code: 'tool_error', message });
     });
 
-    it('fail when the bridge cut a JSON error at 300 characters (it cuts what it cannot summarize)', () => {
+    it('fail when a JSON error arrives cut at 300 characters', () => {
       const cut = FIXTURES.schemaBadArtifact.slice(0, 300);
       expect(() => JSON.parse(cut)).toThrow();
       const outcome = failure(normalizeOutcome(ok(cut)));
