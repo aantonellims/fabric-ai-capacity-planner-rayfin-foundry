@@ -212,6 +212,15 @@ describe('runMessageLoop', () => {
     expect(t.traces().map((trace) => trace.status)).toEqual(['failed', 'failed']);
   });
 
+  it('does not flag a proposal that changed nothing: the plan already had it, which is not a problem', async () => {
+    const t = run({
+      runTool: async () => '{"decision":"unchanged","detail":"The plan already has these values."}',
+      rounds: [{ events: [fn('a', 'propose_scenario_patch')] }, { events: [say('ok')] }],
+    });
+    await t.outcome;
+    expect(t.traces().map((trace) => trace.status)).toEqual(['done']);
+  });
+
   it('shows the skills the harness loads as activity, without answering anything', async () => {
     const runTool = vi.fn();
     const t = run({

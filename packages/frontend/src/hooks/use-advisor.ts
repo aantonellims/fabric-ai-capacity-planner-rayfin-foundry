@@ -35,10 +35,11 @@ import {
   runTool,
   type AdvisorToolState,
   type AppliedPatch,
-  type ApprovalHandle,
   type BaselineInfo,
   type CardOutcome,
   type LoadSource,
+  type PatchApprovalHandle,
+  type PatchOutcome,
   type ProbeApprovalHandle,
   type ProbeCostsCard,
   type ProfileView,
@@ -50,13 +51,15 @@ import type { AgentTransport } from '@/lib/advisor/transport';
 import type { Baseline, Scenario } from '@/lib/planner/types';
 
 export type CardStatus = 'pending' | 'accepted' | 'declined' | 'failed' | 'cancelled';
+/** A change the advisor proposed can also end because the plan already had it: nothing to apply, nothing wrong. Only a patch card does. */
+export type PatchCardStatus = CardStatus | 'unchanged';
 
 export interface PatchCardData {
   title: string;
   rationale: string;
   evidenceLevel: EvidenceLevel;
   changes: string[];
-  status: CardStatus;
+  status: PatchCardStatus;
   /** Why a change could not be applied. */
   detail?: string;
 }
@@ -270,9 +273,9 @@ const NO_FACTS: Facts = { modelProfile: null, modelOutline: null, baselineInfo: 
 
 const STOPPED_TEXT = 'Stopped. Your next message starts a new conversation, so the advisor will not remember this one.';
 
-function withStatus(message: ChatMessage, status: CardStatus, detail: string | undefined): ChatMessage {
+function withStatus(message: ChatMessage, status: PatchCardStatus, detail: string | undefined): ChatMessage {
   if (message.kind === 'patch') return { ...message, card: { ...message.card, status, detail } };
-  if (message.kind === 'probe-plan') return { ...message, card: { ...message.card, status, detail } };
+  if (message.kind === 'probe-plan' && status !== 'unchanged') return { ...message, card: { ...message.card, status, detail } };
   return message;
 }
 
@@ -464,7 +467,7 @@ export function useAdvisor(options: UseAdvisorOptions): AdvisorApi {
       const add = (message: ChatMessage) => {
         if (live()) setMessages((prev) => [...prev, message]);
       };
-      const setCard = (id: string, status: CardStatus, detail?: string) => {
+      const setCard = (id: string, status: PatchCardStatus, detail?: string) => {
         updateMessage(id, (m) => {
           const existing = m.kind === 'patch' || m.kind === 'probe-plan' ? m.card.status : null;
           return existing === 'cancelled' ? m : withStatus(m, status, detail);
@@ -529,12 +532,13 @@ export function useAdvisor(options: UseAdvisorOptions): AdvisorApi {
           updateProbe(costs.planId, (r) => ({ ...r, checking: false, auto: false, checkedAt: new Date().toISOString(), issue: null, costs }));
           insertRef.current(costs);
         },
-        askPatchApproval: (card): ApprovalHandle => {
+        askPatchApproval: (card): PatchApprovalHandle => {
           if (!live()) return inertHandle();
           const id = nextId();
           const answer = waitFor(id, { id, kind: 'patch', card: { ...card, status: 'pending' } });
-          return { answer, settle: (outcome: CardOutcome, detail?: string) => setCard(id, outcome, detail) };
+          return { answer, settle: (outcome: PatchOutcome, detail?: string) => setCard(id, outcome, detail) };
         },
+        showUnchangedPatch: (card) => add({ id: nextId(), kind: 'patch', card: { ...card, status: 'unchanged' } }),
         askProbeApproval: (plan): ProbeApprovalHandle => {
           if (!live()) return inertHandle();
           const id = nextId();
@@ -769,6 +773,7 @@ export function useAdvisor(options: UseAdvisorOptions): AdvisorApi {
       const patch = probeCostPatch(costs, target);
       const result = applyScenarioPatch(before, patch, { importedLoad: null });
       if (!result.ok) return { ok: false, message: result.reason };
+      if (result.unchanged) return { ok: true, message: 'The plan already uses this cost.' };
       applyScenario(result.scenario, { title: patch.title, changes: result.changes, skuChanged: false, by: 'admin' });
       setMarks({ ...marksRef.current, evidence: nextEvidenceMark(before, result.scenario, marksRef.current.evidence, 'L2') });
       return { ok: true, message: result.changes.join('; ') };

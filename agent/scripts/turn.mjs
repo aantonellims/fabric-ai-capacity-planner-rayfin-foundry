@@ -1,6 +1,7 @@
 // Talks to the deployed advisor agent with a mock app, printing the conversation as it happens.
 // Usage: node scripts/turn.mjs --q "first message" [--q "second message" ...] [--baseline ok|stale|unavailable]
-//        [--probes approve|decline] [--costs ok|pending] [--inject] [--rounds 16] [--conv conv_id]
+//        [--probes approve|decline] [--costs ok|pending] [--allow-list not-allowed|not-configured] [--statistics busy-day-curve]
+//        [--inject] [--rounds 16] [--conv conv_id]
 import { runConversation } from './agent-driver.mjs';
 import { createMockApp } from './mock-app.mjs';
 
@@ -23,6 +24,8 @@ const app = createMockApp({
   baseline: arg('baseline', 'ok'),
   probes: arg('probes', 'approve'),
   costs: arg('costs', 'ok'),
+  allowList: arg('allow-list'),
+  statistics: arg('statistics'),
   inject: args.includes('--inject'),
 });
 

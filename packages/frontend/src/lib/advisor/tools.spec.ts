@@ -85,6 +85,8 @@ function setup(options: Setup = {}) {
   let marks: ScenarioMarks = { evidence: null, load: null };
   const services = createStubServices(options.services);
   const cards: Card[] = [];
+  /** Proposals that changed nothing: shown to the admin as a card that asks nothing. */
+  const unchangedCards: PatchApprovalCard[] = [];
   const settles: { outcome: string; detail?: string }[] = [];
   const applied: AppliedPatch[] = [];
   const profiles: { profile: ProfileView; outline: ModelOutline | null }[] = [];
@@ -111,6 +113,7 @@ function setup(options: Setup = {}) {
     ui: {
       showProfile: (profile, outline) => profiles.push({ profile, outline }),
       showProbeCosts: (card) => costs.push(card),
+      showUnchangedPatch: (card) => unchangedCards.push(card),
       askPatchApproval: (card) => ({
         answer: ask({ kind: 'patch', ...card }),
         settle: (outcome, detail) => settles.push({ outcome, detail }),
@@ -141,6 +144,7 @@ function setup(options: Setup = {}) {
   return {
     ctx,
     cards,
+    unchanged: unchangedCards,
     settles,
     applied,
     profiles,
@@ -654,10 +658,50 @@ describe('propose_scenario_patch', () => {
       detail: 'No capacity load has been read yet. Call get_capacity_baseline first.',
     });
     expect(harness.cards).toEqual([]);
+    expect(harness.unchanged).toEqual([]);
+  });
 
-    expect(await call('propose_scenario_patch', patch({}), harness.ctx)).toEqual({
-      decision: 'invalid',
-      detail: 'The patch changes nothing.',
+  describe('a patch that changes nothing', () => {
+    it('is not an error: the agent is told the plan already has it, a neutral card is shown and nothing is asked of the admin', async () => {
+      const harness = setup();
+      const before = harness.scenario();
+      const result = await call('propose_scenario_patch', patch({ title: 'Same users', workload: { dailyActiveUsers: 200 } }), harness.ctx);
+
+      expect(result).toEqual({ decision: 'unchanged', detail: expect.stringMatching(/already has these values/) });
+      expect(String(result.detail)).toMatch(/not an error/i);
+      expect(harness.unchanged).toEqual([{ title: 'Same users', rationale: 'Because.', evidenceLevel: 'L0', changes: [] }]);
+      expect(harness.cards).toEqual([]);
+      expect(harness.settles).toEqual([]);
+      expect(harness.applied).toEqual([]);
+      expect(harness.scenario()).toBe(before);
+      expect(harness.marks()).toEqual({ evidence: null, load: null });
+    });
+
+    it('is the same for a patch that holds no change at all, and for the load the plan already has', async () => {
+      const harness = setup();
+      expect(await call('propose_scenario_patch', patch({}), harness.ctx)).toMatchObject({ decision: 'unchanged' });
+
+      await call('get_capacity_baseline', {}, harness.ctx);
+      expect(await call('propose_scenario_patch', patch({ baseline: { useImportedLoad: true } }), harness.ctx)).toMatchObject({ decision: 'applied' });
+      expect(await call('propose_scenario_patch', patch({ baseline: { useImportedLoad: true } }), harness.ctx)).toMatchObject({ decision: 'unchanged' });
+      expect(harness.unchanged).toHaveLength(2);
+      expect(harness.cards).toHaveLength(1);
+    });
+
+    it('settles the card as no change needed when the admin already made the change by hand while it was open', async () => {
+      let resolve: (accepted: boolean) => void = () => undefined;
+      const harness = setup({ answer: (_card, r) => (resolve = r) });
+      const pending = call('propose_scenario_patch', patch({ workload: { dailyActiveUsers: 500 } }), harness.ctx);
+      await Promise.resolve();
+
+      const edited = harness.scenario();
+      harness.setScenario({ ...edited, workloads: edited.workloads.map((w) => ({ ...w, dailyActiveUsers: 500 })) });
+      resolve(true);
+
+      expect(await pending).toMatchObject({ decision: 'unchanged' });
+      expect(harness.settles).toEqual([{ outcome: 'unchanged', detail: undefined }]);
+      expect(harness.applied).toEqual([]);
+      expect(harness.marks()).toEqual({ evidence: null, load: null });
     });
   });
 

@@ -332,8 +332,9 @@ export const ScenarioPatchSchema = z
 export type ScenarioPatch = z.infer<typeof ScenarioPatchSchema>;
 
 export const PatchDecisionSchema = z.object({
-  decision: z.enum(['applied', 'rejected', 'invalid']),
-  /** Human readable list of what changed, or why it was refused. */
+  /** `unchanged`: the plan already had what the patch asked for. Nothing was changed and nothing is wrong. */
+  decision: z.enum(['applied', 'rejected', 'invalid', 'unchanged']),
+  /** Human readable list of what changed, or why it was refused or not needed. */
   detail: z.string(),
 });
 export type PatchDecision = z.infer<typeof PatchDecisionSchema>;
