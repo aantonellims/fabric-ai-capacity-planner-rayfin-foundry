@@ -146,7 +146,7 @@ These are the Fabric tenant settings that a deployment depends on, by the title 
 
 Two tenant settings for static-hosted Fabric apps, the kind this project deploys (its web site is served by Fabric), are **expected off**: this project has not tested the app with either on. The preflight warns when a Fabric administrator who runs it finds one on.
 
-- **Enforce a strict content security policy for static-hosted Fabric Apps (preview).** When on, for the organization or for security groups, Fabric serves the app's web site with a strict content security policy that **cannot be customised**. It allows Fabric and Power BI addresses and the app's own backend (the AppBackend item endpoints and what they depend on), and it blocks requests to other addresses, content from other sources and WebAssembly. A change to the setting can take up to an hour to apply, so allow that before judging what it did. <!-- R7-CSP: lead fills in after the local test --> What the app does under that policy has not been tested.
+- **Enforce a strict content security policy for static-hosted Fabric Apps (preview).** When on, for the organization or for security groups, Fabric serves the app's web site with a strict content security policy that **cannot be customised**. It allows Fabric and Power BI addresses and the app's own backend (the AppBackend item endpoints and what they depend on), and it blocks requests to other addresses, content from other sources and WebAssembly. A change to the setting can take up to an hour to apply, so allow that before judging what it did. Microsoft Learn does not publish the policy itself, so it could not be reproduced in a local test. What was checked instead is what the app does that such a policy could block: a static audit of the production build of this release found no font, script, style or image loaded from another host (the interface fonts are served from the app, and the page icon is a file), no WebAssembly, and a web worker that is served from the app. The setting was not turned on in the test tenant, so what the app does under it has not been run.
 - **Require authorized embedding for Fabric apps (preview).** From the title of the setting, and not tested here: when on, the app's own hosting address stops opening, and people have to open the app inside Fabric, from its item in the workspace, which is the link that the deployment prints at its end.
 
 If the strict policy is on and the app misbehaves, a Fabric administrator can limit the setting to a scope that leaves the people of this app out, or turn it off (and wait up to an hour).
@@ -157,11 +157,11 @@ A tenant can block the device-code flow with Conditional Access. Nothing in the 
 
 - **From a terminal on a computer where a browser can be opened**, `az login` signs in with that browser, which a Conditional Access policy that blocks device codes does not touch. Use [the terminal route](#running-the-deployment).
 - **From Azure Cloud Shell (Bash)**, which is already signed in with your account, clone the repository and run the same commands. Check `node --version` against [the Node.js floors](#tools) first: the deployment refuses an older one. This route has not been tried, and `npx rayfin login`, which the check of the deployed app reads (see [Check a deployment](#check-a-deployment)), may need a device code there: that check then stays a warning.
-- **From the notebook**, sign in with a service principal instead of a device code: put its client id and its client secret in two Azure Key Vault secrets that the person who runs the notebook can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` ([parameters](deploy-from-notebook.md#the-parameters)). The cell reads both with `notebookutils`, runs `az login --service-principal --username <client id> --password <secret> --tenant <tenant id>` without showing the command, and asks nobody. It supports a client secret only: not a certificate, not a federated credential. This path has **not** been tested.
+- **From the notebook**, sign in with a service principal instead of a device code: put its client id and its client secret in two Azure Key Vault secrets that the person who runs the notebook can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` ([parameters](deploy-from-notebook.md#the-parameters)). The cell reads both with `notebookutils`, runs `az login --service-principal --username <client id> --password <secret> --tenant <tenant id>` without showing the command, and asks nobody. It supports a client secret only: not a certificate, not a federated credential. **This notebook path was not tested**: the test tenant's policy keeps the public network access of every new Key Vault off, which a notebook session cannot get through (a vault could be neither filled from a terminal nor read from a notebook), so a vault that the session can reach (public access on, or a private endpoint it can use) is a prerequisite of this path. The same sign-in from a terminal was tested.
 
-A service principal that deploys needs everything in [Permissions](#permissions) as an account: the Azure rights on the subscription, capacity contributor on the capacity when it creates the workspace, Viewer and Build on FUAM, and the two tenant settings for service principals in the table above. It **owns the app**, so the app's functions run as it and the Azure AI User role is assigned to it. Microsoft Learn says that the Fabric IQ MCP server does not support service-principal or application-only authentication, and the app's functions call it as the app owner, so an app owned by a service principal should not be expected to find or inspect semantic models; this has not been checked here.
+A service principal that deploys needs everything in [Permissions](#permissions) as an account, with these differences, found by deploying as one (a terminal, 8 December 2026): the Azure rights on the subscription (Contributor and User Access Administrator); a role on the workspace of the app (**Admin** on a workspace you name with `--workspace-id`; creating the workspace as a principal needs capacity contributor on the capacity and the two tenant settings for service principals in the table above, and was not tried); at least Viewer on the workspace of each allowed model; and, for FUAM, the **Contributor** role on the FUAM workspace. FUAM needs Contributor because step 2 declares FUAM's connector, and Fabric refuses that unless the owner of the app has Build on `FUAM_Core_SM` (`403 ... You do not have Build permission on semantic model ...`). A principal cannot be given Build on a model directly: the Power BI REST API answers `400 API supported only for User or Group principal types`, and Build given to a security group that held the principal had not taken effect six minutes later (a longer wait was not tried). The Contributor role includes Build; without it, deploy with `--skip-fuam`. The `FUAM data` line of the preflight stays a warning for a principal: the Power BI REST API answered `401` for it even with Contributor. It **owns the app**, so the app's functions run as it and the Azure AI User role is assigned to it. Microsoft Learn says that the Fabric IQ MCP server does not support service-principal or application-only authentication, and the app's functions call it as the app owner, so an app owned by a service principal should not be expected to find or inspect semantic models; this has not been checked here.
 
-**The Rayfin CLI as a service principal.** Unless you give `--rayfin-login`, the deployment does not use the Rayfin CLI's own sign-in: it hands the CLI a token that it takes from the Azure CLI (`RAYFIN_TOKEN`, with the tenant in `RAYFIN_TENANT_ID`), so the identity the Azure CLI is signed in as is the one the Rayfin CLI deploys as. <!-- R7-SP: lead fills in after the live test --> Whether the Rayfin CLI accepts the token of a service principal for `rayfin up` and for the secrets has not been tested.
+**The Rayfin CLI as a service principal.** Unless you give `--rayfin-login`, the deployment does not use the Rayfin CLI's own sign-in: it hands the CLI a token that it takes from the Azure CLI (`RAYFIN_TOKEN`, with the tenant in `RAYFIN_TENANT_ID`), so the identity the Azure CLI is signed in as is the one the Rayfin CLI deploys as. That works for a service principal: a deployment as one from a terminal (`az login --service-principal`, then the deployment script with the options of the terminal route) ran end to end, including `rayfin up`, the secrets, the smoke check and the removal with the teardown script (8 December 2026, one tenant). `npx rayfin login --service-principal` signs the Rayfin CLI in as well, but its token has no `Item.Execute.All` permission, so the smoke check's line *The app itself* stays a warning for a principal.
 
 ### Capacity and quota
 
@@ -172,11 +172,25 @@ A service principal that deploys needs everything in [Permissions](#permissions)
 
 ### The plan at a glance, and the two ways to run it
 
-```powershell
-git clone https://github.com/aantonellims/fabric-ai-capacity-planner-rayfin-foundry.git
-cd fabric-ai-capacity-planner-rayfin-foundry
-az login          # add --tenant <tenant id> if you have several
+Unpack the release zip and open a terminal in the folder it makes. In Windows PowerShell (5.1 or 7):
 
+```powershell
+Expand-Archive -Path .\ai-capacity-planner-v1.0.0.zip -DestinationPath .
+cd .\ai-capacity-planner-v1.0.0
+az login          # add --tenant <tenant id> if you have several
+```
+
+On macOS or Linux (bash, zsh):
+
+```sh
+unzip ai-capacity-planner-v1.0.0.zip
+cd ai-capacity-planner-v1.0.0
+az login          # add --tenant <tenant id> if you have several
+```
+
+Then, in either shell:
+
+```powershell
 node scripts/preflight.mjs  --subscription <subscription-id> --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and says where your account can read FUAM_Core_SM
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure, Microsoft Foundry, the Skills and the agent
 node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
@@ -529,7 +543,7 @@ so set Azure budgets. Reading FUAM, running test queries and reading the acceler
 ## Non-interactive deployments
 
 With no terminal (a pipeline, `CI` set) nothing is asked: name the capacity (`--capacity-name`, `--capacity-id`) or the workspace (`--workspace-id`) yourself, or the script stops and lists the options. Sign in to the Azure CLI first (`az login`, or `az login --service-principal ...`).
-A service principal needs the Azure rights of a person, and your Fabric tenant has to let service principals use the Fabric APIs; the app is then owned by that service principal, and the Foundry role is assigned to it. [When device-code sign-in is blocked](#when-device-code-sign-in-is-blocked) lists what it needs. Deploying as a service principal has **not** been tested.
+A service principal needs the Azure rights of a person, and your Fabric tenant has to let service principals use the Fabric APIs; the app is then owned by that service principal, and the Foundry role is assigned to it. [When device-code sign-in is blocked](#when-device-code-sign-in-is-blocked) lists what it needs. A deployment as a service principal, from a terminal, with `--workspace-id`, was run end to end and removed again (8 December 2026, one tenant); creating the workspace as one, and the notebook's Key Vault route, were not tried.
 
 ## Troubleshooting
 

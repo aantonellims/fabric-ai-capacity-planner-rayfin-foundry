@@ -87,7 +87,7 @@ test('the section on device codes gives the three ways out, says what the notebo
   assert.match(text, /\*\*From Azure Cloud Shell \(Bash\)\*\*, which is already signed in with your account/);
   assert.match(text, /This route has not been tried/);
   assert.match(text, /`sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id`/);
-  assert.match(text, /It supports a client secret only: not a certificate, not a federated credential\. This path has \*\*not\*\* been tested\./);
+  assert.match(text, /It supports a client secret only: not a certificate, not a federated credential\. \*\*This notebook path was not tested\*\*: /);
   assert.match(text, /two tenant settings for service principals/);
   const cells = readFileSync(SOURCE, 'utf8').replace(/\r\n/g, '\n');
   const cell = cells.slice(cells.indexOf('def sign_in_service_principal'), cells.indexOf('def expired_code_message'));

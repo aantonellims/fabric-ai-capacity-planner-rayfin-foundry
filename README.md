@@ -54,7 +54,7 @@ More detail, including every identity and what it can reach: [docs/architecture.
 | <img src="docs/img/icons/foundry-models.svg" width="22" alt=""> **Model quota** | **About 600** (thousand tokens per minute) of `gpt-6.1-terra` **GlobalStandard** in the region (default Sweden Central); with less free, the deployment takes what is free, **200 at least** ([Model and quota](#model-and-quota)) |
 | <img src="docs/img/icons/eventhouse.svg" width="22" alt=""> **Optional: the Capacity Events accelerator** | To let the planner read the cost of its test queries: administrator of its *Capacity Utilization* KQL database, and the right to create an app registration in Microsoft Entra (for example the *Application Developer* role). Nothing is created in Entra without it |
 | <img src="docs/img/icons/notebook.svg" width="22" alt=""> **For the notebook: a Fabric workspace to import it into, with internet access** | The notebook downloads Node.js, the Azure CLI, azd and npm packages, and signs you in at login.microsoftonline.com with a device code. It does not work if outbound access of the workspace is blocked ([the addresses to allow](docs/deploy-from-notebook.md#what-you-need)) |
-| **Read access to this repository** (it is private for now) | For the notebook, its zip (**Code**, **Download ZIP**). For a terminal, a GitHub sign-in on that machine, such as `gh auth login`, so that `git clone` works |
+| **The release files** | `ai-capacity-planner-v1.0.0.zip`, `Deploy_AI_Capacity_Planner.ipynb` and `SHA256SUMS.txt`, which the owner of the project shares with you: the repository is private, so there is nothing to clone. Check them before you use them: `sha256sum -c SHA256SUMS.txt` (macOS, Linux), or `Get-FileHash <file> -Algorithm SHA256` in Windows PowerShell |
 | **For a terminal only: the tools** | [Node.js](https://nodejs.org) 20.19 or newer 20.x, 22.12 or newer 22.x, or 24 LTS (a newer one works, with a warning; on 20, npm warns about packages that ask for 22) · [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 2.50+ · [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) **1.37 or newer** · Git |
 | <img src="docs/img/icons/users.svg" width="22" alt=""> **App users** | A Fabric account that can open the app, **Read and Build** on FUAM's core model (the Rayfin connector's guide: its queries need both), and read access to the models they plan for |
 
@@ -81,7 +81,7 @@ or from a **terminal**. Every step is safe to run again: each one finds what exi
 You deploy with a notebook, and need nothing on your computer. **[The detailed guide: Deploy from a Fabric notebook](docs/deploy-from-notebook.md).**
 
 1. **Check the [prerequisites](#prerequisites).**
-2. **Get the project and the notebook.** On the GitHub page of this repository choose **Code**, **Download ZIP**, and keep the zip. Unzip a copy and import `deploy/Deploy_AI_Capacity_Planner.ipynb` into a Fabric workspace (**Import**, **Notebook**), then open its **Resources** pane, open the menu of the **Built-in** folder, choose **Upload files** and pick the original zip, without unzipping it. A public repository needs no zip: the notebook downloads it.
+2. **Get the files and import the notebook.** You are given `ai-capacity-planner-v1.0.0.zip` and `Deploy_AI_Capacity_Planner.ipynb`. Import the notebook into a Fabric workspace (**Import**, **Notebook**), then open its **Resources** pane, open the menu of the **Built-in** folder, choose **Upload files** and pick the zip, without unzipping it. (A copy of the repository that is public needs no zip: the notebook downloads it at `ref`, which is `v1.0.0` unless you change it.)
 3. **Choose what to deploy** in the second cell of the notebook:
 
    | Parameter | Value |
@@ -90,7 +90,7 @@ You deploy with a notebook, and need nothing on your computer. **[The detailed g
    | `subscription_id` | The Azure subscription that will hold the Foundry resources |
    | `fuam_workspace` | The name (or id) of the workspace that holds FUAM's core semantic model `FUAM_Core_SM`. **Needed to deploy**: leave it blank and `mode = "check"` tells you where your account can read it; or set `skip_fuam = True` to deploy without FUAM |
    | `allowed_model_ids` | **Needed for `check` and `deploy`** (or `allow_all_models = True`): the id of each semantic model the app may read, separated by commas. Open the model in Fabric: its id is the GUID after `/semanticmodels/` (or `/datasets/`) in the address. `allow_all_models = True` lets every user of the app run inspection, value look-ups and test queries on every model you can read ([what that means](docs/deployment.md#which-models-the-app-may-read)) |
-   | `source_zip` | `"builtin/<the name of your zip>"` for a private repository; blank downloads a public one from GitHub |
+   | `source_zip` | `"builtin/ai-capacity-planner-v1.0.0.zip"` (the name of the zip you uploaded); blank downloads a public copy of the repository from GitHub |
    | more | `environment`, `location`, `model` (`gpt-6.1-terra`, validated, or `gpt-6.1-sol`, validation pending), `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
 
 4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate: one run took 11 minutes in its deploy cell, and the installs before it were not timed), and keep the tab open.
@@ -103,9 +103,19 @@ To update, upload the new zip (or set `ref`) and run the notebook again with the
 Use a terminal when you have Node.js, the Azure CLI and azd (or can install them) and you deploy often, run several environments, want your own names for the Azure resources, an existing workspace, an existing Foundry project (with a model of your own), or will want to update only the agent or remove the deployment later:
 the scripts keep the state of each environment in your clone, and a notebook session does not.
 
+Unpack the zip, then open a terminal in the folder it makes. In Windows PowerShell (5.1 or 7):
+
 ```powershell
-git clone https://github.com/aantonellims/fabric-ai-capacity-planner-rayfin-foundry.git
-cd fabric-ai-capacity-planner-rayfin-foundry
+Expand-Archive -Path .\ai-capacity-planner-v1.0.0.zip -DestinationPath .
+cd .\ai-capacity-planner-v1.0.0
+az login          # the account that has the Azure and Fabric access above; add --tenant <tenant id> if you have several
+```
+
+On macOS or Linux (bash, zsh):
+
+```sh
+unzip ai-capacity-planner-v1.0.0.zip
+cd ai-capacity-planner-v1.0.0
 az login          # the account that has the Azure and Fabric access above; add --tenant <tenant id> if you have several
 ```
 
@@ -161,7 +171,7 @@ and *cost of a query*, from the model's own history, from test queries, or from 
 
 **2. A forecast engine.** It simulates many independent days on Fabric's 30-second timepoints: users start sessions through the working window, each session holds several questions, and every question draws its cost from the cost of a query. The AI load is added to your existing hourly utilization and judged against each SKU with Fabric's smoothing
 and throttling rules (usage above 100% accumulates as carry-forward, idle time pays it back, requests are delayed when the next 10 minutes are used up and rejected when the next 60 are). DAX queries are interactive operations (smoothed over at least 5 minutes); the data agent's own tokens, when you count them, are a background operation (smoothed over 24 hours).
-A SKU is *within policy* when the planning-percentile daily peak stays under your ceiling and fewer than 1% of simulated days are delayed; the recommendation is the smallest SKU, from the current one upward, that is.
+A SKU is *within policy* when the planning-percentile daily peak stays under your ceiling and at most 1% of simulated days are delayed; the recommendation is the smallest SKU, from the current one upward, that is.
 
 **3. The cost of a query, measured, never assumed.** Three ways, and the card says *Not measured* until one gives a number: the **history** of the model in FUAM (the average CU-seconds of its own DAX queries, shown as the division it comes from, with the days it is added up from), **test queries** (read-only DAX written from the model's own tables, columns and measures,
 run one at a time, whose cost is read from the Capacity Events accelerator), or **your own questions**. Every forecast carries an **evidence level**:

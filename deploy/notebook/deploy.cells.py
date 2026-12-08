@@ -76,12 +76,12 @@
 # - A private repository needs either its zip (upload it to the Resources of this notebook and set `source_zip`: nothing else to create) or a GitHub token.
 #   A token goes in an Azure Key Vault secret whose address you give in `github_token_secret`; it is read with `notebookutils` and sent to GitHub only.
 #
-# **Signing in without a device code (not tested)**
+# **Signing in without a device code (the notebook path was not tested; a terminal deployment as a service principal was)**
 #
 # Put the client id and the client secret of a service principal in two Azure Key Vault secrets, give their addresses in `sp_client_id_secret` and
 # `sp_client_secret_secret`, and set `tenant_id`. The notebook then runs `az login --service-principal` and asks nobody. The service principal needs the
 # same Azure rights as a person, and your Fabric tenant has to let service principals use the Fabric APIs. The app is owned by the identity that deploys it, so it
-# would be owned by the service principal.
+# would be owned by the service principal. The session has to be able to reach the vault: a vault whose public network access is disabled cannot be read from a notebook.
 
 # %% tags=["parameters"]
 # Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace, allowed_model_ids (or allow_all_models) and, for a private repository, source_zip need your attention at first.
@@ -93,7 +93,7 @@ subscription_id = ""            # the Azure subscription that will hold the Foun
 # ---- Where the project comes from ---------------------------------------------------------------------------------------------------------
 source_zip = ""                 # blank: download the project from GitHub (public). Private: the zip (Code, Download ZIP) uploaded to the Resources of this notebook, e.g. "builtin/fabric-ai-capacity-planner-rayfin-foundry-main.zip"
 repo = "aantonellims/fabric-ai-capacity-planner-rayfin-foundry"   # the GitHub download: owner/name
-DEFAULT_REF = "main"            # the one place that says which version of the project the notebook downloads when ref is left as it is: "main" while the project is developed, the tag of the release (such as "v1.0.0") in a release
+DEFAULT_REF = "v1.0.0"         # the one place that says which version of the project the notebook downloads when ref is left as it is: the tag of this release (the files of the release are the zip that source_zip points at)
 ref = DEFAULT_REF               # the GitHub download: a branch, a tag or a commit of the repository
 github_token_secret = ""        # a private repository without a zip: the Azure Key Vault secret URL of a GitHub token that can read it
 

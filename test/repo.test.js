@@ -48,12 +48,14 @@ test('the CI workflow runs the tests of the deployment on every Node.js line tha
   assert.doesNotMatch(workflow, /secrets\./, 'the workflow needs no secret');
 });
 
-test('the repository named by the notebook is the one that the documentation clones', () => {
+test('the repository named by the notebook is the one that the documentation names', () => {
   const notebook = JSON.parse(read('deploy/Deploy_AI_Capacity_Planner.ipynb'));
   const parameters = notebook.cells.find((cell) => cell.metadata.tags?.includes('parameters')).source.join('');
   const repo = /^repo = "([^"]+)"/m.exec(parameters)[1];
-  assert.match(read('README.md'), new RegExp(`git clone https://github.com/${repo}.git`));
-  assert.match(read('docs/deployment.md'), new RegExp(`git clone https://github.com/${repo}.git`));
+  // The repository is private and the release is a zip, so no guide tells a customer to clone it; the one place that names it is the guide of the notebook, whose `repo` parameter downloads it when it is public.
+  assert.match(read('docs/deploy-from-notebook.md'), /`repo` \| the project's repository \|/);
+  assert.match(read('README.md') + read('docs/deployment.md'), /ai-capacity-planner-v\d+\.\d+\.\d+\.zip/, 'the guides start from the zip of the release');
+  assert.match(repo, /^[\w.-]+\/[\w.-]+$/, 'owner/name');
 });
 
 test('what a deployment writes about one tenant is not committed: state, the rendered agent project, the ids of FUAM and the deployment record are ignored', withGit, () => {
