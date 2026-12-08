@@ -1,0 +1,42 @@
+name: Lockfile
+
+# Rewrites package-lock.json so that every package resolves from https://registry.npmjs.org with a sha512 integrity, on a GitHub runner, and pushes the result to a branch for a
+# pull request (Actions > Lockfile > Run workflow; the branch is named in the run summary).
+#
+# Why: npm replaces the host registry.npmjs.org with the registry or the mirror that a person has configured, so one lockfile installs on a machine that reaches npmjs directly and behind
+# a company mirror, and every download is checked against a sha512. The versions never change: scripts/lockfile-to-npmjs.mjs compares the bytes of each package with what
+# registry.npmjs.org publishes for the same version, and stops at the first difference.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  lockfile:
+    name: Lockfile on registry.npmjs.org
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Keep the lockfile as it is, to compare the versions afterwards
+        run: cp package-lock.json "$RUNNER_TEMP/package-lock.before.json"
+      - name: Resolve every package from registry.npmjs.org
+        run: node scripts/lockfile-to-npmjs.mjs
+      - name: Check the result (the host, the sha512 integrity, the same versions)
+        run: node scripts/lockfile-to-npmjs.mjs --check --same-versions-as "$RUNNER_TEMP/package-lock.before.json"
+      # npm downloads every tarball and compares it with the integrity that was just written.
+      - name: Install from the lockfile
+        run: npm ci --no-audit --no-fund
+      - name: Push the branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          branch="chore/lockfile-npmjs-${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add package-lock.json
+          git commit -m "Resolve every package from registry.npmjs.org with a sha512 integrity" -m "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>"
+          git push origin "$branch"
+          echo "Branch \`$branch\` is pushed: open a pull request from it." >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,54 @@
+name: Release
+
+# Builds the files of a release from one commit (scripts/build-release.mjs): the zip of the repository, the notebook, the release notes and SHA256SUMS.txt.
+#
+# Push a tag vX.Y.Z (the version in package.json, with a section in CHANGELOG.md) to publish them as a GitHub release.
+# Run it by hand (Actions > Release > Run workflow) to build the same files as a workflow artifact without publishing anything: that is how a release candidate is tested.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build the release files
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the files
+        run: |
+          if [ -n "$TAG" ]; then node scripts/build-release.mjs --tag "$TAG"; else node scripts/build-release.mjs; fi
+      - name: Check the files as a customer receives them
+        working-directory: dist
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          zip=$(ls ai-capacity-planner-v*.zip)
+          unzip -l "$zip" | grep -q '/scripts/deploy.mjs$'
+          if unzip -p "$zip" '*/packages/shared/src/build-info.ts' | grep -q '\$Format:'; then echo 'The build information still holds the placeholder of git archive.'; exit 1; fi
+          unzip -p "$zip" '*/packages/shared/src/build-info.ts'
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          gh release create "$TAG" dist/ai-capacity-planner-v*.zip dist/Deploy_AI_Capacity_Planner.ipynb dist/SHA256SUMS.txt \
+            --verify-tag --title "AI Capacity Planner ${TAG#v}" --notes-file dist/release-notes.md
+      - name: Keep the files of a release candidate
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: |
+            dist/ai-capacity-planner-v*.zip
+            dist/Deploy_AI_Capacity_Planner.ipynb
+            dist/SHA256SUMS.txt
+            dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
