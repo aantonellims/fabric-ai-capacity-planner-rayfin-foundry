@@ -152,11 +152,24 @@ test('a definition in a form that is not understood is unreadable, never an agen
 
   const noStage = service([[at('POST', definitionUrl), () => json({ definition: { parts: [part('Files/Config/data_agent.json', {}), part('Files/Config/draft/stage_config.json', {})] } })]]);
   const unpublished = await noStage.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'published' });
-  assert.equal(unpublished.ok, false);
+  assert.deepEqual([unpublished.ok, unpublished.kind], [false, 'no-stage']);
   assert.match(unpublished.reason, /has no published stage/);
 
   // An agent that has a stage and no data source is one with no models: that is a result.
   assert.deepEqual(await noStage.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' }), { ok: true, semanticModels: [], otherSources: 0 });
+});
+
+test('a data source that cannot be read is unreadable too: a part that is not inline, not JSON, or a semantic model whose ids are not GUIDs would otherwise read as no model at all', async () => {
+  const draft = (extra) => service([[at('POST', definitionUrl), () => json({ definition: { parts: [part('Files/Config/draft/stage_config.json', {}), extra] } })]]);
+  const read = (parts) => draft(parts).route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
+  const source = 'Files/Config/draft/semantic_model-x/datasource.json';
+  const broken = await read({ path: source, payload: Buffer.from('{not json').toString('base64'), payloadType: 'InlineBase64' });
+  assert.equal(broken.ok, false);
+  assert.match(broken.reason, /A data source of the agent could not be read from its definition/);
+  assert.equal((await read({ path: source, payload: 'aHR0cHM6Ly9leGFtcGxl', payloadType: 'LinkedFile' })).ok, false);
+  assert.equal((await read(part(source, { artifactId: 'not-a-guid', workspaceId: WS, type: 'semantic_model' }))).ok, false);
+  assert.equal((await read(part(source, [1, 2]))).ok, false, 'a data source that is not an object');
+  assert.deepEqual(await read(part(source, { artifactId: MODEL_A, workspaceId: WS, type: 'lakehouse_tables' })), { ok: true, semanticModels: [], otherSources: 1 });
 });
 
 // ---- the route to the agent ----

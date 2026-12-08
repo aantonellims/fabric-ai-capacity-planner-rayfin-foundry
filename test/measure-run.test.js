@@ -168,6 +168,18 @@ test('the models of the agent must be in the allow-list, and a model that is not
   assert.equal(inside.asks.length, 3);
 });
 
+test('a stage that the agent does not have is refused in words that say so, whatever the allow-list: the remedy is the other stage, not another option', async () => {
+  const world = makeWorld({ definition: 'no-stage' });
+  const done = await run(world, ['--allowed-models', IDS.modelA, '--stage', 'published']);
+  assert.equal(done.exitCode, 1);
+  assert.match(warned(world), /The agent has no published stage \(The definition of the agent has no published stage\.\)\.\s+Ask the draft with --stage draft, or publish the agent/);
+  assert.doesNotMatch(warned(world), /allow-all-models/);
+  sendsNothing(world);
+  const open = makeWorld({ definition: 'no-stage' });
+  assert.equal((await run(open, [...ALL, '--stage', 'published'])).exitCode, 1);
+  sendsNothing(open);
+});
+
 test('when the models of the agent cannot be read, an allow-list cannot be checked, so the run is refused; with --allow-all-models it goes on and learns the models from the answers', async () => {
   const listed = makeWorld({ definition: 'unreadable' });
   assert.equal((await run(listed, ['--allowed-models', IDS.modelA])).exitCode, 1);
@@ -230,6 +242,7 @@ test('an accelerator that does not hold the capacity of the agent, or of one of 
   assert.equal((await run(noAgentCapacity)).exitCode, 1);
   assert.match(warned(noAgentCapacity), new RegExp(`holds no event of the capacity ${IDS.capacity} \\(the capacity of the agent\\) in the last 24 hours`));
   assert.match(warned(noAgentCapacity), /holds events of 1 capacity/);
+  assert.match(warned(noAgentCapacity), /ask the agent a question by hand/, 'a capacity that was quiet for a day looks the same');
   sendsNothing(noAgentCapacity);
 
   const empty = makeWorld({ held: [] });
@@ -473,6 +486,12 @@ test('the stream of an agent that made no DAX tool call, or that made some and l
   const noTools = makeWorld({ toolCalls: 0, touched: [] });
   assert.equal((await run(noTools)).exitCode, 0, warned(noTools));
   assert.match(warned(noTools), /made no DAX tool call in any question, although it has semantic models.*askPBI\.tool\.execute.*zero because nothing was seen/s);
+
+  // With the models of the agent unknown (its definition cannot be read) the same is said, without claiming that it has models.
+  const unknown = makeWorld({ definition: 'unreadable', toolCalls: 0, touched: [] });
+  assert.equal((await run(unknown)).exitCode, 0, warned(unknown));
+  assert.match(warned(unknown), /made no DAX tool call in any question: either it answered without querying a model/);
+  assert.doesNotMatch(warned(unknown), /although it has semantic models/);
 
   const noOperations = makeWorld({ touched: [] });
   assert.equal((await run(noOperations)).exitCode, 0, warned(noOperations));

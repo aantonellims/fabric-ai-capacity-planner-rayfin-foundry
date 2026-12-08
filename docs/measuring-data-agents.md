@@ -146,7 +146,8 @@ Step 4 of the app can load this file, and use the measured cost of the agent's q
 | --- | --- |
 | *more than the budget of 30 (--max-questions)* | Cut the file, or raise `--max-questions` on purpose (at most 100): every question spends capacity. |
 | *the semantic model ... is not in --allowed-models* | The agent uses a model that you did not allow. Add it only if the measurement should read it. |
-| *cannot be checked before a question is sent* | The tool cannot read the agent's definition (it needs the right to edit the agent). Ask someone who can, or use `--allow-all-models` if you know which models the agent uses. |
+| *cannot be checked before a question is sent* | The tool cannot read the agent's definition (it needs the right to edit the agent), or cannot read one of its data sources from it. Ask someone who can edit the agent, or use `--allow-all-models` if you know which models the agent uses. |
+| *The agent has no published stage* | `--stage published` was given for an agent that was never published: ask the draft with `--stage draft`, or publish the agent. |
 | *the newest event ... is N minutes old* | The accelerator is not receiving events. Open its Eventstream and check that its destination is **Running**, not Failed. |
 | *holds no event of the capacity ...* | The accelerator does not monitor the capacity of the agent (or of a model). |
 | *the clock of this computer is N seconds ahead of / behind* | Set the time right (automatic time) and run again. |

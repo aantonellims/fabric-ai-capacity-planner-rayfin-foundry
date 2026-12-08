@@ -276,19 +276,24 @@ export function createRoute({ fetch: request = fetch, token, sleep = wait, now =
     // A definition whose parts are not the ones this tool knows would otherwise read as an agent with no model, and an allow-list would pass it: unknown is not empty.
     const paths = parts.map((part) => (isObject(part) && typeof part.path === 'string' ? part.path : ''));
     if (!paths.some((path) => path.startsWith('Files/Config/'))) return { ok: false, reason: 'The definition of the agent is not in the form this tool reads (parts under Files/Config/).' };
-    if (!paths.some((path) => path.startsWith(`Files/Config/${stage}/`))) return { ok: false, reason: `The definition of the agent has no ${stage} stage.` };
+    if (!paths.some((path) => path.startsWith(`Files/Config/${stage}/`))) return { ok: false, kind: 'no-stage', reason: `The definition of the agent has no ${stage} stage.` };
 
     const semanticModels = [];
     let otherSources = 0;
+    const unreadableSource = { ok: false, reason: 'A data source of the agent could not be read from its definition.' };
     for (const part of parts) {
-      if (!isObject(part) || typeof part.path !== 'string' || part.payloadType !== 'InlineBase64') continue;
+      if (!isObject(part) || typeof part.path !== 'string') continue;
       const match = /^Files\/Config\/(draft|published)\/[^/]+\/datasource\.json$/.exec(part.path);
       if (!match || match[1] !== stage) continue;
+      // A data source that cannot be read is not a data source that is not there: with an allow-list, the models behind it would pass unseen.
+      if (part.payloadType !== 'InlineBase64') return unreadableSource;
       let source = null;
-      try { source = JSON.parse(Buffer.from(String(part.payload), 'base64').toString('utf8')); } catch { source = null; }
-      const isModel = isObject(source) && /^semantic[_ -]?model$/i.test(String(source.type)) && GUID.test(String(source.artifactId)) && GUID.test(String(source.workspaceId));
-      if (isModel) semanticModels.push({ id: lower(source.artifactId), workspaceId: lower(source.workspaceId) });
-      else otherSources += 1;
+      try { source = JSON.parse(Buffer.from(String(part.payload), 'base64').toString('utf8')); } catch { return unreadableSource; }
+      if (!isObject(source)) return unreadableSource;
+      if (/^semantic[_ -]?model$/i.test(String(source.type))) {
+        if (!GUID.test(String(source.artifactId)) || !GUID.test(String(source.workspaceId))) return unreadableSource;
+        semanticModels.push({ id: lower(source.artifactId), workspaceId: lower(source.workspaceId) });
+      } else otherSources += 1;
     }
     return { ok: true, semanticModels, otherSources };
   }

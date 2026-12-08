@@ -90,6 +90,8 @@ async function execute(options, io) {
   const allowed = options.allowAllModels ? null : new Set(options.allowedModels.split(',').map(lower));
 
   const sources = await route.dataSources({ workspaceId: workspace.id, agentId: agent.id, stage: options.stage });
+  // A stage that the agent does not have cannot be asked, whatever is allowed: the remedy is the other stage, not another option.
+  if (!sources.ok && sources.kind === 'no-stage') throw refuse(`The agent has no ${options.stage} stage (${sources.reason}).`, `Ask the ${options.stage === 'published' ? 'draft with --stage draft, or publish the agent' : 'published version with --stage published'}.`);
   let declared = [];
   if (sources.ok) {
     declared = sources.semanticModels;
@@ -136,6 +138,7 @@ async function execute(options, io) {
       throw refuse(
         `The accelerator holds no event of the capacity ${need.id} (${need.what}) in the last 24 hours (it holds events of ${plural(held.capacities.length, 'capacity', 'capacities')}), so a measurement would find no rows.`,
         'Check that the accelerator monitors that capacity and that its Eventstream is Running.',
+        'If it does, the capacity itself may have had no operation for that long (a quiet capacity reports nothing, and cannot be told from one that is not monitored): ask the agent a question by hand, wait a minute, and run the command again.',
       );
     }
     const age = held.serverNowMs - entry.newestMs;
@@ -319,8 +322,8 @@ async function execute(options, io) {
   // Zeros that are not findings: the names this tool looks for (the agent's DAX tool call, the Query operation) may have changed, and then every question reads zero.
   const toolCalls = included.reduce((sum, entry) => sum + entry.toolCalls, 0);
   const daxQueries = included.reduce((sum, entry) => sum + entry.daxQueries, 0);
-  if (declared.length > 0 && toolCalls === 0) {
-    warn('The agent made no DAX tool call in any question, although it has semantic models: either it answered without querying them, or the name of the tool call that this tool counts (askPBI.tool.execute) has changed. The DAX figures are zero because nothing was seen, not because the queries cost nothing.');
+  if ((declared.length > 0 || !sources.ok) && toolCalls === 0) {
+    warn(`The agent made no DAX tool call in any question${declared.length > 0 ? ', although it has semantic models' : ''}: either it answered without querying a model, or the name of the tool call that this tool counts (askPBI.tool.execute) has changed. The DAX figures are zero because nothing was seen, not because the queries cost nothing.`);
   } else if (toolCalls > 0 && daxQueries === 0) {
     warn(`The agent made ${plural(toolCalls, 'DAX tool call', 'DAX tool calls')} but no Query operation was found on its models in the accelerator. Queries under about 16 ms leave none; if that is not the reason, the models may be on a capacity the accelerator does not report, or the name of the operation has changed. The DAX figures are zero because nothing was found, not because the queries cost nothing.`);
   }

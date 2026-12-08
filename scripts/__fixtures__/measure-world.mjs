@@ -59,6 +59,7 @@ export function makeWorld(config = {}) {
     async resolveAgent() { call('resolveAgent'); return { id: IDS.agent, name: 'Sales agent' }; },
     async dataSources() {
       call('dataSources');
+      if (c.definition === 'no-stage') return { ok: false, kind: 'no-stage', reason: 'The definition of the agent has no published stage.' };
       if (c.definition !== 'ok') return { ok: false, reason: c.definitionReason };
       return { ok: true, semanticModels: c.declared.map((id) => ({ id, workspaceId: c.modelsWorkspace })), otherSources: c.otherSources };
     },
