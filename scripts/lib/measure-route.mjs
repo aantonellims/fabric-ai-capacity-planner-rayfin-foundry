@@ -333,10 +333,12 @@ export function createRoute({ fetch: request = fetch, token, sleep = wait, now =
   // question can be asked; any other trouble fails this question only.
   async function ask({ base, question, stage, signal }) {
     const abort = limited(signal, ASK_TIMEOUT_MS);
+    // The headers come first: when the sign-in fails here, nothing has been sent.
+    const headers = await answerHeaders(stage);
     let response;
     try {
       // The model name is the one the SDK sends; the agent answers with its own.
-      response = await request(`${base}/responses?api-version=${API_VERSION}`, { method: 'POST', headers: await answerHeaders(stage), body: JSON.stringify({ model: 'gpt-5.1', input: question }), signal: abort });
+      response = await request(`${base}/responses?api-version=${API_VERSION}`, { method: 'POST', headers, body: JSON.stringify({ model: 'gpt-5.1', input: question }), signal: abort });
     } catch (error) {
       return failure(null, `The route gave no answer (${dropped(error)}).`);
     }
