@@ -11,6 +11,7 @@
 import { THIN_DAYS } from '@/lib/advisor/baseline/days';
 import { DEFAULT_SOURCE, sourceName } from '@/lib/advisor/baseline/sources';
 import type { BaselineSourceId } from '@/lib/advisor/baseline/types';
+import { formatPrecision } from '@/lib/planner/format';
 
 import type { CostBasis } from './history';
 
@@ -76,6 +77,12 @@ export type LoadEvidence =
       windowDays: number;
       /** The days of the reading the plan is made from, when the admin chose them: how many, and in words. */
       days?: { used: number; label: string };
+      /**
+       * The readings above 500% of the capacity in the days the plan uses (what a paused capacity is billed for the
+       * consumption it still held), what share of those days' consumption they hold, whether that share is material,
+       * and whether the baseline keeps their consumption (`kept`) or leaves them out. Absent when there are none.
+       */
+      spikes?: { count: number; sharePct: number; material: boolean; kept: boolean };
     }
   | { kind: 'new' }
   | { kind: 'manual' };
@@ -122,6 +129,9 @@ const SOURCE_NAME = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+/** The share of the days' consumption that spikes hold, as the app writes it: a tenth below 10%, whole above. */
+const shareOf = (pct: number) => formatPrecision(pct);
+
 function loadFactor(load: LoadEvidence): FactorBase {
   const label = 'Existing load';
   if (load.kind === 'new') {
@@ -135,11 +145,20 @@ function loadFactor(load: LoadEvidence): FactorBase {
   if (load.windowDays < MIN_LOAD_DAYS) problems.push(`it covers only ${plural(load.windowDays, 'day', 'days')}`);
   if (load.days && load.days.used < THIN_DAYS) problems.push(`it rests on only ${plural(load.days.used, 'day', 'days')}`);
   if (load.sparse) problems.push('it has gaps');
+  const { spikes } = load;
+  const understated = spikes !== undefined && spikes.material && !spikes.kept;
+  if (spikes && understated) {
+    problems.push(`its ${plural(spikes.count, 'spike', 'spikes')} (readings above 500% of the capacity) ${spikes.count === 1 ? 'holds' : 'hold'} ${shareOf(spikes.sharePct)} of the days’ consumption, which the baseline leaves out`);
+  }
+  const keeps =
+    spikes && spikes.material && spikes.kept
+      ? ` The baseline keeps the consumption of its ${plural(spikes.count, 'spike', 'spikes')} (${shareOf(spikes.sharePct)} of the days’ consumption), spread evenly over the 24 hours of the day each was read in: an assumption.`
+      : '';
   return {
     key: 'load',
     label,
     state: problems.length === 0 ? 'good' : 'fair',
-    text: `Read from ${SOURCE_NAME[load.source]} over ${plural(load.windowDays, 'day', 'days')}${load.days ? `, of which the plan uses ${load.days.label}` : ''}${problems.length > 0 ? `, but ${problems.join(' and ')}` : ''}.`,
+    text: `Read from ${SOURCE_NAME[load.source]} over ${plural(load.windowDays, 'day', 'days')}${load.days ? `, of which the plan uses ${load.days.label}` : ''}${problems.length > 0 ? `, but ${problems.join(' and ')}` : ''}.${keeps}`,
   };
 }
 
@@ -338,6 +357,17 @@ export function probeScore(quality: ProbeQuality): number {
   return 40 + 45 * (0.3 * count + 0.3 * steady + 0.3 * spread + 0.1 * mix);
 }
 
+/**
+ * A load whose spikes are left out is understated by their share s of what the capacity consumed: too low by s / (1 - s).
+ * Each point of that share costs half a point of the load's raw score, up to 30 (the share beyond 60% changes nothing
+ * more), so a load missing most of its consumption is at best fair, never good. A baseline that keeps the consumption holds
+ * all of it, but rests on where it is placed (an even spread over the 24 hours of the day each spike was read in), which an
+ * assumption costs 10.
+ */
+const SPIKE_PENALTY_PER_POINT = 0.5;
+const SPIKE_PENALTY_CAP = 30;
+const KEPT_SPIKES_PENALTY = 10;
+
 function rawLoad(load: LoadEvidence): number {
   if (load.kind === 'new') return 90;
   if (load.kind === 'manual') return 25;
@@ -346,6 +376,7 @@ function rawLoad(load: LoadEvidence): number {
   if (load.windowDays < MIN_LOAD_DAYS) raw -= Math.min(25, (MIN_LOAD_DAYS - load.windowDays) * 4);
   if (load.days && load.days.used < THIN_DAYS) raw -= Math.min(20, (THIN_DAYS - load.days.used) * 5);
   if (load.sparse) raw -= 10;
+  if (load.spikes?.material) raw -= load.spikes.kept ? KEPT_SPIKES_PENALTY : Math.min(SPIKE_PENALTY_CAP, load.spikes.sharePct * SPIKE_PENALTY_PER_POINT);
   return raw;
 }
 
@@ -445,6 +476,8 @@ export function confidenceOf(input: ConfidenceInput): Confidence {
       input.load.source === 'fuam'
         ? 'Refresh FUAM (run its Load_Capacity_Metrics_E2E pipeline) and read the load again.'
         : 'Refresh the Capacity Metrics model and read the load again.';
+  } else if (input.load.kind === 'read' && input.load.spikes?.material && !input.load.spikes.kept) {
+    next = `Keep the consumption of the spikes the baseline leaves out (step 2): they hold ${shareOf(input.load.spikes.sharePct)} of the days’ consumption.`;
   } else if (input.agent.kind === 'excluded') {
     next = 'If your questions go through a Fabric data agent, count its cost too (step 4): its tokens are billed to the capacity as well.';
   } else if (input.agent.kind === 'none') {
@@ -550,6 +583,9 @@ export function raiseOptions(confidence: Confidence, plan: ScoredPlan): RaiseOpt
 
   if (input.load.kind === 'manual') add('Read the load from FUAM instead of typing it.', { load: { kind: 'read', source: 'fuam', stale: false, sparse: false, windowDays: 14 } });
   if (input.load.kind === 'read' && input.load.stale) add('Refresh the source and read the load again.', { load: { ...input.load, stale: false } });
+  if (input.load.kind === 'read' && input.load.spikes?.material && !input.load.spikes.kept) {
+    add('Keep the consumption of the spikes the baseline leaves out (step 2): a baseline that holds all of what the capacity consumed.', { load: { ...input.load, spikes: { ...input.load.spikes, kept: true } } });
+  }
   if (input.load.kind === 'read' && input.load.days && input.load.days.used < THIN_DAYS) add('Plan with more days of the history (step 2).', { load: { ...input.load, days: { ...input.load.days, used: THIN_DAYS } } });
 
   const dax = input.dax;

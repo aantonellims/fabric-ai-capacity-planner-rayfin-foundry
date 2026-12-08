@@ -12,7 +12,7 @@
  */
 import type { BaselineSource, CapacityBaseline, EvidenceLevel } from '@/lib/advisor/contracts';
 import type { LoadSource } from '@/lib/advisor/tools';
-import type { BaselinePreset } from '@/lib/planner/types';
+import type { BaselinePreset, SpikeReport } from '@/lib/planner/types';
 
 import type { AgentEvidence, DaxEvidence, LoadEvidence, ProbeQuality } from './confidence';
 import { costFor, daxUsable, type Calibration, type CostBasis } from './history';
@@ -80,6 +80,8 @@ export interface EvidenceInput {
   imported: ImportedLoad | null;
   /** The days of the flow's own reading the plan is made from, when the admin chose them. */
   loadDays?: { used: number; label: string } | null;
+  /** The readings above 500% of the capacity in the days the load was made from, as the plan's baseline carries them: null or absent when there are none. */
+  baselineSpikes?: SpikeReport | null;
   /** How much evidence the cost per question has, as the advisor tracks it. */
   evidence: EvidenceLevel;
   /** The advisor wrote that evidence (probes, or a patch the admin approved), not the flow. */
@@ -144,6 +146,9 @@ function agentEvidenceOf(input: EvidenceInput): AgentEvidence {
 
 export function evidenceFor(input: EvidenceInput): { load: LoadEvidence; agent: AgentEvidence; dax: DaxEvidence; rlsExtraPct: number } {
   const { evidence, models } = input;
+  const spikes = input.baselineSpikes
+    ? { spikes: { count: input.baselineSpikes.count, sharePct: input.baselineSpikes.sharePct, material: input.baselineSpikes.material, kept: input.baselineSpikes.mode === 'kept' } }
+    : {};
 
   let load: LoadEvidence;
   if (input.baselinePreset === 'none') load = { kind: 'new' };
@@ -155,6 +160,7 @@ export function evidenceFor(input: EvidenceInput): { load: LoadEvidence; agent: 
       stale: input.imported.stale,
       sparse: input.imported.sparse,
       windowDays: input.imported.windowDays,
+      ...spikes,
     };
   } else {
     load = {
@@ -164,6 +170,7 @@ export function evidenceFor(input: EvidenceInput): { load: LoadEvidence; agent: 
       sparse: input.loadBaseline?.quality.flags.includes('sparse') ?? false,
       windowDays: input.loadBaseline?.window.days ?? 14,
       ...(input.loadDays ? { days: input.loadDays } : {}),
+      ...spikes,
     };
   }
 

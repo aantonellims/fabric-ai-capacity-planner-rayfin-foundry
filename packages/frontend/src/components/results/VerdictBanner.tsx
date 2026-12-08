@@ -8,6 +8,7 @@ import {
   explainAddedAverage,
   explainAddedPeak,
   explainAgentShare,
+  explainBorderline,
   explainConfidence,
   explainFreeToday,
   explainMeter,
@@ -18,12 +19,14 @@ import {
 import type { Explanation } from '@/lib/explain/types';
 import { explainPolicyField } from '@/lib/explain/usage';
 import { scoreConfidence, type Confidence, type ConfidenceLevel } from '@/lib/flow/confidence';
+import { describeBorderline } from '@/lib/planner/borderline';
 import { formatCu, formatInt, formatPct } from '@/lib/planner/format';
 import type { PlanResult } from '@/lib/planner/plan';
 import { dailyQuestions } from '@/lib/planner/scenario';
 import type { Scenario, Verdict } from '@/lib/planner/types';
 
 import { Meter } from './Meter';
+import { BaselineNote } from './BaselineNote';
 
 const CONFIDENCE: Record<PlanResult['confidence'], { label: string; tone: Tone }> = {
   starter: { label: 'Not calibrated', tone: 'warning' },
@@ -211,6 +214,20 @@ export function VerdictBanner({
                 </>
               ) : null}
             </p>
+            {plan.borderline ? (
+              <p data-explains="" className="rounded-lg bg-warning/10 px-300 py-200 text-200 leading-300 text-foreground">
+                <strong className="font-semibold">Borderline.</strong> {describeBorderline(plan.borderline, scenario.policy.percentile)}{' '}
+                <InfoTip tip={explainBorderline(plan.borderline, plan.runs, scenario)} label="why this is borderline" />
+              </p>
+            ) : null}
+            {scenario.baseline.spikes && (scenario.baseline.spikes.material || scenario.baseline.spikes.mode === 'kept') ? (
+              <p
+                data-explains=""
+                className={`rounded-lg px-300 py-200 text-200 leading-300 text-foreground ${scenario.baseline.spikes.mode === 'kept' ? 'bg-accent' : 'bg-warning/10'}`}
+              >
+                <strong className="font-semibold">Existing load.</strong> <BaselineNote spikes={scenario.baseline.spikes} sku={scenario.baseline.currentSku} />
+              </p>
+            ) : null}
             <p data-explains="" className="text-200 leading-300 text-muted-foreground">
               {plan.aiMarginPct > 0
                 ? `Sized with a ${formatPct(plan.aiMarginPct)} margin on the AI’s CU-seconds, so each AI figure includes it.`

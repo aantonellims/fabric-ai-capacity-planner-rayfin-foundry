@@ -5,6 +5,7 @@ import { FailureNotice, RetryButton, WaitingFor } from '@/components/flow/FlowCa
 import { FuamRefreshLink } from '@/components/flow/FuamRefreshLink';
 import { ChartLegend, HourlyChart, QualityChips } from '@/components/inputs/LoadView';
 import { DayPicker } from '@/components/flow/DayPicker';
+import { SpikeChoice } from '@/components/flow/SpikeChoice';
 import { Button, Segmented, SelectField } from '@/components/ui';
 import type { FlowApi } from '@/hooks/use-flow';
 import { sourceName, type BaselineSourceId } from '@/lib/advisor/baseline';
@@ -216,6 +217,8 @@ export function CapacityStep({
               onChange={flow.setDayChoice}
             />
           ) : null}
+
+          {flow.profile?.selectable ? <SpikeChoice spikes={flow.profile.spikes} choice={flow.dayChoice} sku={load.baseline.currentSku} onChange={flow.setDayChoice} /> : null}
 
           {single ? null : (
             <div data-explains="" className="flex flex-col gap-100">

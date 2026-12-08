@@ -1,7 +1,8 @@
 import type { BaselineQuality, BaselineToolResult, CapacityBaseline } from '@/lib/advisor/contracts';
+import { formatPrecision } from '@/lib/planner/format';
 import type { Baseline } from '@/lib/planner/types';
 
-import { dateLabel, loadProfile, type DayChoice, type LoadProfile } from './days';
+import { dateLabel, loadProfile, readingSpikes, type DayChoice, type LoadProfile, type SpikeReport } from './days';
 import type { BaselineFetchResult } from './types';
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
@@ -11,13 +12,16 @@ export type BaselineMode = 'busy' | 'typical';
 /**
  * The planner's existing load from a read baseline. `busy` uses the hourly 95th percentile across days
  * (a cautious plan), `typical` the hourly average. `choice` limits both to the days the admin chose, when the
- * reading holds the hours of each day: one day as it was gives its own hours either way. Growth is left at zero:
- * it is a planning assumption.
+ * reading holds the hours of each day: one day as it was gives its own hours either way. With `choice.spikes` set to
+ * 'kept', the consumption of the readings above 500% is in the hours (see `loadProfile`). When the days hold such
+ * readings, the baseline says how many, what they hold and which baseline it is. Growth is left at zero: it is a
+ * planning assumption.
  */
 export function toPlannerBaseline(b: CapacityBaseline, mode: BaselineMode = 'busy', choice?: DayChoice): Baseline {
   const profile = choice === undefined ? null : loadProfile(b, choice);
   const hourly = profile ? (mode === 'busy' ? profile.p95 : profile.avg) : mode === 'busy' ? b.hourlyP95Pct : b.hourlyAvgPct;
   const hourlyPct = hourly.map((value) => Math.min(Math.max(round1(value), 0), 1000));
+  const spikes = profile ? profile.spikes : readingSpikes(b);
   return {
     currentSku: b.currentSku,
     preset: 'custom',
@@ -25,6 +29,7 @@ export function toPlannerBaseline(b: CapacityBaseline, mode: BaselineMode = 'bus
     peakPct: Math.max(...hourlyPct),
     hourlyPct,
     ...(profile?.selectable && profile.backgroundSharePct ? { backgroundSharePct: profile.backgroundSharePct } : {}),
+    ...(spikes && spikes.count > 0 ? { spikes } : {}),
     growthPct: 0,
   };
 }
@@ -44,8 +49,28 @@ function sentence(clauses: string[]): string {
   return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
-/** One plain sentence about what limits the reading, or null when there is nothing to say. */
-export function baselineCaveat(quality: BaselineQuality, currentSku: string): string | null {
+/** What a reading above 500% is, in the sentence about the limits of a reading: how many, in which days, what they hold, and what the baseline does with them. */
+function spikeClause(quality: BaselineQuality, spikes: SpikeReport | null | undefined): string | null {
+  const noun = (n: number) => `pause or resume ${n === 1 ? 'spike' : 'spikes'}`;
+  if (!spikes) {
+    const n = quality.outliersExcluded;
+    return n > 0 ? `${n} ${noun(n)} ${n === 1 ? 'was' : 'were'} left out` : null;
+  }
+  if (spikes.count === 0) {
+    const n = quality.outliersExcluded;
+    return n > 0 ? `${n} ${noun(n)} in the reading ${n === 1 ? 'was' : 'were'} left out, none of them in the days these figures are of` : null;
+  }
+  const n = spikes.count;
+  const held = `${n} ${noun(n)}, holding ${formatPrecision(spikes.sharePct)} of the consumption of the days these figures are of,`;
+  if (spikes.mode === 'kept') return `${held} ${n === 1 ? 'is' : 'are'} counted: spread over the 24 hours of the day each was read in`;
+  return `${held} ${n === 1 ? 'was' : 'were'} left out${spikes.material ? ', so the existing load is understated (step 2 can keep that consumption)' : ''}`;
+}
+
+/**
+ * One plain sentence about what limits the reading, or null when there is nothing to say. `spikes` are the readings above
+ * 500% of the days the figures are of: without it, the count of the reading is said.
+ */
+export function baselineCaveat(quality: BaselineQuality, currentSku: string, spikes?: SpikeReport | null): string | null {
   const clauses: string[] = [];
   if (quality.flags.includes('no-data')) clauses.push('no readings were found for this period');
   if (quality.stale && quality.ageHours !== null) clauses.push(`data is ${describeAge(quality.ageHours)} old`);
@@ -55,10 +80,8 @@ export function baselineCaveat(quality: BaselineQuality, currentSku: string): st
   if (quality.flags.includes('sku-changed')) {
     clauses.push(`the capacity changed size, so readings were converted to ${currentSku}`);
   }
-  if (quality.outliersExcluded > 0) {
-    const n = quality.outliersExcluded;
-    clauses.push(`${n} pause or resume ${n === 1 ? 'spike was' : 'spikes were'} left out`);
-  }
+  const spike = spikeClause(quality, spikes);
+  if (spike !== null) clauses.push(spike);
   if (quality.throttledMinutes > 0) {
     const rejected = quality.rejectedMinutes ?? 0;
     clauses.push(
@@ -83,6 +106,7 @@ export function toBaselineToolResult(r: BaselineFetchResult, choice?: DayChoice)
   const p95 = chosen?.p95 ?? b.hourlyP95Pct;
   const busiestHour = p95.reduce((best, value, hour, all) => (value > all[best] ? hour : best), 0);
   const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
+  const spikes = chosen ? chosen.spikes : readingSpikes(b);
   return {
     ok: true,
     source: b.source,
@@ -94,8 +118,11 @@ export function toBaselineToolResult(r: BaselineFetchResult, choice?: DayChoice)
     peakPct: round1(chosen ? Math.max(...chosen.p95) : b.summary.peakPct),
     busiestHour,
     ...(chosen ? { daysUsed: chosen.label } : {}),
+    ...(spikes && spikes.count > 0
+      ? { spikes: { count: spikes.count, sharePct: spikes.sharePct, material: spikes.material, baseline: spikes.mode, addedPct: spikes.addedPct } }
+      : {}),
     quality: b.quality,
-    caveat: [baselineCaveat(b.quality, b.currentSku), chosen ? movedDays(chosen) : null].filter((text): text is string => text !== null).join(' ') || null,
+    caveat: [baselineCaveat(b.quality, b.currentSku, spikes), chosen ? movedDays(chosen) : null].filter((text): text is string => text !== null).join(' ') || null,
   };
 }
 

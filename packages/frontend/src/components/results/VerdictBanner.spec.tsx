@@ -118,3 +118,33 @@ describe('the note beside the data agent share', () => {
     expect(screen.getByText('The data agent cost is not measured on real questions: confirm this split with a pilot.')).toBeInTheDocument();
   });
 });
+
+describe('a borderline recommendation', () => {
+  const edge = { sku: 'F128', planningPeakPct: 78.2, ceilingPct: 80, errorPts: 2.4, withinPts: 4.8, saferSku: 'F256', saferPeakPct: 39.1 };
+  const renderWith = (changed: typeof plan) =>
+    render(<VerdictBanner scenario={scenario} plan={changed} pending={false} confidence={confidenceWith({ kind: 'history', requests: 205, agents: 4, thin: false })} onCalibrate={() => undefined} />);
+
+  it('says so, with the size, the ceiling, the error of the forecast and the next size up as the safer choice', () => {
+    renderWith({ ...plan, borderline: edge });
+    const note = screen.getByText(/The P95 peak on F128 is 78\.2%/);
+    expect(note).toHaveTextContent('Borderline.');
+    expect(note).toHaveTextContent('within 4.8 points of your 80% ceiling');
+    expect(note).toHaveTextContent('about 2.4 points between two forecasts of the same plan');
+    expect(note).toHaveTextContent('F256 is the safer choice (P95 peak 39.1%).');
+  });
+
+  it('explains where the error comes from, from the “i” beside it', () => {
+    renderWith({ ...plan, borderline: edge });
+    expect(screen.getByRole('button', { name: /why this is borderline/i })).toBeInTheDocument();
+  });
+
+  it('says nothing of it for a recommendation with room', () => {
+    renderWith({ ...plan, borderline: null });
+    expect(screen.queryByText(/Borderline/)).toBeNull();
+  });
+
+  it('says that there is no larger capacity when the recommendation is the largest', () => {
+    renderWith({ ...plan, borderline: { ...edge, sku: 'F2048', saferSku: null, saferPeakPct: null } });
+    expect(screen.getByText(/The P95 peak on F2048/)).toHaveTextContent('There is no larger capacity to name than F2048.');
+  });
+});
