@@ -317,7 +317,7 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
     // are kept with the measurement they make (a file's, which is its questions): without it the figure is a number.
     const questions = normalizeAgentSamples(value.agentSamples, agentCuSeconds);
     const agentBasis = normalizeAgentBasis(value.agentBasis, agentCuSeconds, questions);
-    const agentSamples = agentBasis?.entry === 'file' ? questions : undefined;
+    const agentSamples = agentBasis?.kind === 'measured' && agentBasis.entry === 'file' ? questions : undefined;
     return {
       kind: 'parametric',
       id,

@@ -67,7 +67,35 @@ export interface AgentMeasured {
   dax?: { meanQueriesPerQuestion: number; queriesPerQuestion: number; daxCuMedian: number; daxCuP95: number };
 }
 
-export type AgentBasis = AgentMeasured;
+export type AgentBasis = AgentMeasured | AgentRows | AgentTokens;
+
+/**
+ * The cost of a question taken from the data agents this capacity already runs: what a billing row of theirs cost on average
+ * (the source counts rows of 60 seconds of an `AI Query`, not questions) times the billing rows the admin says a question
+ * of the agent they plan leaves. Those are other agents than the one planned.
+ */
+export interface AgentRows {
+  kind: 'rows';
+  /** The figure it gave: the rows per question times the cost of a row. */
+  cuSeconds: number;
+  /** The billing rows a question leaves, as the admin typed them (or worked out from the questions those rows were for). */
+  rowsPerQuestion: number;
+  /** The mean CU seconds of one billing row of those agents, over the days read. */
+  perRowCuSeconds: number;
+  /** The billing rows, and the agents they are from, over `days` days: what the mean is over. */
+  rows: number;
+  agents: number;
+  days: number;
+}
+
+/** The cost of a question worked out from the tokens it uses at the published rates: a basis that understates the cost. */
+export interface AgentTokens {
+  kind: 'tokens';
+  cuSeconds: number;
+  inputTokens: number;
+  cachedSharePct: number;
+  outputTokens: number;
+}
 
 /** One measured question from a pilot run. */
 export interface QuestionSample {

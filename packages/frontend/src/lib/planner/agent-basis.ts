@@ -8,7 +8,7 @@ import { LIMITS } from './constants';
 import { daxMean } from './dax-cost';
 import { formatInt, formatPct, formatQueryCu } from './format';
 import { cleanLabel, measuredDayText, precisionPctOf } from './measurement';
-import type { AgentBasis, AgentMeasured, CostProfile, ParametricProfile } from './types';
+import type { AgentBasis, AgentMeasured, AgentRows, CostProfile, ParametricProfile } from './types';
 
 /** The plan holds the agent's cost per question to within half a CU-second of a basis' figure: a figure that near is the basis'. */
 export const AGENT_FIGURE_TOLERANCE = 0.5;
@@ -32,6 +32,37 @@ export function agentBasisOf(profile: CostProfile | undefined): AgentBasis | nul
 export function measuredAgentOf(profile: CostProfile | undefined): AgentMeasured | null {
   const basis = agentBasisOf(profile);
   return basis?.kind === 'measured' ? basis : null;
+}
+
+/** The billing rows of the data agents a capacity already runs, which a per-row figure is the mean of. */
+export interface AgentRowsSource {
+  perRowCuSeconds: number;
+  rows: number;
+  agents: number;
+  days: number;
+}
+
+/** What the history of a capacity holds for its data agents. The figure is a cost per billing row (one `AI Query` operation): never per question. */
+export function agentRowsSource(
+  summary: { requests: number; agents: number; cuSeconds: number | null; sufficiency: string },
+  days: number
+): AgentRowsSource | null {
+  if (summary.sufficiency === 'none' || summary.cuSeconds === null || !(summary.cuSeconds > 0) || !(summary.requests > 0)) return null;
+  return { perRowCuSeconds: summary.cuSeconds, rows: summary.requests, agents: summary.agents, days };
+}
+
+/**
+ * The cost of a question of the agent the admin plans, from the billing rows of other agents: the rows a question leaves times
+ * what a row cost, or, when only the questions those agents answered were typed, their total over those questions. Nothing typed,
+ * nothing returned: no source the planner reads counts questions, so the rows per question are the admin's to say.
+ */
+export function agentFromRows(source: AgentRowsSource, typed: { rowsPerQuestion?: number; questions?: number }): { cuSeconds: number; basis: AgentRows } | null {
+  const { rowsPerQuestion, questions } = typed;
+  const perQuestion = rowsPerQuestion !== undefined && rowsPerQuestion > 0 ? rowsPerQuestion : questions !== undefined && questions > 0 ? source.rows / questions : null;
+  if (perQuestion === null || !Number.isFinite(perQuestion) || perQuestion > 1000) return null;
+  const cuSeconds = Math.max(1, Math.round(perQuestion * source.perRowCuSeconds));
+  if (cuSeconds > 1e7) return null;
+  return { cuSeconds, basis: { kind: 'rows', cuSeconds, rowsPerQuestion: perQuestion, ...source } };
 }
 
 /**
@@ -144,13 +175,35 @@ function isPlausibleDay(value: unknown): value is string {
   return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value) && time <= Date.now() + DAY_MS;
 }
 
+function rowsBasis(value: Record<string, unknown>, agentCuSeconds: number): AgentBasis | undefined {
+  const { cuSeconds, rowsPerQuestion, perRowCuSeconds, rows, agents, days } = value;
+  if (!isNum(cuSeconds) || cuSeconds <= 0 || cuSeconds > 1e7 || !near(cuSeconds, agentCuSeconds)) return undefined;
+  if (!isNum(rowsPerQuestion) || rowsPerQuestion <= 0 || rowsPerQuestion > 1000) return undefined;
+  if (!isNum(perRowCuSeconds) || perRowCuSeconds <= 0 || perRowCuSeconds > 1e7) return undefined;
+  if (!isNum(rows) || !Number.isInteger(rows) || rows < 1 || rows > 1e9) return undefined;
+  if (!isNum(agents) || !Number.isInteger(agents) || agents < 1 || agents > 1e6) return undefined;
+  if (!isNum(days) || !Number.isInteger(days) || days < 1 || days > 366) return undefined;
+  return { kind: 'rows', cuSeconds, rowsPerQuestion, perRowCuSeconds, rows, agents, days };
+}
+
+function tokensBasis(value: Record<string, unknown>, agentCuSeconds: number): AgentBasis | undefined {
+  const { cuSeconds, inputTokens, cachedSharePct, outputTokens } = value;
+  if (!isNum(cuSeconds) || cuSeconds <= 0 || cuSeconds > 1e7 || !near(cuSeconds, agentCuSeconds)) return undefined;
+  if (!isNum(inputTokens) || inputTokens < 0 || inputTokens > 5e6 || !isNum(outputTokens) || outputTokens < 0 || outputTokens > 5e6) return undefined;
+  if (!isNum(cachedSharePct) || cachedSharePct < 0 || cachedSharePct > 100) return undefined;
+  return { kind: 'tokens', cuSeconds, inputTokens, cachedSharePct, outputTokens };
+}
+
 /**
  * The basis a profile of a scenario file names, when it is a basis the planner knows and the figure still is the one it gave.
  * A measurement made of a file is its questions: it holds only when the questions are there, as many as it says, and then the
  * spread is theirs, not the file's claim. A typed figure has no questions and no spread. Never throws.
  */
 export function normalizeAgentBasis(value: unknown, agentCuSeconds: number, samples?: readonly number[]): AgentBasis | undefined {
-  if (!isRecord(value) || value.kind !== 'measured') return undefined;
+  if (!isRecord(value)) return undefined;
+  if (value.kind === 'rows') return rowsBasis(value, agentCuSeconds);
+  if (value.kind === 'tokens') return tokensBasis(value, agentCuSeconds);
+  if (value.kind !== 'measured') return undefined;
   const { entry, cuSeconds, questions, measuredOn, method, agentName, billingRows } = value;
   if (entry !== 'file' && entry !== 'typed') return undefined;
   if (method !== 'script' && method !== 'capacity-metrics' && method !== 'other') return undefined;

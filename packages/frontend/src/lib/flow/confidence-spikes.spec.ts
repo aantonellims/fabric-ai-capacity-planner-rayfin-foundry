@@ -7,7 +7,7 @@ import { confidenceOf, raiseOptions, scoreConfidence, type AgentEvidence, type D
  * consumption that the baseline leaves out, so the existing load, which every plan is built on, is understated. The
  * confidence in the load says so, and what keeping the consumption gives back.
  */
-const AGENT: AgentEvidence = { kind: 'history', requests: 205, agents: 4, thin: false };
+const AGENT: AgentEvidence = { kind: 'measured', entry: 'file', questions: 30, precisionPct: 12, ageDays: 0 };
 const DAX: DaxEvidence = { kind: 'history', queries: 156, thin: false, burst: false };
 type Spikes = { count: number; sharePct: number; material: boolean; kept: boolean };
 const read = (spikes?: Spikes): LoadEvidence => ({ kind: 'read', source: 'fuam', stale: false, sparse: false, windowDays: 14, ...(spikes ? { spikes } : {}) });

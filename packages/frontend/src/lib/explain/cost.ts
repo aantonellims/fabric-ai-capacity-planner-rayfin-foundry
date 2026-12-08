@@ -634,8 +634,10 @@ export function explainAgentCost(input: {
   days?: number;
   /** The measurement the figure rests on, when it does. */
   measured?: AgentMeasured | null;
+  /** The billing rows a question leaves, as the admin said, when the figure is worked out from the capacity's agents. */
+  rowsPerQuestion?: number;
 }): Explanation {
-  const { basis, cuSeconds, tokens, summary, days, measured } = input;
+  const { basis, cuSeconds, tokens, summary, days, measured, rowsPerQuestion } = input;
   if (basis === 'measured' && measured) {
     const when = `${plural(measured.questions, 'question', 'questions')}, ${measuredDayText(measured.measuredOn)}`;
     const steady = precisionSentence(measured.precisionPct);
@@ -658,7 +660,7 @@ export function explainAgentCost(input: {
       kind: 'input',
       what: 'Data agent cost per question',
       source: `Not set, and the planner does not guess it. Type the tokens a question uses (the three numbers below): they are priced at Microsoft’s published rates for a Fabric data agent, ${RATES}.`,
-      how: 'Until it is set the forecast stays a preview. Choose this capacity’s agents instead to use what they cost, or type the tokens a question uses (a pilot with real users shows them).',
+      how: 'Until it is set the forecast stays a preview. Type the tokens a question uses (a pilot with real users shows them), or choose this capacity’s agents and say how many billing rows a question leaves.',
       note: `Microsoft publishes the rates, not the tokens a question uses. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
@@ -672,13 +674,22 @@ export function explainAgentCost(input: {
       note: `Microsoft publishes the rates, not the tokens a question uses: the token counts are yours. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
-  if (basis === 'agents' && summary) {
+  if (basis === 'agents' && summary && rowsPerQuestion !== undefined && rowsPerQuestion > 0 && summary.cuSeconds !== null) {
     return {
-      kind: 'measured',
+      kind: 'calculated',
       what: 'Data agent cost per question',
-      source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days ?? 14, 'day', 'days')}, a background load.`,
-      how: `${plural(summary.requests, 'request', 'requests')} to ${plural(summary.agents, 'data agent', 'data agents')}: their CU-s in total ÷ ${formatInt(summary.requests)} requests = ${formatInt(cuSeconds)} CU-s.`,
-      note: `These are all the data agents of the capacity, not necessarily the ones you plan, so take it as a reference. Fewer than ${MIN_AGENT_REQUESTS} requests is too few to rely on.`,
+      source: `{Source}: the cost of a billing row (one ${AGENT_OPERATION} operation) of the data agents on this capacity over the last ${plural(days ?? 14, 'day', 'days')}, a background load. They are other agents than the one you plan.`,
+      how: `${formatInt(summary.requests)} billing rows of ${plural(summary.agents, 'data agent', 'data agents')}: their CU-s in total ÷ ${formatInt(summary.requests)} billing rows = ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row. A question of your agent leaves ${rowsPerQuestion.toLocaleString('en-US', { maximumFractionDigits: 2 })} billing rows (the number you gave): ${rowsPerQuestion.toLocaleString('en-US', { maximumFractionDigits: 2 })} × ${formatInt(Math.round(summary.cuSeconds))} = ${formatInt(cuSeconds)} CU-s.`,
+      note: `The cost of a billing row is not the cost of a question, and no source the planner reads counts questions: the rows a question leaves are yours to say. A different agent can cost twice or half as much. Fewer than ${MIN_AGENT_REQUESTS} billing rows is too few to rely on. ${MEASURE_ADVICE}`,
+    };
+  }
+  if (basis === 'agents') {
+    return {
+      kind: 'input',
+      what: 'Data agent cost per question',
+      source: `Not set. The data agents of this capacity give the cost of a billing row (one ${AGENT_OPERATION} operation), not of a question: one question can leave several rows.`,
+      how: 'Type how many billing rows a question of your agent leaves, or the questions those rows were for, and the cost of a question follows. Nothing is assumed: without it the forecast stays a preview.',
+      note: `${MEASURE_ADVICE}`,
     };
   }
   return {
@@ -735,7 +746,7 @@ export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Cal
     how: [
       `Tokens: the tokens below at the published rates = ${formatInt(tokensCuSeconds)} CU-s. ${TOKEN_BASIS_WARNING}`,
       summary && summary.cuSeconds !== null
-        ? `This capacity’s agents: ${plural(summary.requests, 'request', 'requests')} to ${plural(summary.agents, 'data agent', 'data agents')} over the last ${plural(days, 'day', 'days')}, ${formatInt(Math.round(summary.cuSeconds))} CU-s on average.`
+        ? `This capacity’s agents: ${plural(summary.requests, 'billing row', 'billing rows')} of ${plural(summary.agents, 'data agent', 'data agents')} over the last ${plural(days, 'day', 'days')}, ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row on average. That is the cost of a billing row, not of a question: you say how many rows a question leaves.`
         : null,
     ]
       .filter((line): line is string => line !== null)
@@ -744,14 +755,14 @@ export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Cal
   };
 }
 
-/** The line that gives the capacity's agents' average and their range. */
+/** The line that gives the cost of a billing row of the capacity's agents and its range. */
 export function explainAgentReference(summary: Calibration['agent'], days: number): Explanation {
   return {
     kind: 'measured',
     what: 'Data agents on this capacity',
-    source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days, 'day', 'days')}.`,
-    how: `${plural(summary.requests, 'request', 'requests')} from ${plural(summary.agents, 'data agent', 'data agents')}; the average is their CU-s in total ÷ ${formatInt(summary.requests)} requests${summary.cuSeconds === null ? '' : ` = ${formatInt(Math.round(summary.cuSeconds))} CU-s`}.${summary.range ? ` The range is the lowest and highest average among the agents with a few requests: ${formatInt(summary.range.min)} to ${formatInt(summary.range.max)} CU-s.` : ''}`,
-    note: 'One operation is counted as one question, which may not hold: a question can start several operations. These requests are also in the existing load read in step 2, for the days you pick there, so the forecast counts them in the load and then adds the AI you plan on top.',
+    source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days, 'day', 'days')}. Each is one billing row.`,
+    how: `${plural(summary.requests, 'billing row', 'billing rows')} of ${plural(summary.agents, 'data agent', 'data agents')}; the average is their CU-s in total ÷ ${formatInt(summary.requests)} billing rows${summary.cuSeconds === null ? '' : ` = ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row`}.${summary.range ? ` The range is the lowest and highest average among the agents with a few billing rows: ${formatInt(summary.range.min)} to ${formatInt(summary.range.max)} CU-s a row.` : ''}`,
+    note: 'A question can leave several billing rows, and no source the planner reads counts questions: this is the cost of a row, not of a question. These rows are also in the existing load read in step 2, for the days you pick there, so the forecast counts them in the load and then adds the AI you plan on top.',
   };
 }
 
@@ -760,8 +771,30 @@ export function explainAgentRow(agent: AgentUse, days: number): Explanation {
   return {
     kind: 'measured',
     what: agent.name,
-    source: `{Source}: the ${AGENT_OPERATION} operations of this agent over the last ${plural(days, 'day', 'days')}.`,
-    how: `${plural(agent.operations, 'request', 'requests')}; their ${totalText(agent.cuSeconds)} CU-s in total ÷ ${formatInt(agent.operations)} = ${agent.mean === null ? 'n/a' : formatInt(Math.round(agent.mean))} CU-s each.`,
+    source: `{Source}: the ${AGENT_OPERATION} operations of this agent over the last ${plural(days, 'day', 'days')}. Each is one billing row.`,
+    how: `${plural(agent.operations, 'billing row', 'billing rows')}; their ${totalText(agent.cuSeconds)} CU-s in total ÷ ${formatInt(agent.operations)} = ${agent.mean === null ? 'n/a' : formatInt(Math.round(agent.mean))} CU-s a billing row.`,
+  };
+}
+
+/** The billing rows a question leaves: the number the cost of a question is worked out from. */
+export function explainAgentRows(source: { perRowCuSeconds: number }): Explanation {
+  return {
+    kind: 'input',
+    what: 'Billing rows a question leaves',
+    source: `How many billing rows (${AGENT_OPERATION} operations) one question of the agent you plan leaves on the capacity. You give it: no source the planner reads counts questions, so it cannot know.`,
+    how: `The cost of a question = the rows × ${formatInt(Math.round(source.perRowCuSeconds))} CU-s a billing row. With nothing typed there is no cost per question.`,
+    note: `${MEASURE_ADVICE} A measurement of your agent gives the rows per question itself.`,
+  };
+}
+
+/** The questions the capacity's agents answered: the other way to say how many rows a question leaves. */
+export function explainAgentQuestions(source: { rows: number; perRowCuSeconds: number }): Explanation {
+  return {
+    kind: 'input',
+    what: 'The questions those rows were for',
+    source: 'How many questions the data agents of this capacity answered over the same days, when you know it. You give it: no source the planner reads counts questions.',
+    how: `The cost of a question = the CU-s of all ${formatInt(source.rows)} billing rows ÷ the questions you give. The rows a question leaves are then ${formatInt(source.rows)} ÷ the questions.`,
+    note: 'Use it only if you know the number: a guess spreads wrongly into the whole forecast. It replaces the rows a question leaves.',
   };
 }
 

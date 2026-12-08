@@ -352,6 +352,25 @@ describe('get_scenario', () => {
     expect(await costOf(scenario)).not.toHaveProperty('agentMeasurement');
   });
 
+  it('says how a figure worked out from other agents’ billing rows or from tokens was found, and never calls it a measurement', async () => {
+    const scenario = smallScenario();
+    const rows = { kind: 'rows' as const, cuSeconds: 1500, rowsPerQuestion: 2.2, perRowCuSeconds: 681.82, rows: 205, agents: 4, days: 14 };
+    const withBasis = (agentBasis: unknown, agentCuSeconds: number): Scenario => ({
+      ...scenario,
+      profiles: scenario.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds, agentBasis: agentBasis as typeof rows } : p)),
+    });
+    const costOf = async (plan: Scenario) => ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: { cost: Record<string, unknown> }[] }).workloads[0].cost;
+    const fromRows = await costOf(withBasis(rows, 1500));
+    expect(fromRows).toMatchObject({ agentCuSeconds: 1500, agentBasis: { kind: 'rows', rowsPerQuestion: 2.2, cuSecondsPerBillingRow: 681.82, billingRows: 205, agents: 4, days: 14 } });
+    expect(fromRows).not.toHaveProperty('agentMeasurement');
+    expect(JSON.stringify(fromRows.agentBasis)).toMatch(/Not a measurement of the agent planned/);
+    const fromTokens = await costOf(withBasis({ kind: 'tokens', cuSeconds: 900, inputTokens: 8000, cachedSharePct: 50, outputTokens: 500 }, 900));
+    expect(fromTokens).toMatchObject({ agentBasis: { kind: 'tokens' } });
+    expect(JSON.stringify(fromTokens.agentBasis)).toMatch(/understates the cost/);
+    // The figure moved on: the basis is not said of another number.
+    expect(await costOf(withBasis(rows, 1800))).not.toHaveProperty('agentBasis');
+  });
+
   it('summarises measured pilot data per query', async () => {
     const scenario = smallScenario();
     const pilot: EmpiricalProfile = {

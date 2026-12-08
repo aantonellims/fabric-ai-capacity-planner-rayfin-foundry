@@ -7,7 +7,7 @@ import { agentBasisOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { UNMEASURED_NAME } from '@/lib/planner/profiles';
 import { STARTER_PROFILE_ID, defaultWorkload, unmeasuredProfile } from '@/lib/planner/scenario';
-import type { AgentBasis, ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
+import type { AgentBasis, AgentMeasured, ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
 
 const WORKLOAD_PREFIX = 'wl-model-';
 const PROFILE_PREFIX = 'profile-model-';
@@ -36,8 +36,8 @@ export function agentProfileOf(scenario: Pick<Scenario, 'workloads' | 'profiles'
 }
 
 /**
- * The measurement the plan's agent cost rests on: the one every workload that counts the agent rests on, while the plan still holds the
- * figure it gave. Null when one of them holds another number, or a measurement of its own: the plan is not measured as a whole.
+ * The basis the plan as a whole rests on: the one every workload that counts the agent rests on, while the plan still holds the
+ * figure it gave. Null when one of them holds another number, or a basis of its own: the plan is then not one thing.
  */
 export function agentBasisInPlan(scenario: Pick<Scenario, 'workloads' | 'profiles'>): AgentBasis | null {
   const counting = scenario.workloads.filter((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
@@ -45,13 +45,18 @@ export function agentBasisInPlan(scenario: Pick<Scenario, 'workloads' | 'profile
   const bases = considered.map((w) => agentBasisOf(scenario.profiles.find((p) => p.id === w.profileId)));
   const [first] = bases;
   if (!first || bases.some((b) => b === null)) return null;
-  const same = bases.every((b) => b !== null && b.entry === first.entry && b.cuSeconds === first.cuSeconds && b.questions === first.questions && b.measuredOn === first.measuredOn);
-  return same ? first : null;
+  return bases.every((b) => JSON.stringify(b) === JSON.stringify(first)) ? first : null;
+}
+
+/** The measurement the plan as a whole rests on, when its basis is one. */
+export function measuredBasisInPlan(scenario: Pick<Scenario, 'workloads' | 'profiles'>): AgentMeasured | null {
+  const basis = agentBasisInPlan(scenario);
+  return basis?.kind === 'measured' ? basis : null;
 }
 
 /** The profile the plan's agent figure is read from, when the plan as a whole rests on a measurement: what the summary and the assumptions say it is made of. */
 export function measuredProfileOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): ParametricProfile | undefined {
-  return agentBasisInPlan(scenario) === null ? undefined : (agentProfileOf(scenario) ?? undefined);
+  return measuredBasisInPlan(scenario) === null ? undefined : (agentProfileOf(scenario) ?? undefined);
 }
 
 /** The chosen models whose cost of a query is still what a measurement of the data agent set: the ones that go back to their history when it is removed. */
@@ -70,28 +75,37 @@ function agentPartOf(profile: ParametricProfile): AgentPart {
   };
 }
 
-/** A profile with another figure for the agent's cost: a number somebody gave, so a measurement it held is gone. */
-function withAgentFigure(profile: ParametricProfile, cuSeconds: number): ParametricProfile {
+/** A profile with another figure for the agent's cost: a number somebody gave, or worked out (with `basis`, from the tokens or the capacity's agents). A measurement it held is gone. */
+function withAgentFigure(profile: ParametricProfile, cuSeconds: number, basis?: AgentBasis): ParametricProfile {
   const copy: ParametricProfile = { ...profile, agentCuSeconds: cuSeconds };
   delete copy.agentBasis;
   delete copy.agentSamples;
+  if (basis) copy.agentBasis = basis;
   return copy;
+}
+
+/** A change of what the data agent costs in the plan: counted or not, a figure, and how the figure was worked out (a basis the plan keeps with it). */
+export interface AgentChange {
+  counted?: boolean;
+  cuSeconds?: number;
+  basis?: AgentBasis;
 }
 
 /**
  * The scenario with the data agent's tokens counted (or not) for every workload, and what a question costs in
  * tokens set on every cost profile of the starter kind. A figure given here is a number somebody typed or worked out:
- * the measurement the plan held, if any, is gone.
+ * the measurement the plan held, if any, is gone. `basis` says how a figure was worked out (from the tokens, or from the
+ * capacity's agents and the rows per question typed).
  */
-export function withAgentCost(scenario: Scenario, change: { counted?: boolean; cuSeconds?: number }): Scenario {
-  const { counted, cuSeconds } = change;
+export function withAgentCost(scenario: Scenario, change: AgentChange): Scenario {
+  const { counted, cuSeconds, basis } = change;
   return {
     ...scenario,
     workloads:
       counted === undefined
         ? scenario.workloads
         : scenario.workloads.map((w) => ({ ...w, mode: counted ? ('data-agent' as const) : w.mode, agentOnThisCapacity: counted })),
-    profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? withAgentFigure(p, cuSeconds) : p)),
+    profiles: cuSeconds === undefined ? scenario.profiles : scenario.profiles.map((p) => (p.kind === 'parametric' ? withAgentFigure(p, cuSeconds, basis) : p)),
   };
 }
 

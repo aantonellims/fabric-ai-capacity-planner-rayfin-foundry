@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { confidenceOf, probeScore, raiseOptions, scoreConfidence, type AgentEvidence, type DaxEvidence, type LoadEvidence, type ProbeQuality } from './confidence';
 
 const READ: LoadEvidence = { kind: 'read', source: 'capacity-metrics', stale: false, sparse: false, windowDays: 14 };
-const FIRM_AGENT: AgentEvidence = { kind: 'history', requests: 205, agents: 4, thin: false };
+const FIRM_AGENT: AgentEvidence = { kind: 'measured', entry: 'file', questions: 30, precisionPct: 12, ageDays: 0 };
 const DAX: DaxEvidence = { kind: 'history', queries: 156, thin: false, burst: false };
 
 // Most of the cases here read from the Capacity Metrics app, whose hours allow test queries; FUAM has its own cases at the end.
@@ -20,7 +20,7 @@ describe('confidenceOf', () => {
     expect(c.factors.map((f) => f.key)).toEqual(['load', 'dax', 'agent', 'usage']);
     expect(factor(c, 'load')?.text).toBe('Read from the Capacity Metrics app over 14 days.');
     expect(factor(c, 'dax')?.text).toBe('Measured on this model: 156 queries.');
-    expect(factor(c, 'agent')?.text).toBe('Measured on this capacity: 205 requests from 4 data agents.');
+    expect(factor(c, 'agent')?.text).toContain('Measured on 30 questions asked of the agent');
   });
 
   describe('when the data agent’s own cost is not counted', () => {
@@ -149,20 +149,33 @@ describe('confidenceOf', () => {
     expect(c.next).toMatch(/Set the data agent’s cost per question/);
   });
 
-  it('is low on a thin sample of requests, and says how many were seen', () => {
+  it('is low on a thin sample of billing rows, and says how many were seen', () => {
     const c = run({ agent: { kind: 'history', requests: 5, agents: 1, thin: true } });
     expect(c.level).toBe('low');
-    expect(factor(c, 'agent')?.text).toBe('Only 5 requests seen on this capacity, too few to rely on.');
-    expect(c.next).toBe('Only 5 requests were seen. A pilot with a few users adds more.');
+    expect(factor(c, 'agent')?.text).toBe('Worked out from only 5 billing rows of other data agents on this capacity, too few to rely on.');
+    expect(c.next).toBe('Only 5 billing rows were seen. Measure your own agent with scripts/measure-data-agent.mjs (step 4).');
     expect(run({ agent: { kind: 'history', requests: 1, agents: 1, thin: true } }).next).toBe(
-      'Only 1 request was seen. A pilot with a few users adds more.'
+      'Only 1 billing row was seen. Measure your own agent with scripts/measure-data-agent.mjs (step 4).'
     );
   });
 
-  it('is medium on enough requests from one agent, or fewer than a firm sample', () => {
-    expect(run({ agent: { kind: 'history', requests: 205, agents: 1, thin: false } }).level).toBe('medium');
-    expect(run({ agent: { kind: 'history', requests: 40, agents: 3, thin: false } }).level).toBe('medium');
-    expect(run({ agent: { kind: 'history', requests: 40, agents: 3, thin: false } }).next).toMatch(/confirm/);
+  it('is never better than medium on the billing rows of other agents, however many: they are not the agent planned', () => {
+    for (const agent of [{ requests: 205, agents: 4 }, { requests: 4000, agents: 1 }, { requests: 40, agents: 3 }]) {
+      const c = run({ agent: { kind: 'history', ...agent, thin: false } });
+      expect(c.level).toBe('medium');
+      expect(factor(c, 'agent')?.state).toBe('fair');
+      expect(factor(c, 'agent')?.text).toContain('other data agent');
+      expect(factor(c, 'agent')?.text).toMatch(/twice or half/);
+      expect(c.next).toMatch(/Measure the data agent itself/);
+    }
+  });
+
+  it('says the token basis understates the cost, and does not rate it better than a number typed', () => {
+    const c = run({ agent: { kind: 'tokens' } });
+    expect(factor(c, 'agent')?.state).toBe('fair');
+    expect(factor(c, 'agent')?.score).toBe(factor(run({ agent: { kind: 'own' } }), 'agent')?.score);
+    expect(factor(c, 'agent')?.text).toMatch(/understates the cost/);
+    expect(c.next).toMatch(/Measure the data agent itself/);
   });
 
   it('is high on a pilot with enough questions, and medium on numbers the admin entered', () => {
@@ -261,8 +274,9 @@ describe('confidenceOf', () => {
     });
 
     it('says where a softer measurement comes from, not that it was estimated from history when it was not', () => {
-      expect(note({ kind: 'history', requests: 40, agents: 3, thin: false })).toBe('Estimated from your capacity’s history: a pilot would confirm this split.');
-      expect(note({ kind: 'history', requests: 5, agents: 1, thin: true })).toMatch(/too few requests/);
+      expect(note({ kind: 'history', requests: 40, agents: 3, thin: false })).toBe('Worked out from other agents on this capacity: a measurement of your own agent would confirm this split.');
+      expect(note({ kind: 'history', requests: 5, agents: 1, thin: true })).toMatch(/too few billing rows/);
+      expect(note({ kind: 'tokens' })).toMatch(/understates it/);
       expect(note({ kind: 'none' })).toBe('The data agent cost is not set: type the tokens of a question, or run a pilot, so this split rests on a measurement.');
       expect(note({ kind: 'own' })).toMatch(/your own estimate/);
       expect(note({ kind: 'pilot', questions: 12, withAgent: true })).toBe('Measured in a pilot of only 12 questions: add more to firm up this split.');

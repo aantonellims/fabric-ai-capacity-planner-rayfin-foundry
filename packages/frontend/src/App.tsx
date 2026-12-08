@@ -32,7 +32,7 @@ import { withBuildLine } from '@/lib/build';
 import type { Confidence } from '@/lib/flow/confidence';
 import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepKey } from '@/lib/flow/readiness';
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
-import { modelsWithMeasuredDax, withAgentCost, withHandStarter } from '@/lib/flow/workloads';
+import { modelsWithMeasuredDax, withAgentCost, withHandStarter, type AgentChange } from '@/lib/flow/workloads';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { withMeasurementFile, withTypedMeasurement, withoutMeasurement } from '@/lib/planner/agent-cost';
 import { checkScenarioFile, defaultScenario, parseScenario, serializeScenario, type ScenarioParseResult } from '@/lib/planner/scenario';
@@ -297,7 +297,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       ),
     }));
 
-  const changeAgent = (change: { counted?: boolean; cuSeconds?: number }) => setScenario((s) => withAgentCost(s, change));
+  const changeAgent = (change: AgentChange) => setScenario((s) => withAgentCost(s, change));
 
   // A measurement of the data agent changes the plan the same way whoever asks: the advisor's tools read the plan as it is right now.
   const takeScenario = (next: Scenario) => {

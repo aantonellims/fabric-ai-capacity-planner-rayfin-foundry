@@ -10,7 +10,7 @@ import { z } from 'zod';
 
 import { modelIdOfWorkload } from '@/lib/flow/workloads';
 import type { Confidence } from '@/lib/flow/confidence';
-import { measuredAgentOf, measuredDaxOf } from '@/lib/planner/agent-basis';
+import { agentBasisOf, measuredAgentOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { averagePct } from '@/lib/planner/baseline';
 import { daxMean } from '@/lib/planner/dax-cost';
 import { agentCostKnown, costIssues, daxCostKnown, scenarioIssues } from '@/lib/planner/scenario';
@@ -393,6 +393,28 @@ function measurementOf(profile: CostProfile) {
   };
 }
 
+/** What the plan's agent figure rests on besides a measurement, for the advisor: how the figure was worked out, never "measured" for a number nobody measured. */
+function basisOf(profile: CostProfile) {
+  const basis = agentBasisOf(profile);
+  if (basis?.kind === 'rows') {
+    return {
+      agentBasis: {
+        kind: 'rows' as const,
+        rowsPerQuestion: round2(basis.rowsPerQuestion),
+        cuSecondsPerBillingRow: round2(basis.perRowCuSeconds),
+        billingRows: basis.rows,
+        agents: basis.agents,
+        days: basis.days,
+        note: 'The cost of a billing row (one AI Query operation) of other data agents on the capacity, times the billing rows a question leaves as the admin said. Not a measurement of the agent planned.',
+      },
+    };
+  }
+  if (basis?.kind === 'tokens') {
+    return { agentBasis: { kind: 'tokens' as const, note: 'Worked out from the tokens a question uses at the published rates: a basis that understates the cost.' } };
+  }
+  return {};
+}
+
 function costOf(profile: CostProfile | undefined) {
   if (!profile) {
     return { kind: 'unmeasured' as const, queriesPerQuestion: 0, averageCuSecondsPerQuery: 0, agentCuSeconds: 0 };
@@ -412,6 +434,7 @@ function costOf(profile: CostProfile | undefined) {
       // Present only while the plan still holds the figure a measurement of the data agent gave: how many questions it is the
       // mean of, when, with what, and of which agent. `daxFromMeasurement`: the queries per question and the cost of a query are the measurement's too.
       ...measurementOf(profile),
+      ...basisOf(profile),
     };
   }
   // Measured questions: DAX per query over all samples, and the mean agent cost per question.

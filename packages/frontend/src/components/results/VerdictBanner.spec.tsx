@@ -98,7 +98,7 @@ describe('the confidence score', () => {
 
 describe('the note beside the data agent share', () => {
   it('is not shown when the agent cost is firm, whatever else could be better', () => {
-    renderBanner({ kind: 'history', requests: 205, agents: 4, thin: false });
+    renderBanner({ kind: 'measured', entry: 'file', questions: 30, precisionPct: 12, ageDays: 0 });
     expect(screen.queryByText(/confirm this split|firm up this split|would confirm/)).toBeNull();
   });
 

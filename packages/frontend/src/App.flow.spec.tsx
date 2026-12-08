@@ -220,7 +220,7 @@ describe('the model-first flow', () => {
     expect(await screen.findByRole('note')).toHaveTextContent(/Still needed: the cost of a query \(step 4\)\./);
     const estimate = within(step(4)).getByRole('group', { name: 'Estimate with' });
     expect(within(estimate).getByRole('radio', { name: 'Tokens' })).toBeChecked();
-    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' })).not.toBeChecked();
+    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' })).not.toBeChecked();
     expect(within(step(4)).getByLabelText('Input tokens')).toHaveValue('');
     expect(within(step(4)).getByLabelText('Output tokens')).toHaveValue('');
 
@@ -251,25 +251,39 @@ describe('the model-first flow', () => {
     expect(within(step(4)).getByText('Your estimate')).toBeInTheDocument();
     expect(within(step(4)).getByText(/2,500 \+ 250 \+ 1,200 = about 3,950 CU-s\./)).toBeInTheDocument();
 
-    // The agents the capacity already runs are a choice with their own number, not a recommendation.
-    fireEvent.click(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' }));
-    expect(cost).toHaveValue('4389');
-    expect(within(step(4)).getByText(/4,389 CU-s on average over 205 requests to 1 data agent on this capacity \(last 14 days\)\./)).toBeInTheDocument();
-    expect(within(step(4)).getByText(/On this capacity, 205 requests from 1 data agent averaged 4,389 CU-s each/)).toBeInTheDocument();
+    // The agents the capacity already runs are a choice, and they give the cost of a billing row: nothing for a question until the rows a question leaves are said.
+    fireEvent.click(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' }));
+    expect(cost).toHaveValue('');
+    expect(within(step(4)).getByText('Not set')).toBeInTheDocument();
+    expect(within(step(4)).getByText(/Not set yet: say how many billing rows a question of your agent leaves/)).toBeInTheDocument();
+    expect(within(step(4)).getByText(/On this capacity, 205 billing rows of 1 data agent cost 4,389 CU-s a billing row on average/)).toBeInTheDocument();
+    expect(within(step(4)).queryByText(/averaged 4,389 CU-s each/)).toBeNull();
     expect(within(step(4)).queryByLabelText('Output tokens')).toBeNull();
     // The warning belongs to the tokens: another basis has no tokens to understate.
     expect(within(step(4)).queryByText(/The tokens a run reports leave out most of the billed calls/)).toBeNull();
     expect(within(step(4)).queryByRole('button', { name: /^Use / })).toBeNull();
+
+    // 2.2 billing rows a question: 2.2 × 4,389.4 = 9,657 CU-s. The confidence says they are other agents.
+    fireEvent.change(within(step(4)).getByLabelText('Billing rows a question leaves'), { target: { value: '2.2' } });
+    expect(cost).toHaveValue('9657');
+    expect(within(step(4)).getByText('From other agents')).toBeInTheDocument();
+    expect(within(step(4)).getByText(/2.2 billing rows a question × 4,389 CU-s a billing row \(205 billing rows of 1 other data agent, last 14 days\)\./)).toBeInTheDocument();
     expect(await screen.findByText(/Upscale to F\d+/, undefined, SLOW)).toBeInTheDocument();
     expect(screen.getByText('Added load from the data agent')).toBeInTheDocument();
     expect(screen.queryByText(/This counts the DAX queries the questions run/)).toBeNull();
+
+    // The questions those rows were for say it the other way: the total of the rows over the questions (899,830 CU-s over 100 questions).
+    fireEvent.blur(within(step(4)).getByLabelText('Billing rows a question leaves'));
+    fireEvent.change(within(step(4)).getByLabelText('Or the questions those rows were for'), { target: { value: '100' } });
+    expect(cost).toHaveValue('8998');
+    expect(within(step(4)).getByLabelText('Billing rows a question leaves')).toHaveValue('2.05');
 
     // A number typed by the admin is neither basis, and the plan says it is theirs.
     fireEvent.change(cost, { target: { value: '2000' } });
     fireEvent.blur(cost);
     expect(within(step(4)).getByText('Typed by you.')).toBeInTheDocument();
     expect(within(estimate).getByRole('radio', { name: 'Tokens · 3,950' })).not.toBeChecked();
-    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' })).not.toBeChecked();
+    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' })).not.toBeChecked();
 
     // Choosing the tokens again brings back what they come to.
     fireEvent.click(within(estimate).getByRole('radio', { name: 'Tokens · 3,950' }));

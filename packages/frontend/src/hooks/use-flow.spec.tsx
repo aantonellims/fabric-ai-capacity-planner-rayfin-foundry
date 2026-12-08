@@ -11,6 +11,7 @@ import { summarizeAgents, usageOf, type CostHistory } from '@/lib/flow/history';
 import { EVERY_MODEL, type ModelAllowance } from '@/lib/flow/allowance';
 import type { Catalog, FlowServices, SecurityRequest } from '@/lib/flow/services';
 import { modelProfileId, modelWorkloadId, withAgentCost, withHandStarter, withModelWorkloads } from '@/lib/flow/workloads';
+import { agentFromRows, agentRowsSource } from '@/lib/planner/agent-basis';
 import { DEFAULT_RLS_EXTRA_PCT, daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { defaultScenario, withMeasuredProfile } from '@/lib/planner/scenario';
 import type { Scenario } from '@/lib/planner/types';
@@ -355,7 +356,7 @@ describe('useFlow: the cost of a query', () => {
     expect(confidence.next).toMatch(/Fabric data agent, count its cost too/);
   });
 
-  it('is high once the data agent’s own cost is counted from a firm sample of several agents', async () => {
+  it('is never better than medium when the data agent’s cost is worked out from the billing rows of the capacity’s own agents', async () => {
     const several: CostHistory = {
       ...historyOf(0, 0),
       ...summarizeAgents([
@@ -368,10 +369,17 @@ describe('useFlow: the cost of a query', () => {
     await waitFor(() => expect(hook.result.current.advisor.evidenceLevel).toBe('L2'));
     await waitFor(() => expect(hook.result.current.advisor.loadSource.source).toBe('fuam'));
 
-    act(() => hook.result.current.applyScenario(withAgentCost(hook.result.current.scenario, { counted: true, cuSeconds: 4250 })));
-    expect(hook.result.current.flow.confidence).toMatchObject({ level: 'high', next: null });
-    expect(hook.result.current.flow.confidence.factors.find((f) => f.key === 'agent')?.text).toBe('Measured on this capacity: 200 requests from 2 data agents.');
+    // The cost of a billing row is not the cost of a question: the plan has a figure only once rows per question are given.
+    const source = agentRowsSource(hook.result.current.flow.calibrations[SALES.id].agent, 14);
+    expect(source).toMatchObject({ rows: 200, agents: 2 });
+    const worked = agentFromRows(source!, { rowsPerQuestion: 2 })!;
+    expect(worked.cuSeconds).toBe(8500);
+    act(() => hook.result.current.applyScenario(withAgentCost(hook.result.current.scenario, { counted: true, cuSeconds: worked.cuSeconds, basis: worked.basis })));
+    expect(hook.result.current.flow.confidence).toMatchObject({ level: 'medium' });
+    expect(hook.result.current.flow.confidence.factors.find((f) => f.key === 'agent')).toMatchObject({ state: 'fair' });
+    expect(hook.result.current.flow.confidence.factors.find((f) => f.key === 'agent')?.text).toContain('Worked out from the cost of 200 billing rows of 2 other data agents');
 
+    // The same number typed, without the basis, is the admin's own.
     act(() => hook.result.current.applyScenario(withAgentCost(hook.result.current.scenario, { cuSeconds: 6000 })));
     expect(hook.result.current.flow.confidence.factors.find((f) => f.key === 'agent')?.text).toBe('Your own estimate, from the tokens you entered or a number you typed.');
     expect(hook.result.current.flow.confidence.level).toBe('medium');

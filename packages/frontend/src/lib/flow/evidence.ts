@@ -15,7 +15,7 @@ import type { LoadSource } from '@/lib/advisor/tools';
 import type { BaselinePreset, SpikeReport, AgentBasis } from '@/lib/planner/types';
 
 import type { AgentEvidence, DaxEvidence, LoadEvidence, ProbeQuality } from './confidence';
-import { costFor, daxUsable, type Calibration, type CostBasis } from './history';
+import { costFor, daxUsable, MIN_AGENT_REQUESTS, type Calibration, type CostBasis } from './history';
 
 /** The numbers of a DAX cost that have their own evidence. */
 export interface CostValues {
@@ -23,7 +23,6 @@ export interface CostValues {
   daxCuP95: number;
 }
 
-const AGENT_TOLERANCE = 0.5;
 // The flow writes DAX costs to six decimals (`daxFromMean`).
 const DAX_TOLERANCE = 0.0000005;
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance;
@@ -68,9 +67,9 @@ export interface AgentCost {
   counted: boolean;
   /** CU seconds per question the plan holds for it. Null when the questions are measured ones, as in a pilot. */
   cuSeconds: number | null;
-  /** What the history measured for the data agents of the capacity. Null before it was read. */
-  calibration: Calibration['agent'] | null;
-  /** The measurement the figure rests on, while the plan still holds the figure it gave. */
+  /** What the history measured for the billing rows of the data agents of the capacity. Not evidence of the cost of a question by itself: only the basis the plan holds is. */
+  calibration?: Calibration['agent'] | null;
+  /** What the figure rests on (a measurement, the billing rows of the capacity's agents, the tokens), while the plan still holds the figure it gave. */
   basis?: AgentBasis | null;
 }
 
@@ -159,11 +158,9 @@ function agentEvidenceOf(input: EvidenceInput): AgentEvidence {
   if (measurement?.kind === 'measured') {
     return { kind: 'measured', entry: measurement.entry, questions: measurement.questions, precisionPct: measurement.precisionPct ?? null, ageDays: measurementAgeDays(measurement.measuredOn, input.now) };
   }
-
-  const measured = agent.calibration;
-  if (measured && measured.sufficiency !== 'none' && measured.cuSeconds !== null && near(agent.cuSeconds, Math.round(measured.cuSeconds), AGENT_TOLERANCE)) {
-    return { kind: 'history', requests: measured.requests, agents: measured.agents, thin: measured.sufficiency !== 'enough' };
-  }
+  // The history of the capacity's agents counts only through a basis: the cost of a billing row is not the cost of a question.
+  if (measurement?.kind === 'rows') return { kind: 'history', requests: measurement.rows, agents: measurement.agents, thin: measurement.rows < MIN_AGENT_REQUESTS };
+  if (measurement?.kind === 'tokens') return { kind: 'tokens' };
   return { kind: 'own' };
 }
 

@@ -91,7 +91,13 @@ export type LoadEvidence =
 export type AgentEvidence =
   /** The forecast does not count the data agent's own cost. */
   | { kind: 'excluded' }
+  /**
+   * The cost of a billing row of the data agents this capacity already runs (other agents than the one planned) times the billing
+   * rows a question leaves, as the admin said. `requests` is the billing rows (`AI Query` operations) it is the mean of.
+   */
   | { kind: 'history'; requests: number; agents: number; thin: boolean }
+  /** Worked out from the tokens a question uses at the published rates: a basis that understates the cost. */
+  | { kind: 'tokens' }
   /** `withAgent` is false when no question of the pilot has a data agent cost. */
   | { kind: 'pilot'; questions: number; withAgent: boolean }
   /**
@@ -189,13 +195,20 @@ function agentFactor(agent: AgentEvidence): FactorBase {
       };
     case 'history':
       if (agent.thin) {
-        return { key: 'agent', label, state: 'weak', text: `Only ${plural(agent.requests, 'request', 'requests')} seen on this capacity, too few to rely on.` };
+        return { key: 'agent', label, state: 'weak', text: `Worked out from only ${plural(agent.requests, 'billing row', 'billing rows')} of other data agents on this capacity, too few to rely on.` };
       }
       return {
         key: 'agent',
         label,
-        state: agent.requests >= FIRM_AGENT_REQUESTS && agent.agents >= 2 ? 'good' : 'fair',
-        text: `Measured on this capacity: ${plural(agent.requests, 'request', 'requests')} from ${plural(agent.agents, 'data agent', 'data agents')}.`,
+        state: 'fair',
+        text: `Worked out from the cost of ${plural(agent.requests, 'billing row', 'billing rows')} of ${plural(agent.agents, 'other data agent', 'other data agents')} on this capacity and the billing rows you said a question leaves. They are other agents than the one planned, and a different agent can cost twice or half as much: a reference, not a measurement of your agent.`,
+      };
+    case 'tokens':
+      return {
+        key: 'agent',
+        label,
+        state: 'fair',
+        text: 'Worked out from the tokens you entered, at the published rates. That basis understates the cost (the tokens a run reports leave out most of the billed calls): measure the agent itself.',
       };
     case 'pilot':
       if (!agent.withAgent) {
@@ -494,7 +507,9 @@ function rawAgent(agent: AgentEvidence): number {
     case 'excluded':
       return 55;
     case 'history':
-      return agent.thin ? 30 : agent.requests >= FIRM_AGENT_REQUESTS && agent.agents >= 2 ? 85 : 65;
+      return agent.thin ? 30 : 60;
+    case 'tokens':
+      return 50;
     case 'pilot':
       return !agent.withAgent ? 60 : agent.questions < FIRM_PILOT_QUESTIONS ? 62 : 92;
     case 'measured':
@@ -514,8 +529,11 @@ function splitNoteOf(agent: AgentEvidence): string | null {
     case 'excluded':
       return null;
     case 'history':
-      if (agent.thin) return 'The data agent cost rests on too few requests: confirm this split with a pilot.';
-      return agent.requests >= FIRM_AGENT_REQUESTS && agent.agents >= 2 ? null : 'Estimated from your capacity’s history: a pilot would confirm this split.';
+      return agent.thin
+        ? 'The data agent cost rests on too few billing rows of other agents: confirm this split with a measurement of your agent.'
+        : 'Worked out from other agents on this capacity: a measurement of your own agent would confirm this split.';
+    case 'tokens':
+      return 'The data agent cost is worked out from tokens, a basis that understates it: measure the agent to confirm this split.';
     case 'pilot':
       if (!agent.withAgent) return 'The pilot measured no data agent cost: type the tokens of a question in step 4 if the plan uses a Fabric data agent.';
       return agent.questions < FIRM_PILOT_QUESTIONS ? `Measured in a pilot of only ${plural(agent.questions, 'question', 'questions')}: add more to firm up this split.` : null;
@@ -570,7 +588,9 @@ export function confidenceOf(input: ConfidenceInput): Confidence {
   } else if (input.agent.kind === 'measured' && input.agent.ageDays !== null && input.agent.ageDays >= STALE_MEASUREMENT_DAYS) {
     next = `Measure the agent again: this measurement is ${monthsText(input.agent.ageDays)} old, and instructions, examples and models change what a question costs.`;
   } else if (input.agent.kind === 'history' && input.agent.thin) {
-    next = `Only ${plural(input.agent.requests, 'request was', 'requests were')} seen. A pilot with a few users adds more.`;
+    next = `Only ${plural(input.agent.requests, 'billing row was', 'billing rows were')} seen. Measure your own agent with scripts/measure-data-agent.mjs (step 4).`;
+  } else if (input.agent.kind === 'history' || input.agent.kind === 'tokens') {
+    next = `Measure the data agent itself (${FIRM_AGENT_QUESTIONS} questions or more) with scripts/measure-data-agent.mjs and load the file in step 4.`;
   } else if (input.agent.kind === 'pilot' && !input.agent.withAgent) {
     next = 'Add the data agent’s cost to the plan (step 4: type the tokens of a question) if the plan uses a Fabric data agent.';
   } else if (input.agent.kind === 'pilot' && input.agent.questions < FIRM_PILOT_QUESTIONS) {
@@ -690,8 +710,8 @@ export function raiseOptions(confidence: Confidence, plan: ScoredPlan): RaiseOpt
   }
 
   const agent = input.agent;
-  if (agent.kind === 'excluded') add('Count the data agent’s own cost if you use one (step 4), measured on this capacity or in a pilot.', { agent: { kind: 'history', requests: FIRM_AGENT_REQUESTS, agents: 2, thin: false } });
-  if (agent.kind === 'none' || agent.kind === 'own' || (agent.kind === 'history' && agent.thin)) add(`Measure the data agent itself (${FIRM_AGENT_QUESTIONS} questions or more) with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: STRONG_AGENT });
+  if (agent.kind === 'excluded') add(`Count the data agent’s own cost if you use one (step 4), measured with scripts/measure-data-agent.mjs (${FIRM_AGENT_QUESTIONS} questions or more) or in a pilot.`, { agent: STRONG_AGENT });
+  if (agent.kind === 'none' || agent.kind === 'own' || agent.kind === 'tokens' || agent.kind === 'history') add(`Measure the data agent itself (${FIRM_AGENT_QUESTIONS} questions or more) with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: STRONG_AGENT });
   if (agent.kind === 'measured' && agent.questions < FIRM_AGENT_QUESTIONS) {
     add(`Measure ${FIRM_AGENT_QUESTIONS} questions or more of the agent with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: { ...agent, questions: FIRM_AGENT_QUESTIONS, precisionPct: agent.precisionPct === null ? null : Math.min(agent.precisionPct, STRONG_AGENT.precisionPct ?? 12) } });
   } else if (agent.kind === 'measured' && (agent.precisionPct ?? 0) >= LOOSE_PRECISION_PCT) {

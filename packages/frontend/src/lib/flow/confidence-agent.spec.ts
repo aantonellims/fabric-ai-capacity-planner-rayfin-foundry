@@ -122,3 +122,45 @@ describe('the data agent’s cost when it was measured', () => {
     expect(scoreConfidence(run(measured(30, { precisionPct: 8 })), plan).score).toBeGreaterThan(scoreConfidence(run({ kind: 'own' }), plan).score);
   });
 });
+
+/**
+ * The six cases of the data agent's cost, worked out by hand and pinned. Each is a plan with the same strong load and DAX cost (a
+ * load read from FUAM, 156 queries of the model's history), so only the agent factor differs. The agent factor's score and the plan's
+ * score are what the rule gives now; the "before" is what the rule gave before this change (the table is in the cost report):
+ *   nothing measured     15 weak   → 15 weak    (unchanged: no figure, no guess)
+ *   a number typed       50 fair   → 50 fair    (unchanged, and the cap of a number nobody can check)
+ *   the tokens           50 fair   → 50 fair    (same score, and now it says in words that the basis understates the cost)
+ *   the capacity's agents 85 good (205 rows from 4 agents, taken as per question) → 60 fair, whatever the rows: other agents,
+ *                                   rows per question typed; a different agent can cost twice or half
+ *   measured, 10 questions (no such case before: a typed number, 50) → fair, above a typed number; a few questions are a start
+ *   measured, 30 questions (no such case before) → good: the top of the factor can be reached by a measurement and by nothing else but a pilot
+ */
+describe('the six cases of the data agent’s cost, worked out by hand', () => {
+  const PLAN = { recommended: true, recommendedHeadroom: 2 };
+  // `factor` is the agent factor's score, `plan` the whole forecast's (the same strong load and DAX in every case).
+  const cases: { name: string; agent: AgentEvidence; state: 'good' | 'fair' | 'weak'; factor: number; plan: number; words: RegExp }[] = [
+    { name: 'nothing measured', agent: { kind: 'none' }, state: 'weak', factor: 15, plan: 49, words: /does not guess/ },
+    { name: 'a number typed (no n, no date)', agent: { kind: 'own' }, state: 'fair', factor: 50, plan: 74, words: /Your own estimate/ },
+    { name: 'the tokens', agent: { kind: 'tokens' }, state: 'fair', factor: 50, plan: 74, words: /understates the cost/ },
+    { name: 'the capacity’s agents, rows per question typed', agent: { kind: 'history', requests: 205, agents: 4, thin: false }, state: 'fair', factor: 60, plan: 74, words: /other data agents.*twice or half/ },
+    { name: 'measured on 10 questions', agent: measured(10, { precisionPct: 15, ageDays: 10 }), state: 'fair', factor: 66, plan: 74, words: /Measured on 10 questions/ },
+    { name: 'measured on 30 questions', agent: measured(30, { precisionPct: 15, ageDays: 10 }), state: 'good', factor: 82, plan: 82, words: /Measured on 30 questions/ },
+  ];
+
+  it('gives each its score, and says in words what it rests on', () => {
+    for (const c of cases) {
+      expect(agentFactor(c.agent).state, c.name).toBe(c.state);
+      expect(agentFactor(c.agent).score, c.name).toBe(c.factor);
+      expect(scoreConfidence(run(c.agent), PLAN).score, c.name).toBe(c.plan);
+      expect(agentFactor(c.agent).text, c.name).toMatch(c.words);
+    }
+  });
+
+  it('lets only a measurement (or a pilot) reach the top: a typed number, the tokens and other agents stay fair, and the forecast stays below high', () => {
+    for (const c of cases.filter((x) => x.state === 'fair')) expect(run(c.agent).level, c.name).toBe('medium');
+    expect(run(cases[5].agent).level).toBe('high');
+    // A typed number is never better than it was, and a measurement of 10 questions already is.
+    expect(agentFactor({ kind: 'own' }).score).toBe(50);
+    expect(agentFactor(cases[4].agent).score).toBeGreaterThan(50);
+  });
+});

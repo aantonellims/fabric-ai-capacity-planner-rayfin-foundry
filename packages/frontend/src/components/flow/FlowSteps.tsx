@@ -12,7 +12,7 @@ import type { ProbeSettings } from '@/lib/advisor/probe-settings';
 import { daxUsable } from '@/lib/flow/history';
 import { marginNote } from '@/lib/flow/cost-checks';
 import type { ModelChoice } from '@/lib/flow/models';
-import { agentBasisInPlan, agentCostOf, agentProfileOf } from '@/lib/flow/workloads';
+import { agentBasisInPlan, agentCostOf, agentProfileOf, type AgentChange } from '@/lib/flow/workloads';
 import { agentSamplesOf } from '@/lib/planner/agent-basis';
 import type { Baseline, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
 
@@ -28,7 +28,7 @@ export interface FlowStepsProps {
   /** The admin sets what a query costs, or how many queries a question runs, for a cost profile of the plan. */
   onProfileChange: (profileId: string, change: { mean?: number; queriesPerQuestion?: number }) => void;
   /** The admin counts the data agent's own cost, or says what a question of it costs. */
-  onAgentChange: (change: { counted?: boolean; cuSeconds?: number }) => void;
+  onAgentChange: (change: AgentChange) => void;
   /** The admin loads a measurement of the data agent, types a measured figure, or removes the measurement. */
   measurement: MeasurementApi;
   /** The admin edits the load of the capacity by hand. */
@@ -103,7 +103,7 @@ export function FlowSteps({
   const [modelStatus, loadStatus, usageStatus, costStatus] = statuses(flow, byHand);
   const { workloads, profiles } = scenario;
   const agentProfile = agentProfileOf(scenario);
-  const agent = { ...agentCostOf(scenario), measured: agentBasisInPlan(scenario), questionsKept: agentProfile !== null && agentSamplesOf(agentProfile) !== null };
+  const agent = { ...agentCostOf(scenario), basis: agentBasisInPlan(scenario), questionsKept: agentProfile !== null && agentSamplesOf(agentProfile) !== null };
 
   return (
     <>

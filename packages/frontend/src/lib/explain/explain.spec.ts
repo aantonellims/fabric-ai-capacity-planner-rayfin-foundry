@@ -894,12 +894,18 @@ describe('the explanations of the data agent’s cost', () => {
     expect(explainQueriesPerQuestion(3).source).toContain('varies from agent to agent');
   });
 
-  it('says the capacity’s agents are a reference, and a typed number the admin’s own', () => {
+  it('says the capacity’s agents give the cost of a billing row, not of a question, and a typed number is the admin’s own', () => {
     const { agent } = sales();
-    const measured = explainAgentCost({ basis: 'agents', cuSeconds: 4_389, tokens: typed, summary: agent, days: 14 });
-    expect(measured.kind).toBe('measured');
-    expect(measured.how).toContain('205 requests to 1 data agent');
-    expect(measured.note).toContain('not necessarily the ones you plan');
+    const unset = explainAgentCost({ basis: 'agents', cuSeconds: 0, tokens: typed, summary: agent, days: 14 });
+    expect(unset.kind).toBe('input');
+    expect(unset.source).toContain('not of a question');
+    expect(unset.how).toContain('Type how many billing rows a question');
+    const worked = explainAgentCost({ basis: 'agents', cuSeconds: 9_656, tokens: typed, summary: agent, days: 14, rowsPerQuestion: 2.2 });
+    expect(worked.how).toContain('205 billing rows of 1 data agent');
+    expect(worked.how).toContain('CU-s a billing row');
+    expect(worked.how).toContain('2.2 billing rows');
+    expect(worked.note).toContain('not the cost of a question');
+    expect(worked.note).toContain('twice or half');
     expect(explainAgentCost({ basis: null, cuSeconds: 2_000, tokens: typed }).kind).toBe('input');
   });
 
