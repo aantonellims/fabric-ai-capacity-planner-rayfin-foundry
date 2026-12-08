@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
+import { TENANT_SETTINGS } from '../scripts/lib/tenant-settings.mjs';
 import {
   NODE_FLOORS, NODE_HELP, atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes,
   nodeNewer, nodeSupported, ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
@@ -149,7 +150,10 @@ const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODE
 const SALES = '77777777-7777-4777-8777-777777777777';
 const SALES_WS = '88888888-8888-4888-8888-888888888888';
 // What Fabric answers: the capacities, the workspaces (one, FUAM), the semantic models of that workspace and the catalog search, for the models that are given as catalog entries.
-const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
+// The tenant settings are answered as to a Fabric administrator, with every setting as it should be (a test that needs another answer says so).
+const settingsAsNeeded = (changes = {}) => TENANT_SETTINGS.map(({ name, kind }) => ({ settingName: name, title: name, enabled: changes[name] ?? kind === 'needed' }));
+const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel], settings = settingsAsNeeded() } = {}) => async (method, route) => {
+  if (route === '/admin/tenantsettings') return { status: 200, json: { value: settings } };
   if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
   if (route === '/catalog/search') return { status: 200, json: { value: models } };
   if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }] } };
@@ -185,7 +189,7 @@ const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [en
 test('everything in place: every check is ok and the run may go on', async () => {
   const result = await preflight([]);
   assert.equal(result.ok, true);
-  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', 'azure-rights': 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', 'azure-rights': 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', 'tenant-settings': 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
   assert.equal(result.checks.find((entry) => entry.id === 'allowed-model-1').detail, `"Sales model" (${SALES}) in the workspace "Sales", on the capacity Cap One (F8, Active)`);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
@@ -495,7 +499,7 @@ test('a what-if checks Azure only, and each step checks what it needs', async ()
   const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
     run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, platform: 'linux',
   });
-  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'tenant-settings', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
   const stepOne = await preflight(['--skip-rayfin']);
   assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'azure-rights', 'quota', 'azd']);
@@ -554,6 +558,63 @@ test('a project folder that cmd.exe cannot work from stops the run as a failing 
   for (const [what, deps] of [['Linux', { platform: 'linux', projectDir: unsafe.projectDir }], ['a good folder', { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
     assert.equal(statusOf(await preflight([], deps)).folder, undefined, what);
   }
+});
+
+test('the tenant settings are read as the deployer in step 2: a Fabric administrator is told what is off, a deployer who is not one is told once what exercises each setting instead, and a person is not asked about service principals', async () => {
+  const asked = [];
+  const stub = (options) => async (method, route, body) => { asked.push(route); return fabricStub(options)(method, route, body); };
+  const admin = await preflight([], { fabric: stub() });
+  assert.equal(statusOf(admin)['tenant-settings'], 'ok');
+  assert.deepEqual(asked.filter((route) => route.startsWith('/admin')), ['/admin/tenantsettings'], 'one call');
+  assert.equal(admin.checks.find((entry) => entry.id === 'tenant-settings').detail, 'read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off');
+
+  const off = await preflight([], { fabric: fabricStub({ settings: settingsAsNeeded({ CreateAppWorkspaces: false }) }) });
+  assert.equal(statusOf(off)['tenant-settings'], 'fail');
+  assert.equal(off.ok, false, 'the run stops before anything is created');
+  assert.match(formatChecks(off.checks), /\[FAIL\] Tenant settings +"CreateAppWorkspaces" \(CreateAppWorkspaces\) is off for the tenant: creating the workspace of the app[^\n]*\n +-> A Fabric administrator turns a setting on in the Fabric admin portal, Tenant settings\./);
+  assert.equal(statusOf(off).fabric, 'ok', 'the other checks still run');
+  const warned = await preflight([], { fabric: fabricStub({ settings: settingsAsNeeded({ DatasetExecuteQueries: false, EnforceStrictCspForStaticHostedFabricApps: true }) }) });
+  assert.equal(statusOf(warned)['tenant-settings'], 'warn');
+  assert.equal(warned.ok, true, 'what the deployment does not need, and what is only a change for the app, do not stop it');
+  assert.equal(statusOf(await preflight(['--skip-fuam'], { fabric: fabricStub({ settings: settingsAsNeeded({ DatasetExecuteQueries: false }) }) }))['tenant-settings'], 'ok', 'FUAM is not read without FUAM');
+
+  const refusing = (status) => async (method, route, body) => (route === '/admin/tenantsettings' ? { status, json: { errorCode: 'Forbidden' } } : fabricStub()(method, route, body));
+  const person = await preflight([], { fabric: refusing(403) });
+  const note = person.checks.find((entry) => entry.id === 'tenant-settings');
+  assert.equal(note.status, 'warn');
+  assert.equal(person.ok, true, 'normal for a deployer who is not a Fabric administrator: never a failure');
+  assert.match(note.detail, /^not read \(HTTP 403\): Fabric did not let this account list the tenant settings\./);
+  assert.ok(note.detail.includes('\n  - Users can create Fabric items (FabricGAWorkloads): only the run itself tests it, when it creates the app') && note.detail.includes('\n  - Create workspaces (CreateAppWorkspaces)'));
+  assert.ok(!note.detail.includes('ServicePrincipalAccess'));
+  assert.match(formatChecks(person.checks), /\[warn\] Tenant settings +not read \(HTTP 403\)[^\n]*\n {32}- Users can create Fabric items/, 'the names stay under their label, two columns in');
+  assert.match(formatChecks(person.checks), /Ready to deploy \(1 warning\)\./);
+
+  const principal = { ...account, user: { name: '99999999-9999-4999-8999-999999999999', type: 'servicePrincipal' } };
+  const table = [[/^az ad sp show/, ok('object-id\n')], [/^az account show/, ok(principal)], ...baseTable()];
+  const asPrincipal = await preflight(['--workspace-id', WS], { table, fabric: refusing(401) });
+  const names = asPrincipal.checks.find((entry) => entry.id === 'tenant-settings').detail;
+  assert.ok(names.includes('(ServicePrincipalAccessPermissionAPIs)') && !names.includes('(ServicePrincipalAccessGlobalAPIs)'), 'a service principal that deploys into a workspace it was given');
+  const blocked = await preflight([], { table, fabric: fabricStub({ settings: settingsAsNeeded({ ServicePrincipalAccessGlobalAPIs: false }) }) });
+  assert.equal(statusOf(blocked)['tenant-settings'], 'fail', 'and one that creates the workspace needs the other setting too');
+});
+
+test('the workspace setting is not a failure when the workspace that would be created is there already, and the settings are not read by a run without step 2', async () => {
+  const stub = (settings, workspaces) => async (method, route, body) => {
+    if (route === '/workspaces') return { status: 200, json: { value: workspaces } };
+    return fabricStub({ settings })(method, route, body);
+  };
+  const off = settingsAsNeeded({ CreateAppWorkspaces: false });
+  const there = await preflight([], { fabric: stub(off, [{ id: WS, displayName: 'AI Capacity Planner' }]) });
+  assert.equal(statusOf(there)['tenant-settings'], 'ok');
+  assert.match(there.checks.find((entry) => entry.id === 'tenant-settings').detail, /is off, which does not matter here: the workspace of the app is there already/);
+  const named = await preflight(['--workspace-name', 'Planner team'], { fabric: stub(off, [{ id: WS, displayName: 'Planner team' }]) });
+  assert.equal(statusOf(named)['tenant-settings'], 'ok', 'the name that was given');
+  const absent = await preflight([], { fabric: stub(off, [{ id: WS, displayName: 'FUAM' }]) });
+  assert.equal(statusOf(absent)['tenant-settings'], 'fail');
+  assert.equal((await preflight(['--workspace-id', SALES_WS], { fabric: stub(off, []) })).checks.find((entry) => entry.id === 'tenant-settings').detail.split('\n')[0].includes('CreateAppWorkspaces'), false, 'a workspace that is given is not created');
+
+  const never = async () => { throw new Error('the tenant settings are only read in step 2'); };
+  for (const args of [['--skip-rayfin'], ['--what-if']]) assert.equal(statusOf(await preflight(args, { fabric: never }))['tenant-settings'], undefined, args.join(' '));
 });
 
 test('--rayfin-login needs keytar, and an install that cannot load it is a failing check before step 1 creates anything; without the option keytar is not looked at', async () => {

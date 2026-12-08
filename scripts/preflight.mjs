@@ -10,6 +10,7 @@ import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
 import { azureRightsCheck } from './lib/azure-rights.mjs';
+import { tenantSettingsCheck, workspaceNamed } from './lib/tenant-settings.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
 import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
 import {
@@ -465,6 +466,16 @@ export async function runPreflight(options, deps = {}) {
         ? check('fabric', 'Fabric capacity', 'ok', `${picked.capacity.displayName} (${picked.capacity.sku}, ${picked.capacity.region}) is the only active one and will be used`)
         : check('fabric', 'Fabric capacity', 'fail', picked.reason, 'Pass --capacity-name <name>, --capacity-id <id> or --workspace-id <id> (in a terminal, deploy.mjs and deploy-rayfin.mjs ask which capacity instead).');
     });
+
+    // The tenant settings that the deployment and the app depend on: read when this account is a Fabric administrator, else said to be tested by use (the lines of this check
+    // that follow, and the run itself).
+    await attempt('tenant-settings', 'Tenant settings', () => tenantSettingsCheck({
+      request,
+      servicePrincipal: account.user?.type === 'servicePrincipal',
+      creatingWorkspace: !options.workspaceId,
+      skipFuam: options.skipFuam === true,
+      workspaceExists: () => workspaceNamed(request, options.workspaceName),
+    }));
 
     await attempt('rayfin', 'Rayfin CLI', async () => {
       const installed = (deps.exists ?? fs.existsSync)(path.join(root, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json'));
