@@ -151,6 +151,184 @@ describe('summaryOnly', () => {
   });
 });
 
+describe('summarizeExecution on what the engine can send', () => {
+  const answer = (...rows: unknown[][]) =>
+    JSON.stringify({
+      executionResult: { tables: [{ columns: [{ name: 'Sales', type: 'Int64' }, { name: 'Region', type: 'String' }], rows }] },
+      semanticModel: { Name: 'Model' },
+    });
+  const SUMMARY = '{"rows":2,"columns":["Sales","Region"]}';
+  const SUGGESTION = 'Additional parser detected potential issues: [1] Query (1, 10) Name could not be resolved to a variable or table';
+  const UNREADABLE = 'The answer could not be summarized.';
+  const rows = answer([1, 'EMEA'], [2, 'APAC']);
+
+  it('reduces each document of an answer to its row count and column names, and keeps the text next to it', () => {
+    expect(summarizeExecution(`${rows}\n${SUGGESTION}`)).toBe(`${SUMMARY}\n${SUGGESTION}`);
+    expect(summarizeExecution(`${rows}\r\n${answer([1, 'x'])}\n`)).toBe(`${SUMMARY}\n{"rows":1,"columns":["Sales","Region"]}`);
+  });
+
+  it.each([
+    ['an answer cut at 300 characters', answer(...Array.from({ length: 30 }, (_, index) => [index, `EMEA ${index}`])).slice(0, 300)],
+    ['an answer printed over several lines', JSON.stringify(JSON.parse(rows), null, 2)],
+    ['an answer printed over several lines, with the suggestions of the engine', `${JSON.stringify(JSON.parse(rows), null, 2)}\n${SUGGESTION}`],
+    ['a document of another shape that holds rows', '{"results":[{"Rows":[["EMEA"]]}]}'],
+    ['a document that holds no table', '{"executionResult":{"tables":[]},"rows":[["EMEA"]]}'],
+    ['an answer after text on its line', `x ${rows}`],
+  ])('never passes on rows it cannot reduce: %s', (_name, part) => {
+    const out = summarizeExecution(part);
+    expect(out).toContain(UNREADABLE);
+    for (const value of ['EMEA', 'APAC', '"x"']) expect(out).not.toContain(value);
+    expect(out).not.toContain(SUGGESTION);
+  });
+
+  it('keeps an error document of the tool, which holds no rows, and an error in the execution result', () => {
+    for (const document of [
+      '{"Status":"error","Error":{"Code":"BadRequest","HttpStatusCode":400,"Message":"The ArtifactId parameter must be a valid GUID."}}',
+      '{"executionResult":{"error":{"message":"Out of memory."}}}',
+    ]) {
+      expect(summarizeExecution(document)).toBe(document);
+    }
+  });
+
+  it('keeps no more than 300 characters of the text of an error', () => {
+    expect(summarizeExecution(`DAX query syntax error: Query (1, 10) failed.\n${SUGGESTION}\n${'y'.repeat(400)}`)).toHaveLength(300);
+  });
+});
+
+describe('what an ExecuteQuery gives back', () => {
+  const DATA = "EVALUATE TOPN(100, 'Sales')";
+  const META = 'EVALUATE ROW("tables", COUNTROWS(INFO.VIEW.TABLES()))';
+  const answer = (...cells: unknown[][]) =>
+    JSON.stringify({
+      executionResult: { tables: [{ columns: [{ name: 'Sales', type: 'Int64' }, { name: 'Region', type: 'String' }], rows: cells }] },
+      semanticModel: { Name: 'Model' },
+    });
+  const ROWS = answer([1, 'EMEA'], [2, 'APAC']);
+  const SUMMARY = { rows: 2, columns: ['Sales', 'Region'] };
+  const reply = (...texts: string[]) =>
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(rpcResponse({ result: { content: texts.map((text) => ({ type: 'text', text })) } }));
+  const execute = (doFetch: typeof fetch, daxQueries: string[], extra: { summaryOnly?: boolean } = {}) =>
+    callFabricIq({ tool: 'ExecuteQuery', argsJson: JSON.stringify({ artifactId: GUID, daxQueries, maxRows: 50 }), ...extra }, 't', doFetch);
+  const lines = (text: string) => text.split('\n');
+
+  it('is a row count and the column names for a query that reads the data, whatever the browser says', async () => {
+    for (const extra of [{}, { summaryOnly: false }, { summaryOnly: undefined }, { summaryOnly: 'false' as unknown as boolean }, { summaryOnly: true }]) {
+      const out = await execute(reply(ROWS), [DATA], extra);
+      expect(out.ok).toBe(true);
+      expect(JSON.parse(out.text)).toEqual(SUMMARY);
+      expect(out.text).not.toContain('EMEA');
+    }
+  });
+
+  it('is the rows for the metadata reads of the app, unless the browser asks for a summary', async () => {
+    const rows = await execute(reply(ROWS), [META]);
+    expect(rows.text).toBe(ROWS);
+    const narrowed = await execute(reply(ROWS), [META], { summaryOnly: true });
+    expect(JSON.parse(narrowed.text)).toEqual(SUMMARY);
+  });
+
+  it('summarizes only the queries that read the data when a call has both, in either order', async () => {
+    const first = await execute(reply(ROWS, ROWS), [META, DATA]);
+    expect(lines(first.text)[0]).toBe(ROWS);
+    expect(JSON.parse(lines(first.text)[1])).toEqual(SUMMARY);
+
+    const second = await execute(reply(ROWS, ROWS), [DATA, META]);
+    expect(JSON.parse(lines(second.text)[0])).toEqual(SUMMARY);
+    expect(lines(second.text)[1]).toBe(ROWS);
+  });
+
+  it('summarizes every answer when they cannot be matched to the queries one by one', async () => {
+    // An extra part (the engine adds suggestions), a part that is empty, and fewer parts than queries.
+    for (const texts of [[ROWS, ROWS, 'Additional parser detected potential issues: [1] x'], ['', ROWS], [ROWS]]) {
+      const out = await execute(reply(...texts), [META, DATA]);
+      expect(out.ok).toBe(true);
+      expect(out.text, JSON.stringify(texts)).not.toContain('EMEA');
+    }
+  });
+
+  it('keeps the error of a query that failed, next to the answer of the one that ran', async () => {
+    const out = await execute(reply('DAX query syntax error: Query (1, 10) failed.', ROWS), [DATA, META]);
+    expect(lines(out.text)).toEqual(['DAX query syntax error: Query (1, 10) failed.', ROWS]);
+  });
+});
+
+describe('the arguments of a tool', () => {
+  const requests: Array<[string, Record<string, unknown>]> = [
+    ['DiscoverArtifacts', { searchQuery: 'sales', artifactTypes: ['SemanticModel'], maxResults: 25 }],
+    ['ResolveFabricItem', { fabricItemId: GUID }],
+    ['GetSemanticModelSchema', { artifactId: GUID }],
+    ['ValueSearch', { artifactId: GUID, searchTerms: ['a', 'b'] }],
+    ['ExecuteQuery', { artifactId: GUID, daxQueries: ['EVALUATE ROW("a", 1)'], maxRows: 5 }],
+    ['DatasetProperties', { artifactId: GUID, workspaceId: OTHER }],
+  ];
+  const reply = (text = 'ok') =>
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(rpcResponse({ result: { content: [{ type: 'text', text }] } }));
+  /** What the tool was called with. */
+  const sent = (doFetch: ReturnType<typeof reply>) =>
+    (JSON.parse(String((doFetch.mock.calls[2][1] as RequestInit).body)) as { params: { name: string; arguments: Record<string, unknown> } }).params;
+
+  it('are the ones the advisor sends, and the browser cannot add one', () => {
+    for (const [tool, args] of requests) {
+      expect(checkArguments(tool, args), tool).toBeNull();
+      expect(checkArguments(tool, { ...args, workspaceName: 'Finance' }), tool).toBe(`${tool} does not take the argument "workspaceName".`);
+    }
+    expect(checkArguments('GetSemanticModelSchema', { artifactId: GUID, queries: ['schema.Tables'] })).toContain('"queries"');
+    expect(checkArguments('ValueSearch', { artifactId: GUID, searchTerms: ['a'], scope: [{ tableName: 'Customer' }] })).toContain('"scope"');
+    expect(checkArguments('ExecuteQuery', { ...requests[4][1], summaryOnly: true })).toContain('"summaryOnly"');
+  });
+
+  it('are refused before any call, a name of an object included', async () => {
+    const doFetch = reply();
+    for (const argsJson of ['{"searchQuery":"x","workspaceName":"Finance"}', '{"searchQuery":"x","__proto__":{"artifactTypes":["Report"]}}']) {
+      expect(await callFabricIq({ tool: 'DiscoverArtifacts', argsJson }, 't', doFetch)).toMatchObject({ ok: false, code: 'bad_request' });
+    }
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
+  it('make a search list semantic models only, whatever the browser asks for', async () => {
+    for (const artifactTypes of [undefined, [], ['Report'], ['SemanticModel', 'Report'], 'Report', null]) {
+      const doFetch = reply();
+      const argsJson = JSON.stringify({ searchQuery: 'sales', maxResults: 10, artifactTypes });
+      expect(await callFabricIq({ tool: 'DiscoverArtifacts', argsJson }, 't', doFetch)).toMatchObject({ ok: true });
+      expect(sent(doFetch)).toEqual({ name: 'DiscoverArtifacts', arguments: { searchQuery: 'sales', maxResults: 10, artifactTypes: ['SemanticModel'] } });
+    }
+  });
+
+  it('go to the tool as the advisor sent them, for every tool', async () => {
+    for (const [tool, args] of requests.slice(1, 5)) {
+      const doFetch = reply();
+      expect(await callFabricIq({ tool, argsJson: JSON.stringify(args) }, 't', doFetch)).toMatchObject({ ok: true });
+      expect(sent(doFetch)).toEqual({ name: tool, arguments: args });
+    }
+  });
+
+  it('are limited: a search of 1 to 50 results, 1 to 20 search terms, an item to resolve that is not empty', () => {
+    for (const maxResults of [0, 51, 1.5, '5', null, Number.NaN]) {
+      expect(checkArguments('DiscoverArtifacts', { searchQuery: 'x', maxResults }), String(maxResults)).toContain('maxResults');
+    }
+    for (const maxResults of [undefined, 1, 25, 50]) expect(checkArguments('DiscoverArtifacts', { searchQuery: 'x', maxResults })).toBeNull();
+
+    const terms = (count: number) => Array.from({ length: count }, (_, index) => `term ${index}`);
+    for (const searchTerms of [undefined, [], terms(21), [''], [1], ['x'.repeat(201)], 'a']) {
+      expect(checkArguments('ValueSearch', { artifactId: GUID, searchTerms }), JSON.stringify(searchTerms)).toContain('searchTerms');
+    }
+    expect(checkArguments('ValueSearch', { artifactId: GUID, searchTerms: terms(20) })).toBeNull();
+
+    for (const fabricItemId of [undefined, '', 5, 'x'.repeat(2_001)]) {
+      expect(checkArguments('ResolveFabricItem', { fabricItemId }), String(fabricItemId)).toContain('fabricItemId');
+    }
+    expect(checkArguments('ResolveFabricItem', { fabricItemId: 'https://app.powerbi.com/groups/x/reports/y' })).toBeNull();
+  });
+});
+
 
 describe('checkArguments', () => {
   it('allows only the advisor tools', () => {

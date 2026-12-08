@@ -118,9 +118,11 @@ function toOutcome(result: unknown): FabricIqOutcome {
 
 export interface FabricIqCallerOptions {
   /**
-   * ExecuteQuery answers with `{"rows": n, "columns": [...]}` per query instead of the data, so business data never
-   * reaches the browser. For probe runs, which only need to know that a query ran. Other tools ignore it.
-   * Not for `inspectModel`: its metadata queries need the real rows, so it needs a caller without this option.
+   * ExecuteQuery answers with `{"rows": n, "columns": [...]}` per query instead of the data. For probe runs, which only
+   * need to know that a query ran. Other tools ignore it. The function does this for every query that is not one of the
+   * app's own metadata reads whatever the browser asks for (a probe is such a query), so this option can only narrow an
+   * answer: it also summarizes the metadata reads, which `inspectModel` needs with their rows, so that one needs a
+   * caller without this option.
    */
   summaryOnly?: boolean;
   /**

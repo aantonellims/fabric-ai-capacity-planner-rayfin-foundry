@@ -1,22 +1,29 @@
 /**
  * Bridge to the Fabric IQ MCP server (read-only semantic model tools) for the advisor.
  * The browser asks for one tool call at a time; this function runs it as the app identity and returns the text.
- * Only the tools the advisor needs are allowed, and ExecuteQuery is capped here as a second line of defense
- * (the browser applies the admin-approved probe plan before it ever calls this). DatasetProperties is the one
- * call that does not go to the MCP server: it reads the row-level security flags of a model from Power BI,
- * because no DAX function shows roles to anyone but a model admin.
+ * Only the tools the advisor needs are allowed, each with the arguments the advisor sends and no others (a search
+ * always lists semantic models), and ExecuteQuery is capped here as a second line of defense (the browser applies
+ * the admin-approved probe plan before it ever calls this). DatasetProperties is the one call that does not go to
+ * the MCP server: it reads the row-level security flags of a model from Power BI, because no DAX function shows
+ * roles to anyone but a model admin.
  *
- * The function runs as the app owner, so every signed-in user of the app reaches whatever the owner can read.
- * Two optional guards narrow that: a model allow-list (the ALLOWED_MODEL_IDS secret) and `summaryOnly`, which
- * makes a query return row counts and column names instead of data.
+ * The function runs as the app owner, so every signed-in user of the app reaches whatever the owner can read, and
+ * the browser cannot be trusted with what comes back: it is decided here. ExecuteQuery gives the rows of a query only
+ * when the query is one of the metadata reads of the app's own model inspection (`isMetadataOnlyDax`); for every
+ * other query it gives the number of rows and the column names, whatever `summaryOnly` says, and the short error
+ * text of a query that failed. A model allow-list (the ALLOWED_MODEL_IDS secret) narrows which models can be read at all.
  */
+import { isMetadataOnlyDax } from '@rayfin-app/shared';
 
 export interface FabricIqRequest {
   /** DiscoverArtifacts, ResolveFabricItem, GetSemanticModelSchema, ValueSearch or ExecuteQuery (MCP), or DatasetProperties (Power BI REST). */
   tool: string;
   /** Tool arguments as a JSON object string. */
   argsJson: string;
-  /** ExecuteQuery only: return the number of rows and the column names, never the rows. */
+  /**
+   * ExecuteQuery only: answer with the number of rows and the column names for every query, the metadata reads of the app
+   * included. It can only narrow an answer: the function gives no rows for any other query whatever this says.
+   */
   summaryOnly?: boolean;
 }
 
@@ -40,15 +47,23 @@ export const OPEN_POLICY: FabricIqPolicy = { allowedArtifactIds: null };
 
 const MCP_URL = 'https://api.fabric.microsoft.com/v1/mcp/fabriciq';
 const POWER_BI_API = 'https://api.powerbi.com/v1.0/myorg';
-/** The MCP tools, plus DatasetProperties: one Power BI REST read of the two row-level security flags of a model. */
-const ALLOWED_TOOLS = new Set([
-  'DiscoverArtifacts',
-  'ResolveFabricItem',
-  'GetSemanticModelSchema',
-  'ValueSearch',
-  'ExecuteQuery',
-  'DatasetProperties',
-]);
+
+/**
+ * The tools the advisor needs, with the arguments each takes from the browser: the ones the advisor sends and no others.
+ * The MCP tools take more (a search can list reports, a value search can be scoped, a schema can be queried): what the
+ * browser adds is refused, and what goes to the tool is built from these names alone (see `toolArguments`), so a caller
+ * cannot widen what is listed or read. DatasetProperties is not an MCP tool: it is one Power BI REST read of the two
+ * row-level security flags of a model.
+ */
+const TOOL_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
+  DiscoverArtifacts: ['searchQuery', 'artifactTypes', 'maxResults'],
+  ResolveFabricItem: ['fabricItemId'],
+  GetSemanticModelSchema: ['artifactId'],
+  ValueSearch: ['artifactId', 'searchTerms'],
+  ExecuteQuery: ['artifactId', 'daxQueries', 'maxRows'],
+  DatasetProperties: ['artifactId', 'workspaceId'],
+};
+const ALLOWED_TOOLS = new Set(Object.keys(TOOL_ARGUMENTS));
 const MAX_TEXT_CHARS = 400_000;
 const TIMEOUT_MS = 120_000;
 const GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -91,22 +106,35 @@ const NOT_ALLOWED = 'This semantic model is not on the list of models the app ma
 /** Returns an error message, or null when the call may proceed. */
 export function checkArguments(tool: string, args: Record<string, unknown>, policy: FabricIqPolicy = OPEN_POLICY): string | null {
   if (!ALLOWED_TOOLS.has(tool)) return `The tool ${tool} is not available.`;
+  const unexpected = Object.keys(args).find((name) => !TOOL_ARGUMENTS[tool].includes(name));
+  if (unexpected !== undefined) return `${tool} does not take the argument "${unexpected.slice(0, 40)}".`;
   const allowed = policy.allowedArtifactIds;
   if (tool === 'ResolveFabricItem') {
-    if (allowed === null) return null;
     const id = args.fabricItemId;
+    if (allowed === null) return typeof id === 'string' && id.length > 0 && id.length <= 2_000 ? null : 'fabricItemId is required.';
     if (typeof id !== 'string' || !GUID.test(id)) return 'Use the item id (a GUID) to resolve an item.';
     return allowed.has(id.toLowerCase()) ? null : NOT_ALLOWED;
   }
   if (tool === 'DiscoverArtifacts') {
-    return typeof args.searchQuery === 'string' && args.searchQuery.length > 0 && args.searchQuery.length <= 200
-      ? null
-      : 'searchQuery is required (up to 200 characters).';
+    if (typeof args.searchQuery !== 'string' || args.searchQuery.length === 0 || args.searchQuery.length > 200) {
+      return 'searchQuery is required (up to 200 characters).';
+    }
+    const limit = args.maxResults;
+    if (limit !== undefined && !(typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= 50)) {
+      return 'maxResults must be a whole number from 1 to 50.';
+    }
+    return null;
   }
   if (typeof args.artifactId !== 'string' || !GUID.test(args.artifactId)) return 'artifactId must be a GUID.';
   if (allowed !== null && !allowed.has(args.artifactId.toLowerCase())) return NOT_ALLOWED;
   if (tool === 'DatasetProperties' && (typeof args.workspaceId !== 'string' || !GUID.test(args.workspaceId))) {
     return 'workspaceId must be a GUID.';
+  }
+  if (tool === 'ValueSearch') {
+    const terms = args.searchTerms;
+    if (!Array.isArray(terms) || terms.length === 0 || terms.length > 20 || !terms.every((t) => typeof t === 'string' && t.length > 0 && t.length <= 200)) {
+      return 'searchTerms needs 1 to 20 terms of up to 200 characters.';
+    }
   }
   if (tool === 'ExecuteQuery') {
     const queries = args.daxQueries;
@@ -122,22 +150,82 @@ export function checkArguments(tool: string, args: Record<string, unknown>, poli
   return null;
 }
 
-/** One query result as `{ rows, columns }`. A failed query keeps its (short) error text. */
-export function summarizeExecution(part: string): string {
-  try {
-    const parsed: unknown = JSON.parse(part);
-    const tables = isRecord(parsed) && isRecord(parsed.executionResult) ? parsed.executionResult.tables : undefined;
-    if (Array.isArray(tables) && tables.length > 0 && isRecord(tables[0])) {
-      const table = tables[0];
-      const columns = Array.isArray(table.columns)
-        ? table.columns.map((column) => (isRecord(column) && typeof column.name === 'string' ? column.name : '')).filter(Boolean)
-        : [];
-      return JSON.stringify({ rows: Array.isArray(table.rows) ? table.rows.length : 0, columns });
-    }
-  } catch {
-    // Not JSON: an error message from the engine.
+/** The arguments that go to a tool whose call `checkArguments` accepted: the ones it takes, and the search always for semantic models. */
+export function toolArguments(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  const forwarded: Record<string, unknown> = {};
+  for (const name of TOOL_ARGUMENTS[tool] ?? []) {
+    if (Object.hasOwn(args, name) && args[name] !== undefined) forwarded[name] = args[name];
   }
-  return part.slice(0, 300);
+  if (tool === 'DiscoverArtifacts') forwarded.artifactTypes = ['SemanticModel'];
+  return forwarded;
+}
+
+const MAX_ERROR_CHARS = 300;
+const NOT_SUMMARIZED = 'The answer could not be summarized.';
+/** The keys under which an answer holds its data, in any letter case. */
+const ANSWER_KEYS = /"(?:rows|tables)"\s*:/i;
+
+/** `{ rows, columns }` for the first table of one answer document, or null when the document is not an answer in the shape of the tool. */
+function summaryOfAnswer(document: unknown): string | null {
+  const tables = isRecord(document) && isRecord(document.executionResult) ? document.executionResult.tables : undefined;
+  if (!Array.isArray(tables) || tables.length === 0 || !isRecord(tables[0])) return null;
+  const table = tables[0];
+  const columns = Array.isArray(table.columns)
+    ? table.columns.map((column) => (isRecord(column) && typeof column.name === 'string' ? column.name : '')).filter(Boolean)
+    : [];
+  return JSON.stringify({ rows: Array.isArray(table.rows) ? table.rows.length : 0, columns });
+}
+
+/** Whether a JSON document holds `rows` or `tables` anywhere in it: data that is not in the shape the summary reads. A document too deep to read is taken to hold them. */
+function holdsAnswer(value: unknown, depth = 0): boolean {
+  if (depth > 8) return true;
+  if (Array.isArray(value)) return value.some((item) => holdsAnswer(item, depth + 1));
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, item]) => /^(?:rows|tables)$/i.test(key) || holdsAnswer(item, depth + 1));
+}
+
+/**
+ * What goes back of one answer of ExecuteQuery in place of its data: `{ rows, columns }` for each document of the answer
+ * (a document is a line of JSON), and the short text of an error. A failed query keeps its message, which the engine
+ * can word with a value (an error is not a seal), and an error document of the tool is kept too. Anything that holds
+ * the rows or the tables of an answer and cannot be reduced to `{ rows, columns }` (a document of another shape, a
+ * document cut in the middle, one that is not on a line of its own) is never passed on: it is said to be unreadable, and
+ * the text around it is dropped with it.
+ */
+export function summarizeExecution(part: string): string {
+  const summaries: string[] = [];
+  const texts: string[] = [];
+  let unreadable = false;
+  for (const raw of part.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '') continue;
+    let document: unknown;
+    let isJson = true;
+    try {
+      document = JSON.parse(line);
+    } catch {
+      isJson = false;
+    }
+    const summary = isJson ? summaryOfAnswer(document) : null;
+    if (summary !== null) summaries.push(summary);
+    else if (isJson ? holdsAnswer(document) : ANSWER_KEYS.test(line)) unreadable = true;
+    else texts.push(line);
+  }
+  const text = unreadable ? [] : [texts.join('\n').slice(0, MAX_ERROR_CHARS)].filter(Boolean);
+  return [...summaries, ...(unreadable ? [NOT_SUMMARIZED] : []), ...text].join('\n');
+}
+
+/**
+ * The answers of an ExecuteQuery, as they go back: the rows only of the queries that are metadata reads of the app, and
+ * only when the browser did not ask for a summary; the others are summarized, whatever the browser said. A call that
+ * mixes both is answered query by query when the answers are known to come one for each query, in order; otherwise
+ * every answer is summarized, because the rows of a query must never be taken for the answer of a metadata read.
+ */
+function answersOf(queries: readonly string[], parts: string[], oneEach: boolean, summaryOnly: boolean): string[] {
+  const rows = queries.map((query) => !summaryOnly && isMetadataOnlyDax(query));
+  if (rows.every(Boolean)) return parts;
+  if (oneEach && parts.length === queries.length) return parts.map((part, index) => (rows[index] ? part : summarizeExecution(part)));
+  return parts.map(summarizeExecution);
 }
 
 /** Keeps only the allowed models of a DiscoverArtifacts answer. Null when the answer cannot be read. */
@@ -264,19 +352,20 @@ export async function callFabricIq(
       doFetch,
       token,
       init.session,
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: toolArguments(tool, args) } },
       signal
     );
     if (called.status < 200 || called.status >= 300) return httpFailure(called.status);
 
     const parsed = parseRpc(called.body);
     if (parsed.error) return fail('tool_error', (parsed.error.message ?? 'Fabric IQ reported an error.').slice(0, 300));
-    let parts = (parsed.result?.content ?? [])
-      .map((part) => (typeof part.text === 'string' ? part.text : ''))
-      .filter((part) => part.length > 0);
+    const items = (parsed.result?.content ?? []).map((part) => (typeof part.text === 'string' ? part.text : ''));
+    let parts = items.filter((part) => part.length > 0);
     if (parsed.result?.isError) return fail('tool_error', parts.join('\n').slice(0, 300) || 'The tool reported an error.');
 
-    if (tool === 'ExecuteQuery' && request.summaryOnly === true) parts = parts.map(summarizeExecution);
+    if (tool === 'ExecuteQuery') {
+      parts = answersOf(args.daxQueries as string[], parts, parts.length === items.length, request.summaryOnly === true);
+    }
     if (tool === 'DiscoverArtifacts' && policy.allowedArtifactIds !== null) {
       const allowed = policy.allowedArtifactIds;
       const filtered = parts.map((part) => filterDiscovered(part, allowed));

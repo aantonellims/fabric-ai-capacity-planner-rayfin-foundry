@@ -7,3 +7,5 @@
 export type UniversalAppSchema = Record<string, never>;
 
 export * from './capacity-events.js';
+export * from './dax-lexer.js';
+export * from './dax-metadata.js';
