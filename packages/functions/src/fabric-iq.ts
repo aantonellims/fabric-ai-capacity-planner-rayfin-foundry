@@ -10,8 +10,9 @@
  * The function runs as the app owner, so every signed-in user of the app reaches whatever the owner can read, and
  * the browser cannot be trusted with what comes back: it is decided here. ExecuteQuery gives the rows of a query only
  * when the query is one of the metadata reads of the app's own model inspection (`isMetadataOnlyDax`); for every
- * other query it gives the number of rows and the column names, whatever `summaryOnly` says, and the short error
- * text of a query that failed. A model allow-list (the ALLOWED_MODEL_IDS secret) narrows which models can be read at all.
+ * other query it gives the number of rows and the column names and no text of the engine (a query that fails is
+ * `QUERY_FAILED`, because the engine words its errors with the values of the query), whatever `summaryOnly` says.
+ * A model allow-list (the ALLOWED_MODEL_IDS secret) narrows which models can be read at all.
  */
 import { isMetadataOnlyDax } from '@rayfin-app/shared';
 
@@ -160,10 +161,13 @@ export function toolArguments(tool: string, args: Record<string, unknown>): Reco
   return forwarded;
 }
 
-const MAX_ERROR_CHARS = 300;
-const NOT_SUMMARIZED = 'The answer could not be summarized.';
-/** The keys under which an answer holds its data, in any letter case. */
-const ANSWER_KEYS = /"(?:rows|tables)"\s*:/i;
+/**
+ * What a query that reads data gets back in place of the message of the engine, whenever it fails or answers with
+ * something that is not a table. The engine words its errors with the values of the query (a type error quotes the cells
+ * that CONCATENATEX packed into one value), so no text of the engine can go back for such a query. It starts the way the
+ * engine's own errors do, "DAX query ... failed", which is how the app reads a failed query.
+ */
+export const QUERY_FAILED = 'DAX query failed. The app does not return the details of a failed query that reads data.';
 
 /** `{ rows, columns }` for the first table of one answer document, or null when the document is not an answer in the shape of the tool. */
 function summaryOfAnswer(document: unknown): string | null {
@@ -176,55 +180,42 @@ function summaryOfAnswer(document: unknown): string | null {
   return JSON.stringify({ rows: Array.isArray(table.rows) ? table.rows.length : 0, columns });
 }
 
-/** Whether a JSON document holds `rows` or `tables` anywhere in it: data that is not in the shape the summary reads. A document too deep to read is taken to hold them. */
-function holdsAnswer(value: unknown, depth = 0): boolean {
-  if (depth > 8) return true;
-  if (Array.isArray(value)) return value.some((item) => holdsAnswer(item, depth + 1));
-  if (!isRecord(value)) return false;
-  return Object.entries(value).some(([key, item]) => /^(?:rows|tables)$/i.test(key) || holdsAnswer(item, depth + 1));
+function parseOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * What goes back of one answer of ExecuteQuery in place of its data: `{ rows, columns }` for each document of the answer
- * (a document is a line of JSON), and the short text of an error. A failed query keeps its message, which the engine
- * can word with a value (an error is not a seal), and an error document of the tool is kept too. Anything that holds
- * the rows or the tables of an answer and cannot be reduced to `{ rows, columns }` (a document of another shape, a
- * document cut in the middle, one that is not on a line of its own) is never passed on: it is said to be unreadable, and
- * the text around it is dropped with it.
+ * What goes back of one part of the answer of a query that reads data: `{ rows, columns }` for the answer in it (the
+ * whole part, or each line of it that is one: the engine answers one line for each query), and for anything else the
+ * text {@link QUERY_FAILED}, once for the lines in a row. Nothing of the engine's text goes back: not the message of an
+ * error, not its suggestions, not an error document of the tool, not an answer that is cut or of another shape. A
+ * number of rows and the names of the columns are all that is passed on of an answer.
  */
 export function summarizeExecution(part: string): string {
-  const summaries: string[] = [];
-  const texts: string[] = [];
-  let unreadable = false;
-  for (const raw of part.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === '') continue;
-    let document: unknown;
-    let isJson = true;
-    try {
-      document = JSON.parse(line);
-    } catch {
-      isJson = false;
-    }
-    const summary = isJson ? summaryOfAnswer(document) : null;
-    if (summary !== null) summaries.push(summary);
-    else if (isJson ? holdsAnswer(document) : ANSWER_KEYS.test(line)) unreadable = true;
-    else texts.push(line);
+  const whole = summaryOfAnswer(parseOrNull(part));
+  if (whole !== null) return whole;
+  const replies: string[] = [];
+  for (const line of part.split(/\r?\n/)) {
+    if (line.trim() === '') continue;
+    const reply = summaryOfAnswer(parseOrNull(line)) ?? QUERY_FAILED;
+    if (reply !== QUERY_FAILED || replies.at(-1) !== QUERY_FAILED) replies.push(reply);
   }
-  const text = unreadable ? [] : [texts.join('\n').slice(0, MAX_ERROR_CHARS)].filter(Boolean);
-  return [...summaries, ...(unreadable ? [NOT_SUMMARIZED] : []), ...text].join('\n');
+  return replies.length > 0 ? replies.join('\n') : QUERY_FAILED;
 }
 
 /**
- * The answers of an ExecuteQuery, as they go back: the rows only when every query of the call is one of the metadata
- * reads of the app and the browser did not ask for a summary. One query that is not, makes every answer of the call a
- * summary: the content items of an answer are not known to come one for each query, in order (the engine adds its
- * suggestions, an item can be empty), so the answer of a query that reads the data must never be taken for the answer of
- * a metadata read. The app never mixes the two in one call.
+ * Whether what the engine says of an ExecuteQuery may go back as it is, its rows and its errors alike: every query of
+ * the call is one of the metadata reads of the app and the browser did not ask for a summary. One query that is not
+ * makes every answer of the call a summary: the content items of an answer are not known to come one for each query, in
+ * order (the engine adds its suggestions, an item can be empty), so the answer of a query that reads the data must never
+ * be taken for the answer of a metadata read. The app never mixes the two in one call.
  */
-function answersOf(queries: readonly string[], parts: string[], summaryOnly: boolean): string[] {
-  const readable = !summaryOnly && queries.every((query) => isMetadataOnlyDax(query));
-  return readable ? parts : parts.map(summarizeExecution);
+function returnsEngineAnswer(queries: readonly string[], summaryOnly: boolean): boolean {
+  return !summaryOnly && queries.every((query) => isMetadataOnlyDax(query));
 }
 
 /** Keeps only the allowed models of a DiscoverArtifacts answer. Null when the answer cannot be read. */
@@ -357,13 +348,20 @@ export async function callFabricIq(
     if (called.status < 200 || called.status >= 300) return httpFailure(called.status);
 
     const parsed = parseRpc(called.body);
-    if (parsed.error) return fail('tool_error', (parsed.error.message ?? 'Fabric IQ reported an error.').slice(0, 300));
+    const raw = tool !== 'ExecuteQuery' || returnsEngineAnswer(args.daxQueries as string[], request.summaryOnly === true);
+    if (parsed.error) {
+      const message = (parsed.error.message ?? 'Fabric IQ reported an error.').slice(0, 300);
+      return fail('tool_error', raw ? message : QUERY_FAILED);
+    }
     let parts = (parsed.result?.content ?? [])
       .map((part) => (typeof part.text === 'string' ? part.text : ''))
       .filter((part) => part.length > 0);
-    if (parsed.result?.isError) return fail('tool_error', parts.join('\n').slice(0, 300) || 'The tool reported an error.');
+    if (parsed.result?.isError) {
+      const message = parts.join('\n').slice(0, 300) || 'The tool reported an error.';
+      return fail('tool_error', raw ? message : QUERY_FAILED);
+    }
 
-    if (tool === 'ExecuteQuery') parts = answersOf(args.daxQueries as string[], parts, request.summaryOnly === true);
+    if (tool === 'ExecuteQuery' && !raw) parts = parts.map(summarizeExecution);
     if (tool === 'DiscoverArtifacts' && policy.allowedArtifactIds !== null) {
       const allowed = policy.allowedArtifactIds;
       const filtered = parts.map((part) => filterDiscovered(part, allowed));

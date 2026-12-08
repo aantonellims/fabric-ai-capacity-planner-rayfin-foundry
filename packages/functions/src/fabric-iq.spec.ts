@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { callFabricIq, checkArguments, filterDiscovered, parseAllowList, summarizeExecution } from './fabric-iq.js';
+import { QUERY_FAILED, callFabricIq, checkArguments, filterDiscovered, parseAllowList, summarizeExecution } from './fabric-iq.js';
 
 const GUID = 'fab1c00d-0000-4000-8000-00000000000d';
 const OTHER = 'fab1c014-0000-4000-8000-000000000014';
@@ -126,8 +126,8 @@ describe('summaryOnly', () => {
     expect(JSON.parse(summarizeExecution(result))).toEqual({ rows: 2, columns: ['Sales', 'Region'] });
   });
 
-  it('keeps a short engine error', () => {
-    expect(summarizeExecution('DAX query syntax error: ' + 'x'.repeat(500))).toHaveLength(300);
+  it('returns no text of the engine for a query that failed', () => {
+    expect(summarizeExecution('DAX query syntax error: ' + 'x'.repeat(500))).toBe(QUERY_FAILED);
   });
 
   it('never returns rows through callFabricIq', async () => {
@@ -159,39 +159,47 @@ describe('summarizeExecution on what the engine can send', () => {
     });
   const SUMMARY = '{"rows":2,"columns":["Sales","Region"]}';
   const SUGGESTION = 'Additional parser detected potential issues: [1] Query (1, 10) Name could not be resolved to a variable or table';
-  const UNREADABLE = 'The answer could not be summarized.';
   const rows = answer([1, 'EMEA'], [2, 'APAC']);
 
-  it('reduces each document of an answer to its row count and column names, and keeps the text next to it', () => {
-    expect(summarizeExecution(`${rows}\n${SUGGESTION}`)).toBe(`${SUMMARY}\n${SUGGESTION}`);
+  it('reduces an answer to its row count and column names, whole or one line for each query', () => {
+    expect(summarizeExecution(rows)).toBe(SUMMARY);
+    expect(summarizeExecution(JSON.stringify(JSON.parse(rows), null, 2))).toBe(SUMMARY);
     expect(summarizeExecution(`${rows}\r\n${answer([1, 'x'])}\n`)).toBe(`${SUMMARY}\n{"rows":1,"columns":["Sales","Region"]}`);
+  });
+
+  it('says that a query failed in fixed words, and passes on nothing of what the engine wrote', () => {
+    for (const part of [
+      `DAX query syntax error: DAX query execution failed: Query (1, 10) Failed to resolve name 'NoSuchTable'.\n${SUGGESTION}`,
+      "Cannot convert value 'Alpha|Beta|Gamma' of type Text to type Number.",
+      '{"Status":"error","Error":{"Code":"BadRequest","HttpStatusCode":400,"Message":"The ArtifactId parameter must be a valid GUID."}}',
+      '{"executionResult":{"error":{"message":"Out of memory."}}}',
+      '',
+    ]) {
+      expect(summarizeExecution(part)).toBe(QUERY_FAILED);
+    }
+  });
+
+  it('says that a query failed in a line the app reads as a failed query', () => {
+    // The browser tells a failed query by a line that starts "DAX query" and says it failed (`plainTextError` in the caller).
+    expect(QUERY_FAILED).toMatch(/^DAX query\b/i);
+    expect(QUERY_FAILED).toMatch(/\b(?:error|failed)\b/i);
+  });
+
+  it('gives one answer or one failure for each query, in the order the engine wrote them', () => {
+    expect(summarizeExecution(`${rows}\nDAX query syntax error: x\n${SUGGESTION}`)).toBe(`${SUMMARY}\n${QUERY_FAILED}`);
+    expect(summarizeExecution(`DAX query syntax error: x\n${SUGGESTION}\n${rows}`)).toBe(`${QUERY_FAILED}\n${SUMMARY}`);
   });
 
   it.each([
     ['an answer cut at 300 characters', answer(...Array.from({ length: 30 }, (_, index) => [index, `EMEA ${index}`])).slice(0, 300)],
-    ['an answer printed over several lines', JSON.stringify(JSON.parse(rows), null, 2)],
-    ['an answer printed over several lines, with the suggestions of the engine', `${JSON.stringify(JSON.parse(rows), null, 2)}\n${SUGGESTION}`],
+    ['an answer cut in the middle, with the suggestions of the engine', `${rows.slice(0, 120)}\n${SUGGESTION}`],
     ['a document of another shape that holds rows', '{"results":[{"Rows":[["EMEA"]]}]}'],
     ['a document that holds no table', '{"executionResult":{"tables":[]},"rows":[["EMEA"]]}'],
     ['an answer after text on its line', `x ${rows}`],
-  ])('never passes on rows it cannot reduce: %s', (_name, part) => {
+  ])('never passes on a value it cannot reduce: %s', (_name, part) => {
     const out = summarizeExecution(part);
-    expect(out).toContain(UNREADABLE);
+    expect(out).toBe(QUERY_FAILED);
     for (const value of ['EMEA', 'APAC', '"x"']) expect(out).not.toContain(value);
-    expect(out).not.toContain(SUGGESTION);
-  });
-
-  it('keeps an error document of the tool, which holds no rows, and an error in the execution result', () => {
-    for (const document of [
-      '{"Status":"error","Error":{"Code":"BadRequest","HttpStatusCode":400,"Message":"The ArtifactId parameter must be a valid GUID."}}',
-      '{"executionResult":{"error":{"message":"Out of memory."}}}',
-    ]) {
-      expect(summarizeExecution(document)).toBe(document);
-    }
-  });
-
-  it('keeps no more than 300 characters of the text of an error', () => {
-    expect(summarizeExecution(`DAX query syntax error: Query (1, 10) failed.\n${SUGGESTION}\n${'y'.repeat(400)}`)).toHaveLength(300);
   });
 });
 
@@ -206,12 +214,13 @@ describe('what an ExecuteQuery gives back', () => {
   const ROWS = answer([1, 'EMEA'], [2, 'APAC']);
   const COUNT = JSON.stringify({ executionResult: { tables: [{ columns: [{ name: 'tables', type: 'Int64' }], rows: [[6]] }] }, semanticModel: { Name: 'Model' } });
   const SUMMARY = { rows: 2, columns: ['Sales', 'Region'] };
-  const reply = (...texts: string[]) =>
+  const respond = (body: unknown) =>
     vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
       .mockResolvedValueOnce(new Response(null, { status: 202 }))
-      .mockResolvedValueOnce(rpcResponse({ result: { content: texts.map((text) => ({ type: 'text', text })) } }));
+      .mockResolvedValueOnce(rpcResponse(body));
+  const reply = (...texts: string[]) => respond({ result: { content: texts.map((text) => ({ type: 'text', text })) } });
   const execute = (doFetch: typeof fetch, daxQueries: string[], extra: { summaryOnly?: boolean } = {}) =>
     callFabricIq({ tool: 'ExecuteQuery', argsJson: JSON.stringify({ artifactId: GUID, daxQueries, maxRows: 50 }), ...extra }, 't', doFetch);
   const lines = (text: string) => text.split('\n');
@@ -253,9 +262,47 @@ describe('what an ExecuteQuery gives back', () => {
     }
   });
 
-  it('keeps the error of a query that failed, next to the summary of the one that ran', async () => {
+  it('says a query failed in fixed words, next to the summary of the one that ran', async () => {
     const out = await execute(reply('DAX query syntax error: Query (1, 10) failed.', ROWS), [DATA, META]);
-    expect(lines(out.text)).toEqual(['DAX query syntax error: Query (1, 10) failed.', JSON.stringify(SUMMARY)]);
+    expect(lines(out.text)).toEqual([QUERY_FAILED, JSON.stringify(SUMMARY)]);
+  });
+
+  describe('the words of the engine', () => {
+    // CONCATENATEX packs the cells of many rows into one value, and the engine quotes the value in a type error.
+    const PACKING = `EVALUATE ROW("x", VALUE(CONCATENATEX(TOPN(100, 'Sales'), 'Sales'[Customer], "|")))`;
+    const QUOTED = "Cannot convert value 'Alpha|Beta|Gamma' of type Text to type Number.";
+    const TYPE_ERROR = `DAX query syntax error: DAX query execution failed: Query (1, 10) ${QUOTED}\nAdditional parser detected potential issues: [1] ${QUOTED}`;
+    const toolError = (text: string) => ({ result: { isError: true, content: [{ type: 'text', text }] } });
+    const protocolError = (message: string) => ({ error: { code: -32000, message } });
+
+    it('never leave the function for a query that reads the data, however the engine reports them', async () => {
+      const reports: Array<[string, unknown, object]> = [
+        ['as the answer', { result: { content: [{ type: 'text', text: TYPE_ERROR }] } }, { ok: true, text: QUERY_FAILED }],
+        ['as an error of the tool', toolError(TYPE_ERROR), { ok: false, code: 'tool_error', message: QUERY_FAILED }],
+        ['as an error of the protocol', protocolError(TYPE_ERROR), { ok: false, code: 'tool_error', message: QUERY_FAILED }],
+      ];
+      for (const [how, body, expected] of reports) {
+        for (const extra of [{}, { summaryOnly: true }]) {
+          const out = await execute(respond(body), [PACKING], extra);
+          expect(JSON.stringify(out), how).not.toContain('Alpha');
+          expect(out, how).toMatchObject(expected);
+        }
+      }
+    });
+
+    it('never leave the function for a metadata read that the browser asked to summarize', async () => {
+      for (const body of [toolError(TYPE_ERROR), protocolError(TYPE_ERROR)]) {
+        const out = await execute(respond(body), [META], { summaryOnly: true });
+        expect(out).toMatchObject({ ok: false, message: QUERY_FAILED });
+      }
+    });
+
+    it('stay with a metadata read, which the app needs to explain a failed inspection', async () => {
+      const message = 'DAX query syntax error: Query (1, 10) The function INFO.VIEW.TABLES is not available.';
+      expect(await execute(reply(message), [META])).toMatchObject({ ok: true, text: message });
+      expect(await execute(respond(toolError(message)), [META])).toMatchObject({ ok: false, code: 'tool_error', message });
+      expect(await execute(respond(protocolError(message)), [META])).toMatchObject({ ok: false, code: 'tool_error', message });
+    });
   });
 });
 

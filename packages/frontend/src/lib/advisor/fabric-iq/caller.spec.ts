@@ -361,6 +361,15 @@ describe('normalizeOutcome', () => {
       expect(failed).toEqual({ ok: false, code: 'tool_error', message: 'DAX query syntax error: Query (1, 10) bad' });
     });
 
+    it('read the fixed words of the bridge for a query that failed as a failure, whether it came as the answer or as the refusal of the call', () => {
+      // QUERY_FAILED of the fabricIq function: the bridge gives no engine message for a query that reads data.
+      const message = 'DAX query failed. The app does not return the details of a failed query that reads data.';
+      const mixed = ok([summaryText(1, ['a']), message].join('\n'));
+      expect(normalizeOutcome(mixed)).toBe(mixed);
+      expect(failure(normalizeOutcome(ok(message)))).toEqual({ ok: false, code: 'tool_error', message });
+      expect(failure(normalizeOutcome({ ok: false, code: 'tool_error', message }))).toEqual({ ok: false, code: 'tool_error', message });
+    });
+
     it('fail when the bridge cut a JSON error at 300 characters (it cuts what it cannot summarize)', () => {
       const cut = FIXTURES.schemaBadArtifact.slice(0, 300);
       expect(() => JSON.parse(cut)).toThrow();
