@@ -95,7 +95,7 @@ node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a
 node scripts/turn.mjs --q "Assess the model with the id fab1c00d-0000-4000-8000-00000000000d" --allow-list not-allowed     # what the Advisor says when the owner's list refuses a model (the id is the mock model's; or not-configured)
 ```
 
-The evals were run on `gpt-6.1-terra`, the default model of the deployment. Another model counts as validated only when the whole suite has passed on an agent deployed on it (`gpt-6.1-sol` is known by name, and is not validated until then; [docs/deployment.md](../docs/deployment.md#model-and-quota)).
+The 27 evals of 23 November 2026 were run on `gpt-6.1-terra`, the default model of the deployment; the 33-scenario suite and the text of this release have not been run on any agent yet. Another model counts as validated only when the whole suite has passed on an agent deployed on it (`gpt-6.1-sol` is known by name, and is not validated until then; [docs/deployment.md](../docs/deployment.md#model-and-quota)).
 
 The evals check behavior, not wording: the right tools in the right order, no plan change without a patch, no probe
 before the admin agrees, no probe cost read in the same turn as the run, honest handling of unavailable or stale data,
@@ -123,5 +123,5 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
 
 - A conversation round carries about 25,000 input tokens (instructions, three skills, nine tool schemas and everything said so far; the harness sends them all on every round) and takes 5 seconds at the median, so a conversation that is running uses about 280,000 tokens a minute.
   A conversation takes 1 to 9 rounds, 133,000 tokens at the median (measured on `gpt-6.1-terra`, the model the evals are run on, with the 27 evals of 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
-  **Those figures are to be measured again.** The instructions, the Skills and the tool descriptions have grown by 9,444 characters since (a count: 13 %), which at about four characters a token is some 2,400 more input tokens on every round (an estimate, not a measurement). The README and [docs/deployment.md](../docs/deployment.md#model-and-quota) quote the same measurement.
+  **Those figures are to be measured again.** The instructions, the Skills and the tool descriptions have grown by 9,692 characters since (a count: 14.5 %), which at about four characters a token is some 2,400 more input tokens on every round (an estimate, not a measurement). The README and [docs/deployment.md](../docs/deployment.md#model-and-quota) quote the same measurement.
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.
