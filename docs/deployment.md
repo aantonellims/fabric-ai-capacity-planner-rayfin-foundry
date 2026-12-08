@@ -279,7 +279,7 @@ Run the same command again to update. What a rerun does:
 | You change | Run | Notes |
 |---|---|---|
 | The code of the app | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` | Updates the app item in place; the recorded workspace, item, connectors and secrets are reused. FUAM is named every time (or `--skip-fuam`). The models the app may read are reused when you give neither `--allowed-models` nor `--allow-all-models`; a new choice sets the secret again |
-| The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs` (Node.js 22.18 or newer), then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published |
+| The agent (instructions, Skills, tool contracts) | `node agent/scripts/build-azure-yaml.mjs` (Node.js 22.18 or newer), then `node scripts/deploy-agents.mjs --environment <environment>` | Only what changed is published ([below](#updating-only-the-agent)) |
 | Anything in Azure (the model, the capacity, the region) | `node scripts/provision.mjs --subscription <id> --environment <environment>` with the new option | The names you chose and the capacity that is deployed are kept |
 | Everything | `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` | As for step 2, FUAM is named every time (or `--skip-fuam`), and so are the models the app may read unless the recorded ones are meant |
 | The secret of the accelerator reader | Step 2 again, with the same `--capacity-events-uri` | A new secret is made when the recorded one ends within 14 days, or none is recorded |
@@ -289,6 +289,19 @@ A different subscription for an existing environment is refused: use another `--
 
 **Which version is deployed.** Every script starts with the line `AI Capacity Planner v1.0.0 (abc1234)`, and so does the summary of the notebook: the version of the project (the `version` of the root `package.json`) and the commit it was made from. The commit is the one that `git archive` wrote into `packages/shared/src/build-info.ts` (the zip of **Code**, **Download ZIP** and the release zip carry it) or, in a clone, the one git reports; when neither knows it, the line has no commit rather than a guess.
 Step 2 hands a commit that only git knows to the build of the web site as `APP_COMMIT`. [Check a deployment](#check-a-deployment) asks the deployed app for its version and compares it with this one.
+
+### Updating only the agent
+
+`node scripts/deploy-agents.mjs --environment <environment>` registers the three Skills of [`agent/skills/`](../agent/skills) and publishes the agent `cu-planner-advisor`; step 1 runs it. It takes `--environment <name>`, `--azd-path <executable>` (the `azd` to use, 1.37 or newer; `--azd` is its earlier name) and three switches:
+
+| Switch | What it does |
+|---|---|
+| `--skip-skills` | Registers no Skill: the versions recorded for the environment, or the default versions the project holds, are pinned |
+| `--republish` | Publishes the agent again even when what the project runs is the same. Every publication is a new version of the agent |
+| `--render-only` | Writes the azd project (`agent/.deploy/`, git-ignored) and calls nothing: it shows what would be published. It needs the Skill versions that an earlier run recorded |
+
+**Only what changed is published.** A Skill whose files are the ones this machine registered is left alone. With no such record (a new machine, a new notebook session) the script asks the project: it downloads the Skill version that the published agent pins, the default one and the latest, and uses the one that holds the same files, so that a rerun that changes nothing registers no new Skill version. The agent is published again only when its content differs from what the project runs: the instructions, the pinned Skill versions, the tool contracts, the model deployment, the harness; the line it prints says which.
+When a download fails or the files differ, the Skill is registered as a new version, as it was before this check existed.
 
 ### Where state lives
 

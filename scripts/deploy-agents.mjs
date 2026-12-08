@@ -46,35 +46,42 @@ export function parseAgentArgs(args, defaults = {}) {
   return options;
 }
 
-// A Skill is a folder with a SKILL.md that has unquoted name and description front matter. Returns a hash of every file, which is how a changed Skill is told from an unchanged one.
-export function validateSkillPackage(name, directory) {
+// The files of a Skill package, in a fixed order: [{ file, relative, content }] (paths with "/" whatever the system). A package holds files and folders only.
+function* skillFiles(directory, folder = directory) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) yield* skillFiles(directory, file);
+    else if (entry.isFile()) yield { file, relative: path.relative(directory, file).split(path.sep).join('/'), content: fs.readFileSync(file) };
+    else throw new Error('Skill packages cannot contain symlinks or special files.');
+  }
+}
+
+// A hash of every file of a Skill package (its path and its bytes), which is how a changed Skill is told from an unchanged one, here and in the project (see findSameSkillVersion).
+export function hashSkillFiles(directory) {
   const hash = createHash('sha256');
+  for (const { relative, content } of skillFiles(directory)) hash.update(relative).update(content);
+  return hash.digest('hex');
+}
+
+// A Skill is a folder with a SKILL.md that has unquoted name and description front matter. Returns the hash of every file (hashSkillFiles).
+export function validateSkillPackage(name, directory) {
   const skill = fs.readFileSync(path.join(directory, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
   if (!skill.startsWith('---\n') || !new RegExp(`^name: ${name}$`, 'm').test(skill) || !/^description: (?!['"])\S/m.test(skill)) {
     throw new Error(`Skill ${name} needs valid unquoted name/description front matter.`);
   }
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(file);
-      else if (entry.isFile()) {
-        const content = fs.readFileSync(file);
-        hash.update(path.relative(directory, file).split(path.sep).join('/')).update(content);
-        if (!entry.name.endsWith('.md')) continue;
-        for (const match of content.toString('utf8').matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-          const target = match[1].split('#')[0];
-          if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-          const resolved = path.resolve(path.dirname(file), decodeURIComponent(target));
-          const relative = path.relative(directory, resolved);
-          if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative) || !fs.existsSync(resolved)) {
-            throw new Error(`Skill ${name} has a missing or out-of-package reference: ${path.relative(directory, file)} -> ${target}`);
-          }
-        }
-      } else throw new Error('Skill packages cannot contain symlinks or special files.');
+  for (const { file, relative, content } of skillFiles(directory)) {
+    if (!relative.endsWith('.md')) continue;
+    for (const match of content.toString('utf8').matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+      const target = match[1].split('#')[0];
+      if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+      const resolved = path.resolve(path.dirname(file), decodeURIComponent(target));
+      const relativeTarget = path.relative(directory, resolved);
+      if (relativeTarget.startsWith(`..${path.sep}`) || relativeTarget === '..' || path.isAbsolute(relativeTarget) || !fs.existsSync(resolved)) {
+        throw new Error(`Skill ${name} has a missing or out-of-package reference: ${path.relative(directory, file)} -> ${target}`);
+      }
     }
-  };
-  walk(directory);
-  return hash.digest('hex');
+  }
+  return hashSkillFiles(directory);
 }
 
 // The agent as the Foundry project gets it: agent/agent.json with the immutable version of each Skill and the name of the model deployment of this project, and the azd project
@@ -126,6 +133,63 @@ export function verifyPublishedDefinition(published, rendered) {
 }
 
 const blockingSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// ---------- is it what the project already has? ----------
+// A run on a machine or in a notebook session that has no record of an earlier one (a new session, D-020) still must not publish a new version of an agent, or of a Skill, whose content
+// is what the project already holds: that only makes another version, and so another agent. The project is asked, and a doubt is settled by publishing, as before.
+const plainText = (text) => String(text).replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim();
+const camelKey = (key) => key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+
+// Collects where `actual` does not hold what `wanted` says. `actual` may hold more (the project adds its own fields), keys may be snake_case or camelCase, and text is compared without the
+// line ends and trailing spaces that a service may change. Lists are compared in order: the callers put the lists whose order does not matter in a fixed order first.
+function holds(wanted, actual, where, differences) {
+  if (wanted === null || wanted === undefined) return;
+  if (typeof wanted === 'string') {
+    if (typeof actual !== 'string' || plainText(wanted) !== plainText(actual)) differences.push(where);
+  } else if (Array.isArray(wanted)) {
+    if (!Array.isArray(actual) || actual.length !== wanted.length) differences.push(where);
+    else wanted.forEach((item, index) => holds(item, actual[index], `${where}[${index}]`, differences));
+  } else if (typeof wanted === 'object') {
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual)) { differences.push(where); return; }
+    for (const [key, value] of Object.entries(wanted)) {
+      const found = Object.keys(actual).find((name) => camelKey(name) === camelKey(key));
+      if (found === undefined) { if (value !== null && value !== undefined) differences.push(`${where}.${key}`); continue; }
+      holds(value, actual[found], `${where}.${key}`, differences);
+    }
+  } else if (wanted !== actual) differences.push(where);
+}
+
+// What differs between the agent the project runs and the one this run would publish: the names of the parts (kind, model, harness, instructions, skills, tools), none when the project
+// already has it. The instructions and the tool contracts are compared too, not only their names: verifyPublishedDefinition says that the structure is right, this says that nothing changed.
+export function definitionDifferences(published, rendered) {
+  if (!published || typeof published !== 'object') return ['the published definition could not be read'];
+  const differences = [];
+  for (const field of ['kind', 'model', 'harness', 'instructions']) holds(rendered[field], published[field], field, differences);
+  const skills = (list) => (Array.isArray(list) ? list : []).map((skill) => ({ name: skill?.name, version: String(skill?.version) })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  holds(skills(rendered.skills), skills(published.skills), 'skills', differences);
+  const tools = (list) => [...(Array.isArray(list) ? list : [])].sort((a, b) => `${a?.type}:${a?.name ?? ''}`.localeCompare(`${b?.type}:${b?.name ?? ''}`));
+  holds(tools(rendered.tools), tools(published.tools), 'tools', differences);
+  return [...new Set(differences.map((where) => where.split(/[.[]/)[0]))];
+}
+
+// Where the files of a downloaded Skill are: the folder itself, or the one folder in it that holds SKILL.md (an archive may carry its folder). undefined when there is none.
+export function skillRootOf(folder) {
+  if (fs.existsSync(path.join(folder, 'SKILL.md'))) return folder;
+  const inside = fs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory() && fs.existsSync(path.join(folder, entry.name, 'SKILL.md')));
+  return inside.length === 1 ? path.join(folder, inside[0].name) : undefined;
+}
+
+// The version, among `candidates`, whose files are the files this run would register: undefined when none is. `download(version)` returns the folder of the files of a version (undefined
+// when it cannot be had), which is hashed as the local package is.
+export function findSameSkillVersion({ hash, candidates, download }) {
+  for (const version of candidates) {
+    let folder;
+    try { folder = download(version); } catch { folder = undefined; }
+    if (!folder) continue;
+    try { if (hashSkillFiles(folder) === hash) return String(version); } catch { /* a package that cannot be read is not this one */ }
+  }
+  return undefined;
+}
 
 // azd prints a bare null, not [], for a list that is empty because nothing was created in the project yet.
 export function asList(value, label) {
@@ -217,30 +281,36 @@ export function ensureAzdProject(directory, name = 'cu-planner-advisor-deploy') 
   return true;
 }
 
-export async function deployAgent(args = process.argv.slice(2), { answers = agentAnswers } = {}) {
+// `deps` is for the tests: answers (does the published agent answer), command (azd, in place of the program), root (the folder of the project) and activeTenant.
+export async function deployAgent(args = process.argv.slice(2), { answers = agentAnswers, command: runAzd, root: projectRoot = root, activeTenant } = {}) {
   const options = parseAgentArgs(args);
   if (options.help) {
     console.log('Usage: node scripts/deploy-agents.mjs [--environment <name>] [--azd-path <executable>] [--skip-skills] [--republish] [--render-only]\n  --azd-path     azd 1.37+, if the one on PATH is older (--azd is the same option under its earlier name)\n  --skip-skills  Use the Skill versions already recorded or published, and register no Skill\n  --republish    publish the agent again even when its rendered definition is unchanged\n  --render-only  Render the azd project without any cloud call');
     return;
   }
-  const stateFile = path.join(root, 'infra', '.deployment', options.environment, 'state.json');
+  const agentFolder = path.join(projectRoot, 'agent');
+  const renderFolder = path.join(agentFolder, '.deploy');
+  const stateFile = path.join(projectRoot, 'infra', '.deployment', options.environment, 'state.json');
   if (!fs.existsSync(stateFile)) throw new Error('Deploy the Azure Foundry resources first; no private deployment state was found.');
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   if (!state.azure?.projectEndpoint || !state.azure?.projectResourceId) throw new Error('Deploy the Azure Foundry resources first.');
-  const agent = readAgentDefinition();
+  const agent = readAgentDefinition(path.join(agentFolder, 'agent.json'));
   const nativeState = state.native ?? { skills: {} };
   nativeState.skills ??= {};
   const azdEnvironment = `${options.environment}-agent`;
   const deploy = !options.renderOnly;
+  // What the project runs now (see below), kept for the decision to publish.
+  let published;
   const save = () => {
     state.native = nativeState;
     fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
   };
   // azd keeps its own profile for this deployment, so the operator's global azd configuration is never changed.
-  const azdConfigDir = process.env.AZD_CONFIG_DIR || path.join(root, 'infra', '.deployment', 'azd');
+  const azdConfigDir = process.env.AZD_CONFIG_DIR || path.join(projectRoot, 'infra', '.deployment', 'azd');
   function command(commandArgs, capture = true, extraEnv = {}) {
+    if (runAzd) return runAzd(commandArgs, capture, extraEnv);
     const result = spawnSync(options.azd, commandArgs, {
-      cwd: renderDir, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+      cwd: renderFolder, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
       env: withAzdOnPath({ ...process.env, AZD_CONFIG_DIR: azdConfigDir, AZD_ALPHA_ENABLE_AGENTS_MANAGED_HARNESS: 'true', ...extraEnv }, options.azd),
       stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     });
@@ -249,19 +319,19 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     return capture ? result.stdout : '';
   }
   const json = (commandArgs) => JSON.parse(command([...commandArgs, '--output', 'json']));
-  const hashes = Object.fromEntries(agent.skills.map((name) => [name, validateSkillPackage(name, path.join(agentDir, 'skills', name))]));
+  const hashes = Object.fromEntries(agent.skills.map((name) => [name, validateSkillPackage(name, path.join(agentFolder, 'skills', name))]));
   const tenantId = state.azure.tenantId;
   const endpoint = state.azure.projectEndpoint;
   if (deploy) {
     // Run on its own (to change the agent only), azd takes its tokens from the default account of the Azure CLI, which another sign-in may have changed since step 1.
-    ensureTenant(tenantId, { environment: options.environment, subscription: state.azure.subscription });
-    ensureAzdProject(renderDir);
+    ensureTenant(tenantId, { environment: options.environment, subscription: state.azure.subscription, read: activeTenant });
+    ensureAzdProject(renderFolder);
     const version = /\bversion (\d+)\.(\d+)\.(\d+)/i.exec(command(['version']));
     if (!version || Number(version[1]) < 1 || (Number(version[1]) === 1 && Number(version[2]) < 37)) {
       throw new Error('Deploying the agent requires azd 1.37+ and current microsoft.foundry extensions. Use --azd-path to select a compatible CLI.');
     }
     prepareAzd(command, azdConfigDir);
-    if (!fs.existsSync(path.join(renderDir, '.azure', azdEnvironment, '.env'))) {
+    if (!fs.existsSync(path.join(renderFolder, '.azure', azdEnvironment, '.env'))) {
       command(['env', 'new', azdEnvironment, '--subscription', state.azure.subscription, '--no-prompt']);
     }
     // The hooks of the azd extensions resolve azd's default environment, not the one --environment names. Without this, the last one that was created is used for every other.
@@ -277,6 +347,12 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     // The environment the extensions run in, so that the token request below resolves the same subscription and tenant they will.
     warmAzdToken((tokenArgs) => command(tokenArgs, true, { AZURE_SUBSCRIPTION_ID: state.azure.subscription, ...(tenantId ? { AZURE_TENANT_ID: tenantId } : {}), AZURE_ENV_NAME: azdEnvironment }));
     const parents = asList(retryTransient(() => json(['ai', 'skill', 'list', '--project-endpoint', endpoint])), 'Skill list');
+    // The agent as the project runs it now, when it runs one: which Skill versions it pins, and (below) whether it is already what this run would publish. Not asked for when the
+    // agent is to be published again whatever it is.
+    if (!options.republish) {
+      try { published = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]); } catch { published = undefined; }
+    }
+    const downloads = path.join(azdConfigDir, 'skill-check');
     for (const name of agent.skills) {
       const parent = parents.find((skill) => skill.name === name);
       if (options.skipSkills) {
@@ -286,36 +362,68 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
         continue;
       }
       if (parent && nativeState.skills[name]?.hash === hashes[name]) continue;
-      const skill = json(['ai', 'skill', parent ? 'update' : 'create', name, '--file', path.join(agentDir, 'skills', name), '--project-endpoint', endpoint]);
+      // With no record of this Skill here (a new notebook session) the project may already hold exactly these files: the version that the agent in the project pins, the default and the
+      // latest are looked at, and one that has them is used instead of registering a new version (which would make a new version of the agent). A doubt is settled by registering.
+      if (parent && !nativeState.skills[name]?.hash) {
+        const pinned = published?.versions?.latest?.definition?.skills?.find((skill) => skill?.name === name)?.version;
+        const candidates = [...new Set([pinned, parent.default_version, parent.latest_version].filter((version) => /^[1-9]\d*$/.test(String(version))).map(String))];
+        const same = findSameSkillVersion({
+          hash: hashes[name], candidates,
+          download: (version) => {
+            const folder = path.join(downloads, `${name}-${version}`);
+            fs.rmSync(folder, { recursive: true, force: true });
+            json(['ai', 'skill', 'download', name, '--version', version, '--output-dir', folder, '--force', '--project-endpoint', endpoint]);
+            return skillRootOf(folder);
+          },
+        });
+        if (same) {
+          nativeState.skills[name] = { version: same, hash: hashes[name] };
+          save();
+          console.log(`Skill ${name}: version ${same} already holds these files, not registered again.`);
+          continue;
+        }
+      }
+      const skill = json(['ai', 'skill', parent ? 'update' : 'create', name, '--file', path.join(agentFolder, 'skills', name), '--project-endpoint', endpoint]);
       if (!/^[1-9]\d*$/.test(String(skill.version))) throw new Error(`Skill ${name} returned no immutable version.`);
       nativeState.skills[name] = { version: String(skill.version), hash: hashes[name] };
       save();
       console.log(`Skill ${name}: version ${skill.version}`);
     }
+    fs.rmSync(downloads, { recursive: true, force: true });
     save();
   }
   const rendered = renderAgentProject(agent, { skillVersions: nativeState.skills, modelDeployment: state.azure.modelDeploymentName });
-  fs.mkdirSync(path.join(renderDir, 'agents'), { recursive: true });
-  fs.writeFileSync(path.join(renderDir, 'agents', `${agent.name}.json`), JSON.stringify(rendered.definition, null, 2));
-  fs.writeFileSync(path.join(renderDir, 'azure.yaml'), JSON.stringify(rendered.config, null, 2));
+  fs.mkdirSync(path.join(renderFolder, 'agents'), { recursive: true });
+  fs.writeFileSync(path.join(renderFolder, 'agents', `${agent.name}.json`), JSON.stringify(rendered.definition, null, 2));
+  fs.writeFileSync(path.join(renderFolder, 'azure.yaml'), JSON.stringify(rendered.config, null, 2));
   if (deploy) {
     const hash = definitionHash(rendered.definition);
     let unchanged = false;
-    if (!options.republish && nativeState.agent?.definitionHash === hash) {
-      // Publishing the agent takes about a minute, so one whose rendered definition has not changed is left alone, after checking that what is published still matches it.
+    if (!options.republish && published) {
+      // Publishing the agent takes about a minute, and every publication is a new version of the agent: one that is what this run would publish is left alone. It is that when this machine
+      // published the same definition (the hash) and the project still runs it, or, with no such record (a new notebook session), when what the project runs holds the same content.
       try {
-        const current = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
-        verifyPublishedDefinition(current.versions?.latest?.definition, rendered.definition);
-        console.log(`${agent.name}: unchanged (version ${current.versions?.latest?.version}), not published again.`);
-        unchanged = true;
-      } catch { /* it is missing or no longer matches (another model deployment included): publish it again below */ }
+        const current = published.versions?.latest;
+        verifyPublishedDefinition(current?.definition, rendered.definition);
+        const differences = nativeState.agent?.definitionHash === hash ? [] : definitionDifferences(current.definition, rendered.definition);
+        if (differences.length) console.log(`${agent.name}: the published version ${current.version ?? ''} differs in ${differences.join(', ')}, so a new version is published.`);
+        else {
+          console.log(`${agent.name}: unchanged (version ${current.version}), not published again.`);
+          nativeState.agent = { name: agent.name, version: current.version, definitionHash: hash };
+          save();
+          unchanged = true;
+        }
+      } catch (error) {
+        // It no longer matches in structure (another model deployment, a Skill version, a tool): say so, and publish it again below.
+        console.log(`${agent.name}: what the project runs is not what this run would publish (${String(error?.message ?? error).replace(/^Published \S+ /, '').replace(/\.$/, '')}), so a new version is published.`);
+      }
     }
     if (!unchanged) {
       console.log(`Deploying ${agent.name} with the Microsoft Copilot harness and ${rendered.definition.skills.length} Skills...`);
       publishWithRetry(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false));
-      const published = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
-      verifyPublishedDefinition(published.versions?.latest?.definition, rendered.definition);
-      nativeState.agent = { name: agent.name, version: published.versions?.latest?.version, definitionHash: hash };
+      const now = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
+      verifyPublishedDefinition(now.versions?.latest?.definition, rendered.definition);
+      nativeState.agent = { name: agent.name, version: now.versions?.latest?.version, definitionHash: hash };
       save();
     }
     // The harness takes an agent on a model it cannot run without a word, and refuses it at the first message: send one now, so that a deployment says so.

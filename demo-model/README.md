@@ -23,7 +23,7 @@ What the advisor reads (Fabric IQ `ExecuteQuery` with the three metadata queries
 
 ## Run it
 
-Needs Node 18+ and `az login` as a user with at least Contributor on the workspace (tokens come from `az` and are never printed). Every command needs `--workspace <id>`, the GUID after `/groups/` in the workspace's address in Fabric: the scripts write nowhere that you did not name.
+Needs Node.js 20.19 or newer 20.x, 22.12 or newer 22.x, or 24 (the lines the project supports) and `az login` as a user with at least Contributor on the workspace (tokens come from `az` and are never printed). Every command needs `--workspace <id>`, the GUID after `/groups/` in the workspace's address in Fabric: the scripts write nowhere that you did not name.
 
 ```
 node demo-model/deploy.mjs --workspace <id>              # create the model, or update it in place, then refresh and wait (about 30 s)

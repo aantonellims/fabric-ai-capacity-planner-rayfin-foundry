@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS } from '../scripts/lib/model.mjs';
 import { ACCEPTED } from '../scripts/lib/validate.mjs';
 import { helpText } from '../scripts/deploy.mjs';
+import { deployAgent } from '../scripts/deploy-agents.mjs';
 import { SOURCE } from '../scripts/build-deploy-notebook.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -137,6 +138,17 @@ test('the npm packages come from registry.npmjs.org: the guides and the notebook
     assert.match(text, /npm config set registry <url>/, `${guide} says how a registry or mirror is configured`);
   }
   for (const [name, text] of [...Object.entries(sources), ...DOCS.map((doc) => [doc, read(doc)])]) assert.doesNotMatch(text, /ms-feed|vsblob|vsassets|pkgs\.visualstudio/i, name);
+});
+
+test('every option of the agent script is described in the deployment guide', async () => {
+  const guide = read('docs/deployment.md');
+  const lines = [];
+  const original = console.log;
+  console.log = (...parts) => lines.push(parts.join(' '));
+  try { await deployAgent(['--help']); } finally { console.log = original; }
+  const options = [...new Set([...lines.join('\n').matchAll(/--([a-z][a-z-]+)/g)].map((match) => match[1]))];
+  assert.ok(options.includes('republish') && options.includes('render-only') && options.includes('skip-skills'), `the help of deploy-agents.mjs lists ${options.join(', ')}`);
+  assert.deepEqual(options.filter((option) => !guide.includes(`--${option}`)), [], 'options that docs/deployment.md does not describe (QA section 9: --republish and --render-only were not)');
 });
 
 test('the guides say which models the scripts deploy, which of them is validated and when each retires, as the list of the scripts does', () => {
