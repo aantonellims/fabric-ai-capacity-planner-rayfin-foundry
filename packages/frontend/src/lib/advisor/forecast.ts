@@ -212,6 +212,11 @@ export function summarizePlan(
   caveats.push(marginSentence(plan.aiMarginPct));
   if (plan.borderline) caveats.push(`Borderline. ${describeBorderline(plan.borderline, scenario.policy.percentile)}`);
   if (!scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity)) caveats.push(DAX_ONLY_SENTENCE);
+  if (added.onDemandCuSecondsPerDay !== undefined) {
+    caveats.push(
+      `The data agent is billed on demand (preview): its ${Math.round(added.onDemandCuSecondsPerDay).toLocaleString('en-US')} CU-seconds a day are not on this capacity and are in none of the load figures; the DAX it runs still is.`
+    );
+  }
   caveats.push(...plan.notes);
 
   const scored = evidence.confidence ? scoreConfidence(evidence.confidence, plan) : null;
@@ -233,6 +238,7 @@ export function summarizePlan(
     addedPeakCu: roundCu(added.peakCu),
     dailyQuestions: Math.round(plannedQuestions(scenario)),
     agentSharePct: total > 0 ? round1((added.backgroundCuSecondsPerDay / total) * 100) : 0,
+    ...(added.onDemandCuSecondsPerDay !== undefined ? { onDemandCuSecondsPerDay: Math.round(added.onDemandCuSecondsPerDay) } : {}),
     drivers: plan.sensitivity.slice(0, 4).map((row) => ({
       label: row.label,
       lowDelta: round1(row.lowDelta),

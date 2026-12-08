@@ -25,6 +25,7 @@ import {
   model,
 } from '@/test/fake-flow';
 import { scaled } from '@/test/timing';
+import { measurementFile, measurementFileOf } from '@/test/measurement-fixture';
 
 // Charts are verified in the browser; here they only need to mount.
 vi.mock('@microsoft/fabric-visuals', () => ({
@@ -219,7 +220,7 @@ describe('the model-first flow', () => {
     expect(await screen.findByRole('note')).toHaveTextContent(/Still needed: the cost of a query \(step 4\)\./);
     const estimate = within(step(4)).getByRole('group', { name: 'Estimate with' });
     expect(within(estimate).getByRole('radio', { name: 'Tokens' })).toBeChecked();
-    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' })).not.toBeChecked();
+    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' })).not.toBeChecked();
     expect(within(step(4)).getByLabelText('Input tokens')).toHaveValue('');
     expect(within(step(4)).getByLabelText('Output tokens')).toHaveValue('');
 
@@ -250,25 +251,39 @@ describe('the model-first flow', () => {
     expect(within(step(4)).getByText('Your estimate')).toBeInTheDocument();
     expect(within(step(4)).getByText(/2,500 \+ 250 \+ 1,200 = about 3,950 CU-s\./)).toBeInTheDocument();
 
-    // The agents the capacity already runs are a choice with their own number, not a recommendation.
-    fireEvent.click(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' }));
-    expect(cost).toHaveValue('4389');
-    expect(within(step(4)).getByText(/4,389 CU-s on average over 205 requests to 1 data agent on this capacity \(last 14 days\)\./)).toBeInTheDocument();
-    expect(within(step(4)).getByText(/On this capacity, 205 requests from 1 data agent averaged 4,389 CU-s each/)).toBeInTheDocument();
+    // The agents the capacity already runs are a choice, and they give the cost of a billing row: nothing for a question until the rows a question leaves are said.
+    fireEvent.click(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' }));
+    expect(cost).toHaveValue('');
+    expect(within(step(4)).getByText('Not set')).toBeInTheDocument();
+    expect(within(step(4)).getByText(/Not set yet: say how many billing rows a question of your agent leaves/)).toBeInTheDocument();
+    expect(within(step(4)).getByText(/On this capacity, 205 billing rows of 1 data agent cost 4,389 CU-s a billing row on average/)).toBeInTheDocument();
+    expect(within(step(4)).queryByText(/averaged 4,389 CU-s each/)).toBeNull();
     expect(within(step(4)).queryByLabelText('Output tokens')).toBeNull();
     // The warning belongs to the tokens: another basis has no tokens to understate.
     expect(within(step(4)).queryByText(/The tokens a run reports leave out most of the billed calls/)).toBeNull();
     expect(within(step(4)).queryByRole('button', { name: /^Use / })).toBeNull();
+
+    // 2.2 billing rows a question: 2.2 × 4,389.4 = 9,657 CU-s. The confidence says they are other agents.
+    fireEvent.change(within(step(4)).getByLabelText('Billing rows a question leaves'), { target: { value: '2.2' } });
+    expect(cost).toHaveValue('9657');
+    expect(within(step(4)).getByText('From other agents')).toBeInTheDocument();
+    expect(within(step(4)).getByText(/2.2 billing rows a question × 4,389 CU-s a billing row \(205 billing rows of 1 other data agent, last 14 days\)\./)).toBeInTheDocument();
     expect(await screen.findByText(/Upscale to F\d+/, undefined, SLOW)).toBeInTheDocument();
     expect(screen.getByText('Added load from the data agent')).toBeInTheDocument();
     expect(screen.queryByText(/This counts the DAX queries the questions run/)).toBeNull();
+
+    // The questions those rows were for say it the other way: the total of the rows over the questions (899,830 CU-s over 100 questions).
+    fireEvent.blur(within(step(4)).getByLabelText('Billing rows a question leaves'));
+    fireEvent.change(within(step(4)).getByLabelText('Or the questions those rows were for'), { target: { value: '100' } });
+    expect(cost).toHaveValue('8998');
+    expect(within(step(4)).getByLabelText('Billing rows a question leaves')).toHaveValue('2.05');
 
     // A number typed by the admin is neither basis, and the plan says it is theirs.
     fireEvent.change(cost, { target: { value: '2000' } });
     fireEvent.blur(cost);
     expect(within(step(4)).getByText('Typed by you.')).toBeInTheDocument();
     expect(within(estimate).getByRole('radio', { name: 'Tokens · 3,950' })).not.toBeChecked();
-    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389' })).not.toBeChecked();
+    expect(within(estimate).getByRole('radio', { name: 'This capacity’s agents · 4,389 CU-s a billing row' })).not.toBeChecked();
 
     // Choosing the tokens again brings back what they come to.
     fireEvent.click(within(estimate).getByRole('radio', { name: 'Tokens · 3,950' }));
@@ -278,6 +293,90 @@ describe('the model-first flow', () => {
     fireEvent.click(box);
     expect(within(step(4)).queryByLabelText('Data agent cost per question')).toBeNull();
     expect(await screen.findByText(/F8 is enough/, undefined, SLOW)).toBeInTheDocument();
+  }, scaled(40_000));
+
+  it('takes a measurement of the data agent from a file: its cost per question, its queries, who and when, in the plan, the result and the summary, and gives them back on removal', async () => {
+    render(<App flowServices={fakeFlowServices()} />);
+    await chooseSales();
+    await within(step(4)).findByText('Measured');
+    fireEvent.change(within(step(3)).getByLabelText('People using it per day'), { target: { value: '200' } });
+    fireEvent.change(within(step(3)).getByLabelText('Questions per person per day'), { target: { value: '8' } });
+    expect(await screen.findByText(/F8 is enough/, undefined, SLOW)).toBeInTheDocument();
+    fireEvent.click(within(step(4)).getByRole('checkbox', { name: /Also count the data agent’s own cost/ }));
+    const historyCost = within(step(4)).getByLabelText('Cost of a query');
+    expect(historyCost).toHaveValue('0.6');
+
+    // A file that is not a measurement changes nothing and says why, in one sentence.
+    const input = within(step(4)).getByLabelText('Load a measurement file');
+    fireEvent.change(input, { target: { files: [measurementFileOf({ version: 1, workloads: [] }, 'scenario.json')] } });
+    expect(await within(step(4)).findByRole('alert')).toHaveTextContent('This file is not a data agent measurement');
+    expect(within(step(4)).getByLabelText('Data agent cost per question')).toHaveValue('');
+
+    // The file the script writes: the mean of the agent's rows, how many questions, which day, which agent.
+    fireEvent.change(input, { target: { files: [measurementFileOf()] } });
+    await waitFor(() => expect(within(step(4)).getByLabelText('Data agent cost per question')).toHaveValue('500'));
+    expect(within(step(4)).queryByRole('alert')).toBeNull();
+    expect(within(step(4)).getByText(/^Measured on 2 questions, 8 Dec 2026 · Contoso orders agent\. The agent’s own rows only/)).toBeInTheDocument();
+    // The agent's figure and the cost of a query it set both say so: two questions are few.
+    expect(within(step(4)).getAllByText('Few questions')).toHaveLength(2);
+    // Another basis is not offered while a measurement is held: Remove is the one way out of it, never a keystroke on a radio.
+    expect(within(step(4)).queryByRole('group', { name: 'Estimate with' })).toBeNull();
+    expect(within(step(4)).queryByLabelText('Input tokens')).toBeNull();
+    // Its queries are measured too: 1.5 a question, and 1.5 CU-s of DAX over 3 queries, 0.5 CU-s each, and the field no longer calls them an assumption.
+    expect(within(step(4)).getByLabelText('Queries per question')).toHaveValue('1.5');
+    expect(within(step(4)).queryByText('An assumption: the app does not measure it.')).toBeNull();
+    expect(within(step(4)).getByText('Set by your measurement of the data agent.')).toBeInTheDocument();
+    expect(within(step(4)).getByLabelText('Cost of a query')).toHaveValue('0.5');
+    expect(within(step(4)).getByText(/^Set by your measurement of Contoso orders agent \(2 questions\): 1\.5 queries a question at 0\.5 CU-s each\./)).toBeInTheDocument();
+    // It changed nothing else: not the capacity, nor the people, nor the model.
+    expect(within(step(3)).getByLabelText('People using it per day')).toHaveValue('200');
+    expect(within(step(1)).getByRole('checkbox', { name: /Sales/ })).toBeChecked();
+
+    // The forecast follows it, and says on what it rests.
+    expect(await screen.findByText(/Added load from the data agent/, undefined, SLOW)).toBeInTheDocument();
+    expect(screen.getByText(/Data agent cost per question: 500 CU-s, measured on 2 questions, 8 Dec 2026 \(Contoso orders agent\)/)).toBeInTheDocument();
+
+    // Loading again replaces it.
+    const again = measurementFile() as { agent: { name: string } };
+    again.agent.name = 'Another agent';
+    fireEvent.change(input, { target: { files: [measurementFileOf(again)] } });
+    expect(await within(step(4)).findByText(/^Measured on 2 questions, 8 Dec 2026 · Another agent\./)).toBeInTheDocument();
+
+    // Removing returns the agent to not measured, and the model's own history gives back what a query costs.
+    fireEvent.click(within(step(4)).getByRole('button', { name: 'Remove the measurement' }));
+    expect(within(step(4)).getByLabelText('Data agent cost per question')).toHaveValue('');
+    expect(within(step(4)).getByText('Not set')).toBeInTheDocument();
+    await waitFor(() => expect(within(step(4)).getByLabelText('Cost of a query')).toHaveValue('0.6'));
+    expect(within(step(4)).getByLabelText('Queries per question')).toHaveValue('3');
+    expect(within(step(4)).queryByRole('button', { name: 'Remove the measurement' })).toBeNull();
+  }, scaled(40_000));
+
+  it('takes a figure typed with how it was measured as a measurement, and a number without them as a number', async () => {
+    render(<App flowServices={fakeFlowServices()} />);
+    await chooseSales();
+    await within(step(4)).findByText('Measured');
+    fireEvent.click(within(step(4)).getByRole('checkbox', { name: /Also count the data agent’s own cost/ }));
+    fireEvent.click(within(step(4)).getByRole('button', { name: 'I have a measured figure' }));
+    const form = within(step(4)).getByRole('group', { name: 'A measured figure' });
+    fireEvent.change(within(form).getByLabelText('Mean CU-s per question'), { target: { value: '1200' } });
+    expect(within(form).getByRole('button', { name: 'Use this figure' })).toBeDisabled();
+    fireEvent.change(within(form).getByLabelText('Questions it is the mean of'), { target: { value: '12' } });
+    fireEvent.change(within(form).getByLabelText('Date measured'), { target: { value: '2026-12-01' } });
+    fireEvent.change(within(form).getByLabelText('Measured with'), { target: { value: 'capacity-metrics' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Use this figure' }));
+
+    expect(within(step(4)).getByLabelText('Data agent cost per question')).toHaveValue('1200');
+    expect(within(step(4)).getByText(/^Measured on 12 questions, 1 Dec 2026 · with the Capacity Metrics app\./)).toBeInTheDocument();
+    // The DAX stays what the history gave: a typed figure has no queries.
+    expect(within(step(4)).getByLabelText('Cost of a query')).toHaveValue('0.6');
+
+    // A number the admin types over it is theirs: nothing is called measured any more.
+    const cost = within(step(4)).getByLabelText('Data agent cost per question');
+    fireEvent.change(cost, { target: { value: '1500' } });
+    fireEvent.blur(cost);
+    expect(within(step(4)).getByText('Typed by you.')).toBeInTheDocument();
+    expect(within(step(4)).queryByText(/^Measured on 12 questions/)).toBeNull();
+    expect(within(step(4)).queryByRole('button', { name: 'Remove the measurement' })).toBeNull();
   }, scaled(40_000));
 
   it('says what queries that ran together do to the average, without a choice about them, and plans with the figure the admin picks', async () => {

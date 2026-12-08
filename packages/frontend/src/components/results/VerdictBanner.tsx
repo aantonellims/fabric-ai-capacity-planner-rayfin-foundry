@@ -222,6 +222,12 @@ export function VerdictBanner({
                 <InfoTip tip={explainBorderline(plan.borderline, plan.runs, scenario)} label="why this is borderline" />
               </p>
             ) : null}
+            {added.onDemandCuSecondsPerDay !== undefined ? (
+              <p data-explains="" className="rounded-lg bg-accent px-300 py-200 text-200 leading-300 text-foreground">
+                <strong className="font-semibold">Data agent billed on demand.</strong> Its {formatInt(Math.round(added.onDemandCuSecondsPerDay))} CU-seconds a day are not on this capacity: they are in none of the load or peak figures
+                (on-demand billing is a preview). The DAX it writes still is.
+              </p>
+            ) : null}
             {scenario.baseline.spikes && (scenario.baseline.spikes.material || scenario.baseline.spikes.mode === 'kept') ? (
               <p
                 data-explains=""

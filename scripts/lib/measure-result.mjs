@@ -103,8 +103,8 @@ export function validateMeasurement(json) {
   if (!isMoment(json.measuredAt)) add('measuredAt must be a UTC moment (like 2026-12-08T11:00:00Z)');
   if (!isObject(json.agent)) add('agent must be an object');
   else {
-    if (!GUID.test(String(json.agent.workspaceId))) add('agent.workspaceId must be a GUID');
-    if (!GUID.test(String(json.agent.agentId))) add('agent.agentId must be a GUID');
+    if (typeof json.agent.workspaceId !== 'string' || !GUID.test(json.agent.workspaceId)) add('agent.workspaceId must be a GUID');
+    if (typeof json.agent.agentId !== 'string' || !GUID.test(json.agent.agentId)) add('agent.agentId must be a GUID');
     if (!isText(json.agent.name, 256)) add('agent.name must be text (at most 256 characters)');
   }
   if (!isObject(json.events)) add('events must be an object');

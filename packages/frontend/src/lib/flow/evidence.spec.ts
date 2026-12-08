@@ -105,10 +105,20 @@ describe('evidenceFor: the data agent', () => {
     expect(evidenceFor(input({ agent: { ...NOT_COUNTED, calibration: calibration().agent } })).agent).toEqual({ kind: 'excluded' });
   });
 
-  it('rests on the capacity’s history while the number is the average the history gave', () => {
-    expect(evidenceFor(input({ agent: counted(4389) })).agent).toEqual({ kind: 'history', requests: 205, agents: 4, thin: false });
-    const thin = calibration({ agent: { sufficiency: 'thin', requests: 7, agents: 1, cuSeconds: 5000 } }).agent;
-    expect(evidenceFor(input({ agent: counted(5000, { calibration: thin }) })).agent).toEqual({ kind: 'history', requests: 7, agents: 1, thin: true });
+  it('rests on the billing rows of the capacity’s agents only through the basis the plan holds', () => {
+    const rows = { kind: 'rows', cuSeconds: 1500, rowsPerQuestion: 2.2, perRowCuSeconds: 682, rows: 205, agents: 4, days: 14 } as const;
+    expect(evidenceFor(input({ agent: counted(1500, { basis: rows }) })).agent).toEqual({ kind: 'history', requests: 205, agents: 4, thin: false });
+    expect(evidenceFor(input({ agent: counted(1500, { basis: { ...rows, rows: 7, agents: 1 } }) })).agent).toEqual({ kind: 'history', requests: 7, agents: 1, thin: true });
+  });
+
+  it('is not the capacity’s history when the number only equals the cost of a billing row: that is not the cost of a question', () => {
+    expect(evidenceFor(input({ agent: counted(4389) })).agent).toEqual({ kind: 'own' });
+    expect(evidenceFor(input({ agent: counted(4389, { calibration: calibration().agent }) })).agent).toEqual({ kind: 'own' });
+  });
+
+  it('says the tokens basis when the plan holds one', () => {
+    const tokens = { kind: 'tokens', cuSeconds: 900, inputTokens: 8000, cachedSharePct: 50, outputTokens: 500 } as const;
+    expect(evidenceFor(input({ agent: counted(900, { basis: tokens }) })).agent).toEqual({ kind: 'tokens' });
   });
 
   it('is the admin’s own number once it differs from the history', () => {

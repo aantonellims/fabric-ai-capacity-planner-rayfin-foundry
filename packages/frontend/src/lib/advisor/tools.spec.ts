@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { modelWorkloadId } from '@/lib/flow/workloads';
+import { withMeasurementFile, withTypedMeasurement } from '@/lib/planner/agent-cost';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { defaultScenario, defaultWorkload } from '@/lib/planner/scenario';
 import type { EmpiricalProfile, Scenario } from '@/lib/planner/types';
@@ -316,6 +317,69 @@ describe('get_scenario', () => {
     expect(await costOf({ ...first, rlsExtraPct: 25 })).toMatchObject({ kind: 'set', rlsExtraPct: 25 });
     expect(await costOf({ ...first, rlsExtraPct: 0 })).toMatchObject({ rlsExtraPct: 0 });
     expect(await costOf(first)).not.toHaveProperty('rlsExtraPct');
+  });
+
+  it('says when the data agent’s cost is a measurement: of how many questions, when, with what and of which agent, and that the DAX is the measurement’s too', async () => {
+    const scenario = smallScenario();
+    const measured = withMeasurementFile(scenario, {
+      questions: 10,
+      measuredOn: '2026-12-08',
+      agentName: 'Contoso orders agent',
+      agentCuSeconds: 909,
+      agentSamples: [400, 1000, 1250, 60, 1300, 900, 1100, 880, 1500, 700],
+      precisionPct: 11.6,
+      meanBillingRows: 2,
+      meanDaxQueries: 1.4,
+      daxQueries: 14,
+      daxCuSecondsTotal: 10,
+      daxCuPerQuery: 10 / 14,
+    }).scenario;
+    const costOf = async (plan: Scenario) => ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: { cost: Record<string, unknown> }[] }).workloads[0].cost;
+    expect(await costOf(measured)).toMatchObject({
+      kind: 'set',
+      queriesPerQuestion: 1.4,
+      agentCuSeconds: 909,
+      agentMeasurement: { entry: 'file', questions: 10, measuredOn: '2026-12-08', method: 'script', agentName: 'Contoso orders agent', precisionPct: 15.1, billingRows: 2, daxFromMeasurement: true },
+    });
+    // A figure typed with its basis has no agent and no spread to give.
+    const typed = withTypedMeasurement(scenario, { cuSeconds: 1200, questions: 12, measuredOn: '2026-12-01', method: 'capacity-metrics' });
+    const typedCost = await costOf(typed);
+    expect(typedCost).toMatchObject({ agentCuSeconds: 1200, agentMeasurement: { entry: 'typed', questions: 12, method: 'capacity-metrics', daxFromMeasurement: false } });
+    expect(typedCost.agentMeasurement).not.toHaveProperty('agentName');
+    // Once the figure is another number, nothing of it is said.
+    const edited = { ...measured, profiles: measured.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds: 2000 } : p)) };
+    expect(await costOf(edited)).not.toHaveProperty('agentMeasurement');
+    expect(await costOf(scenario)).not.toHaveProperty('agentMeasurement');
+  });
+
+  it('says how a figure worked out from other agents’ billing rows or from tokens was found, and never calls it a measurement', async () => {
+    const scenario = smallScenario();
+    const rows = { kind: 'rows' as const, cuSeconds: 1500, rowsPerQuestion: 2.2, perRowCuSeconds: 681.82, rows: 205, agents: 4, days: 14 };
+    const withBasis = (agentBasis: unknown, agentCuSeconds: number): Scenario => ({
+      ...scenario,
+      profiles: scenario.profiles.map((p) => (p.kind === 'parametric' ? { ...p, agentCuSeconds, agentBasis: agentBasis as typeof rows } : p)),
+    });
+    const costOf = async (plan: Scenario) => ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: { cost: Record<string, unknown> }[] }).workloads[0].cost;
+    const fromRows = await costOf(withBasis(rows, 1500));
+    expect(fromRows).toMatchObject({ agentCuSeconds: 1500, agentBasis: { kind: 'rows', rowsPerQuestion: 2.2, cuSecondsPerBillingRow: 681.82, billingRows: 205, agents: 4, days: 14 } });
+    expect(fromRows).not.toHaveProperty('agentMeasurement');
+    expect(JSON.stringify(fromRows.agentBasis)).toMatch(/Not a measurement of the agent planned/);
+    const fromTokens = await costOf(withBasis({ kind: 'tokens', cuSeconds: 900, inputTokens: 8000, cachedSharePct: 50, outputTokens: 500 }, 900));
+    expect(fromTokens).toMatchObject({ agentBasis: { kind: 'tokens' } });
+    expect(JSON.stringify(fromTokens.agentBasis)).toMatch(/understates the cost/);
+    // The figure moved on: the basis is not said of another number.
+    expect(await costOf(withBasis(rows, 1800))).not.toHaveProperty('agentBasis');
+  });
+
+  it('says where the data agent is billed, only when it is counted: on this capacity or on demand', async () => {
+    const scenario = smallScenario();
+    const billing = async (workload: Partial<Scenario['workloads'][number]>) => {
+      const plan: Scenario = { ...scenario, workloads: [{ ...scenario.workloads[0], ...workload }] };
+      return ((await call('get_scenario', {}, setup({ scenario: plan }).ctx)) as { workloads: Record<string, unknown>[] }).workloads[0];
+    };
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: true })).toMatchObject({ agentBilling: 'capacity' });
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: true, agentOnDemand: true })).toMatchObject({ agentBilling: 'on-demand' });
+    expect(await billing({ mode: 'data-agent', agentOnThisCapacity: false })).not.toHaveProperty('agentBilling');
   });
 
   it('summarises measured pilot data per query', async () => {

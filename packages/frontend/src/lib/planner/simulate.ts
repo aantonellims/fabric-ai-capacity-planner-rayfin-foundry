@@ -111,16 +111,19 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
 
   const workloads = request.workloads.map((w) => ({
     expected: w.dailyActiveUsers * w.questionsPerUserPerDay * scale,
+    onDemand: w.onDemand === true && w.countTokens && w.mode === 'data-agent',
     profile: compileProfile(w.profile, {
       countDax: w.countDax,
       countTokens: w.countTokens && w.mode === 'data-agent',
     }),
   }));
+  const anyOnDemand = workloads.some((w) => w.onDemand);
 
   const interactive: Float64Array[] = [];
   const backgroundPerTimepoint = new Float64Array(runs);
   const interactiveTotal = new Float64Array(runs);
   const backgroundTotal = new Float64Array(runs);
+  const onDemandTotal = anyOnDemand ? new Float64Array(runs) : undefined;
   const questions = new Float64Array(runs);
   const draw: QuestionDraw = { queries: 0, daxCu: 0, aiCu: 0 };
 
@@ -130,6 +133,7 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
     const raw = new Float64Array(TIMEPOINTS_PER_DAY);
     let daxTotal = 0;
     let aiTotal = 0;
+    let demandTotal = 0;
     let count = 0;
 
     for (const workload of workloads) {
@@ -146,7 +150,9 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
           workload.profile.draw(sampler, draw);
           raw[timepoint] += draw.daxCu;
           daxTotal += draw.daxCu;
-          aiTotal += draw.aiCu;
+          // The same draws either way: where the agent is billed moves its CU-s, it does not change what it costs.
+          if (workload.onDemand) demandTotal += draw.aiCu;
+          else aiTotal += draw.aiCu;
           workloadQuestions += 1;
         }
       }
@@ -154,7 +160,9 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
       if (dailyTokens && workloadQuestions > 0) {
         const mean = workloadQuestions * dailyTokens.mean;
         const spread = Math.sqrt(workloadQuestions) * dailyTokens.sd;
-        aiTotal += Math.max(0, mean + spread * sampler.normal());
+        const tokens = Math.max(0, mean + spread * sampler.normal());
+        if (workload.onDemand) demandTotal += tokens;
+        else aiTotal += tokens;
       }
       count += workloadQuestions;
     }
@@ -163,6 +171,7 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
     backgroundPerTimepoint[run] = aiTotal / TIMEPOINTS_PER_DAY;
     interactiveTotal[run] = daxTotal;
     backgroundTotal[run] = aiTotal;
+    if (onDemandTotal) onDemandTotal[run] = demandTotal;
     questions[run] = count;
   }
 
@@ -173,6 +182,7 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
     backgroundPerTimepoint,
     interactiveTotal,
     backgroundTotal,
+    ...(onDemandTotal ? { onDemandTotal } : {}),
     questions,
   };
 }

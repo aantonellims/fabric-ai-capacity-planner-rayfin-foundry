@@ -84,10 +84,17 @@ export function operationsQuery(model: string, window: OperationsWindow, nowMs: 
   return [
     `// The queries of this semantic model that ran between two moments (UTC), one row each, in CU-s.`,
     `let model = guid(${model.toLowerCase()});`,
+    // An operation billed on demand draws no capacity unit from the capacity: the raw event says so (data schema 1.2, `billingMode`), the table of operations has no such column, and its id is the raw event's.
+    // The raw side is read for the same window and one hour more (events arrive up to an hour after the operation), and nothing else.
+    `let onDemand = CapacityEventsRaw`,
+    `| where ['time'] >= datetime(${fromUtc}) and ['time'] < datetime(${toUtc}) + 1h`,
+    `| where tostring(data.billingMode) == "OnDemand"`,
+    `| project id;`,
     EVENTS_TABLE,
     `| where itemId == model and itemKind == "Dataset" and operationName == "Query"`,
     `| where operationStartTime >= datetime(${fromUtc}) and operationStartTime < datetime(${toUtc})`,
     `| where ${RAN}`,
+    `| join kind=leftanti onDemand on id`,
     `| project startUtc = operationStartTime, durationMs, cuSeconds = round(todouble(capacityUnitMs) / 1000.0, 4), delayMs = throttlingDelayMs`,
     `| order by startUtc asc`,
     `| take ${MAX_OPERATIONS_ROWS}`,

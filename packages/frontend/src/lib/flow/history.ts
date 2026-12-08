@@ -8,13 +8,14 @@
  * none of the figures that need each query.
  *
  * - **DAX queries**: the operation `Query` on the semantic model, interactive. This is what the forecast counts:
- *   the average cost of one query on the model. Across the 91 models of the capacity read on 2026-11-14 the
- *   mean was 1.25 CU-s, 0.61 for the demo model.
+ *   the average cost of one query on the model.
  * - **Data agent**: the operation `AI Query` on items of kind LlmPlugin, billed by the token as a background
  *   operation (docs: 100 CU-s per 1K input tokens, 10 cached, 400 per 1K output; the DAX the agent runs is billed
- *   separately as `Query` on the model). Read on a test capacity on 2026-11-14: 4 agents, 205 requests, 1,677 to 8,817
- *   CU-s each, mean 4,389. It is kept as a reference for the admin who chooses to count the data agent too: the
- *   agents of a capacity are not the ones of the model being planned.
+ *   separately as `Query` on the model). Each `AI Query` operation is a billing row: the figure read here is the cost of a
+ *   billing row (the mean CU-s of an operation), never of a question or a request, because one question can leave several
+ *   rows and no source read here counts questions. It is kept as a reference: the plan takes a cost per question from it only
+ *   with the billing rows a question leaves, which the admin gives (`agentFromRows`), and the agents of a capacity are not
+ *   the ones of the model being planned.
  *
  * The hourly table holds a count and a CU total per item, operation and hour, not one row per operation. The mean
  * cost of an operation is exact; its spread is only seen through the hourly means, which is why a measured average
@@ -68,7 +69,7 @@ export const QUERY_OPERATION = 'Query';
 export const XMLA_OPERATION = 'XMLA Read Operation';
 export const HISTORY_DAYS = 14;
 
-/** Fewer data agent requests than this are too few to take as a typical cost. */
+/** Fewer data agent billing rows (`AI Query` operations) than this are too few to take as a typical cost of a row. */
 export const MIN_AGENT_REQUESTS = 20;
 /** Fewer DAX queries than this are too few to take as the cost of a model's query. */
 export const MIN_QUERIES = 30;
@@ -175,7 +176,7 @@ export interface DayFigures {
 }
 
 export interface Usage {
-  /** Operations in the window that the figures count: data agent requests, or DAX queries run by someone. */
+  /** Operations in the window that the figures count: data agent billing rows (`AI Query` operations), or DAX queries run by someone. */
   operations: number;
   cuSeconds: number;
   /** Hours with at least one operation (days, for FUAM: see `grain`). */
@@ -777,8 +778,9 @@ export type ReadFigures = Pick<Usage, 'operations' | 'cuSeconds' | 'mean' | 'out
 export interface Calibration {
   agent: {
     sufficiency: Sufficiency;
-    /** Mean CU seconds of a data agent request on this capacity. Null when there were none. */
+    /** Mean CU seconds of a billing row (one `AI Query` operation) of the data agents on this capacity: not the cost of a question. Null when there were none. */
     cuSeconds: number | null;
+    /** The billing rows (`AI Query` operations) the mean is over. */
     requests: number;
     agents: number;
     /** The lowest and highest mean among agents with a few requests: how much agents differ. Null for fewer than two. */

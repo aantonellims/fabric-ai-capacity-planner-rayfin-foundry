@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import {
   useId,
   useState,
-  type ButtonHTMLAttributes,
+  type ComponentPropsWithRef,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -37,7 +37,7 @@ export function Button({
   className,
   type = 'button',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<'button'> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
 }) {
@@ -261,6 +261,32 @@ export function TextField({
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
+    </Field>
+  );
+}
+
+/** A day, as `YYYY-MM-DD`: the empty string when none is chosen. `max` is the last day that can be chosen. */
+export function DateField({
+  label,
+  hint,
+  value,
+  onChange,
+  max,
+  className,
+  info,
+}: {
+  label: ReactNode;
+  hint?: ReactNode;
+  value: string;
+  onChange: (value: string) => void;
+  max?: string;
+  className?: string;
+  info?: Explanation;
+}) {
+  const id = useId();
+  return (
+    <Field label={label} hint={hint} htmlFor={id} className={className} info={info}>
+      <input id={id} type="date" className={controlClass} value={value} max={max} onChange={(event) => onChange(event.target.value)} />
     </Field>
   );
 }

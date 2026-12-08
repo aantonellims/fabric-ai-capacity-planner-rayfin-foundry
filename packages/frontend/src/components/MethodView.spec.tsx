@@ -28,6 +28,17 @@ describe('the Method tab', () => {
     expect(MEASURE_ADVICE).toContain('docs/measuring-data-agents.md');
   });
 
+  it('says what a measurement of the agent sets, what it is not, and what the confidence follows', () => {
+    render(<MethodView />);
+    const unmeasured = section('When nothing is measured');
+    expect(unmeasured).toHaveTextContent('ai-capacity-planner/data-agent-measurement/1');
+    expect(unmeasured).toHaveTextContent(/refuses a later one rather than guess it/);
+    expect(unmeasured).toHaveTextContent(/each question from the measured ones/);
+    expect(unmeasured).toHaveTextContent(/queries per question and the cost of a query that the questions ran are set too/);
+    expect(unmeasured).toHaveTextContent(/asked by one person one at a time.*row-level security are not in it/s);
+    expect(unmeasured).toHaveTextContent(/how many questions it holds, how steady their average was and, a little, how old it is/);
+  });
+
   it('claims no cost of a question that nothing supports: no “may be low”, no tens of thousands of tokens, no figures of one capacity', () => {
     const { container } = render(<MethodView />);
     const text = container.textContent ?? '';
@@ -52,11 +63,23 @@ describe('the Method tab', () => {
     expect(surge).toHaveAttribute('href', 'https://learn.microsoft.com/fabric/enterprise/surge-protection');
   });
 
-  it('says that a question can leave several AI Query rows, so that the average per request of the capacity’s agents may understate it', () => {
+  it('says that the capacity’s agents give the cost of a billing row, not of a question, and that nothing the planner reads counts questions', () => {
     render(<MethodView />);
     const reading = section('Reading the cost from the capacity’s history');
-    expect(reading).toHaveTextContent(/one question left 2 to 4 AI Query rows/);
-    expect(reading).toHaveTextContent(/not confirmed against FUAM/);
+    expect(reading).toHaveTextContent(/is the cost of a billing row, not of a question: one question can leave several rows/);
+    expect(reading).toHaveTextContent(/no source the planner reads .* counts questions/);
+    expect(reading).toHaveTextContent(/with nothing typed there is no cost per question/);
+    expect(reading).not.toHaveTextContent(/2 to 4 AI Query rows|a question costing the total CU seconds divided by the number of requests/);
+  });
+
+  it('says in its limits where the data agent is billed: on demand it leaves the capacity, and FUAM and the Capacity Metrics app cannot tell', () => {
+    render(<MethodView />);
+    const limits = section('What it does not model');
+    expect(limits).toHaveTextContent(/Where the data agent is billed/);
+    expect(limits).toHaveTextContent(/AI Query operations, which then draw no capacity units/);
+    expect(limits).toHaveTextContent(/neither can tell an on-demand operation apart/);
+    expect(limits).toHaveTextContent(/Billing type/);
+    expect(limits).toHaveTextContent(/untested against real on-demand operations/);
   });
 
   it('says in its limits that surge protection can reject background operations before the 24-hour stage', () => {

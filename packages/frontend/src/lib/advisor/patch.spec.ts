@@ -207,6 +207,16 @@ describe('applyScenarioPatch: workload', () => {
     ]);
   });
 
+  it('takes where the agent is billed away when it stops being counted, so counting it again starts on the capacity', () => {
+    const onDemand = { ...base(), workloads: base().workloads.map((w) => ({ ...w, agentOnDemand: true })) };
+    const stopped = ok(apply(onDemand, { workload: { agentOnThisCapacity: false } }));
+    expect(stopped.scenario.workloads[0]).not.toHaveProperty('agentOnDemand');
+    const again = ok(apply(stopped.scenario, { workload: { agentOnThisCapacity: true } }));
+    expect(again.scenario.workloads[0]).not.toHaveProperty('agentOnDemand');
+    // Another change leaves it where it was.
+    expect(ok(apply(onDemand, { workload: { dailyActiveUsers: 7 } })).scenario.workloads[0]).toMatchObject({ agentOnDemand: true });
+  });
+
   it('refuses an empty name and clamps users to the planner limit', () => {
     expect(reason(apply(base(), { workload: { name: '   ' } }))).toBe('The workload name must not be empty.');
     const huge = ok(apply(base(), { workload: { dailyActiveUsers: 1_000_000, questionsPerUserPerDay: 1 } }));

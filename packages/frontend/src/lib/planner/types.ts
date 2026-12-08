@@ -20,9 +20,81 @@ export interface ParametricProfile {
   rlsExtraPct?: number;
   /**
    * Mean data agent CU seconds per question: the tokens of every LLM call at the published
-   * rates. It is billed as a background operation, so only this total matters.
+   * rates, or what a measurement of the agent gave. It is billed as a background operation, so only this total matters.
    */
   agentCuSeconds: number;
+  /**
+   * What each question of a measurement cost in the agent's own rows, in CU seconds, when the plan was made from a
+   * file of measured questions: the forecast draws the agent's cost from them, question by question, so the dear
+   * questions are not averaged away. Their mean is `agentCuSeconds`, and they are used only while it still is.
+   */
+  agentSamples?: number[];
+  /**
+   * Where `agentCuSeconds` comes from, when it is a measurement: what it was made of, so the plan can say so. It counts
+   * only while the figure still is the one it gave; a number the admin or the advisor typed after it is their own.
+   * Absent for a number nobody says how it was found.
+   */
+  agentBasis?: AgentBasis;
+}
+
+/**
+ * A measurement of what the data agent's own rows cost for a question: the file `scripts/measure-data-agent.mjs` writes
+ * (`entry: 'file'`), or a figure the admin typed with how many questions it is the mean of, the day and what measured it
+ * (`entry: 'typed'`). Without those a figure is only a number typed.
+ */
+export interface AgentMeasured {
+  kind: 'measured';
+  entry: 'file' | 'typed';
+  /** The mean CU seconds of the agent's own rows per question that it gave. */
+  cuSeconds: number;
+  /** How many questions that is the mean of. */
+  questions: number;
+  /** The day it was measured (UTC), `YYYY-MM-DD`. */
+  measuredOn: string;
+  /** What measured it. */
+  method: 'script' | 'capacity-metrics' | 'other';
+  /** The agent's name, as a file gives it: a label for the admin, kept with the plan. Never sent to a log. */
+  agentName?: string;
+  /** How far the mean can be from another run's, in percent of it (the standard error), when the questions of a file show it. */
+  precisionPct?: number;
+  /** The agent's billing rows per question, on average, from a file. */
+  billingRows?: number;
+  /**
+   * The DAX figures the file set on the profile (queries per question and the cost of a query, as the profile holds
+   * them): measured too, for as long as the profile still holds them. `meanQueriesPerQuestion` is what the questions
+   * ran: below 1 when some ran none, which the planner counts as one.
+   */
+  dax?: { meanQueriesPerQuestion: number; queriesPerQuestion: number; daxCuMedian: number; daxCuP95: number };
+}
+
+export type AgentBasis = AgentMeasured | AgentRows | AgentTokens;
+
+/**
+ * The cost of a question taken from the data agents this capacity already runs: what a billing row of theirs cost on average
+ * (the source counts rows of 60 seconds of an `AI Query`, not questions) times the billing rows the admin says a question
+ * of the agent they plan leaves. Those are other agents than the one planned.
+ */
+export interface AgentRows {
+  kind: 'rows';
+  /** The figure it gave: the rows per question times the cost of a row. */
+  cuSeconds: number;
+  /** The billing rows a question leaves, as the admin typed them (or worked out from the questions those rows were for). */
+  rowsPerQuestion: number;
+  /** The mean CU seconds of one billing row of those agents, over the days read. */
+  perRowCuSeconds: number;
+  /** The billing rows, and the agents they are from, over `days` days: what the mean is over. */
+  rows: number;
+  agents: number;
+  days: number;
+}
+
+/** The cost of a question worked out from the tokens it uses at the published rates: a basis that understates the cost. */
+export interface AgentTokens {
+  kind: 'tokens';
+  cuSeconds: number;
+  inputTokens: number;
+  cachedSharePct: number;
+  outputTokens: number;
 }
 
 /** One measured question from a pilot run. */
@@ -52,6 +124,11 @@ export interface Workload {
   daxOnThisCapacity: boolean;
   /** Data agent token usage is billed to the capacity being planned. */
   agentOnThisCapacity: boolean;
+  /**
+   * The data agent is billed on demand (preview): its CU-s do not load the capacity, they are shown apart as on-demand CU-s. Its
+   * DAX queries still run on the model's capacity. Absent or false: the agent is billed to the capacity.
+   */
+  agentOnDemand?: boolean;
 }
 
 export interface UsagePattern {
@@ -155,6 +232,8 @@ export interface SimWorkload {
   questionsPerUserPerDay: number;
   countDax: boolean;
   countTokens: boolean;
+  /** The agent's CU-s are billed on demand: they are counted apart from the capacity's load. */
+  onDemand?: boolean;
   profile: CostProfile;
 }
 
@@ -178,6 +257,8 @@ export interface Simulation {
   /** Per run, raw (unsmoothed) daily totals, in CU seconds. */
   interactiveTotal: Float64Array;
   backgroundTotal: Float64Array;
+  /** Per run, the daily CU seconds of data agents billed on demand: not on the capacity, so in none of the series above. Absent when no agent is. */
+  onDemandTotal?: Float64Array;
   questions: Float64Array;
 }
 
@@ -229,6 +310,8 @@ export interface AddedLoad {
   averageCu: number;
   interactiveAverageCu: number;
   backgroundAverageCu: number;
+  /** CU seconds a day of the data agents billed on demand: not on the capacity, so not in the averages and the peak above. Absent when no agent is. */
+  onDemandCuSecondsPerDay?: number;
   /** Planning percentile of the AI-only peak, in CUs. */
   peakCu: number;
 }

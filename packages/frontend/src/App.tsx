@@ -7,6 +7,7 @@ import { useElementHeight } from '@/components/advisor/use-element-height';
 import { CalibrateView } from '@/components/CalibrateView';
 import { DisclaimerBar } from '@/components/Disclaimer';
 import { FlowSteps } from '@/components/flow/FlowSteps';
+import type { MeasurementApi } from '@/components/flow/AgentMeasurement';
 import { BaselineImport, type BaselineImportInfo } from '@/components/inputs/BaselineImport';
 import type { ImportedLoad } from '@/components/inputs/CapacitySection';
 import { GrowthSection, PolicySection, UsageSection } from '@/components/inputs/PlanningSections';
@@ -31,8 +32,9 @@ import { withBuildLine } from '@/lib/build';
 import type { Confidence } from '@/lib/flow/confidence';
 import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepKey } from '@/lib/flow/readiness';
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
-import { withAgentCost, withHandStarter } from '@/lib/flow/workloads';
+import { modelsWithMeasuredDax, withAgentCost, withHandStarter, type AgentChange } from '@/lib/flow/workloads';
 import { daxFromMean } from '@/lib/planner/dax-cost';
+import { withMeasurementFile, withTypedMeasurement, withoutMeasurement } from '@/lib/planner/agent-cost';
 import { checkScenarioFile, defaultScenario, parseScenario, serializeScenario, type ScenarioParseResult } from '@/lib/planner/scenario';
 import { buildSummary } from '@/lib/planner/summary';
 import type { Baseline, Policy, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
@@ -295,7 +297,28 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       ),
     }));
 
-  const changeAgent = (change: { counted?: boolean; cuSeconds?: number }) => setScenario((s) => withAgentCost(s, change));
+  const changeAgent = (change: AgentChange) => setScenario((s) => withAgentCost(s, change));
+
+  // A measurement of the data agent changes the plan the same way whoever asks: the advisor's tools read the plan as it is right now.
+  const takeScenario = (next: Scenario) => {
+    scenarioRef.current = next;
+    setScenario(next);
+  };
+  const measurement: MeasurementApi = {
+    load: (figures) => {
+      const applied = withMeasurementFile(scenarioRef.current, figures);
+      takeScenario(applied.scenario);
+      return applied.notes;
+    },
+    type: (input) => takeScenario(withTypedMeasurement(scenarioRef.current, input)),
+    remove: () => {
+      const before = scenarioRef.current;
+      // Only the models whose cost of a query is still what the file set go back to their history: a cost the admin typed since stays theirs.
+      const models = modelsWithMeasuredDax(before, flow.selected);
+      takeScenario(withoutMeasurement(before));
+      for (const id of models) flow.chooseHistory({ modelId: id });
+    },
+  };
 
   const askAdvisorToProbe = (model: { id: string; name: string }) => {
     setAdvisorOpen(true);
@@ -493,6 +516,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
                   onMarginChange={(aiMarginPct: number) => setScenario((s) => ({ ...s, policy: { ...s.policy, aiMarginPct } }))}
                   onProfileChange={changeProfile}
                   onAgentChange={changeAgent}
+                  measurement={measurement}
                   onBaselineChange={(b) => patch({ baseline: b })}
                   lastImport={lastImport}
                   otherLoadSummary={flow.load.status === 'ready' && flow.imported === null ? null : loadSummary(advisor.loadSource, baseline)}

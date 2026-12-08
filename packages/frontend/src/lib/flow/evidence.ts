@@ -12,10 +12,10 @@
  */
 import type { BaselineSource, CapacityBaseline, EvidenceLevel } from '@/lib/advisor/contracts';
 import type { LoadSource } from '@/lib/advisor/tools';
-import type { BaselinePreset, SpikeReport } from '@/lib/planner/types';
+import type { BaselinePreset, SpikeReport, AgentBasis } from '@/lib/planner/types';
 
 import type { AgentEvidence, DaxEvidence, LoadEvidence, ProbeQuality } from './confidence';
-import { costFor, daxUsable, type Calibration, type CostBasis } from './history';
+import { costFor, daxUsable, MIN_AGENT_REQUESTS, type Calibration, type CostBasis } from './history';
 
 /** The numbers of a DAX cost that have their own evidence. */
 export interface CostValues {
@@ -23,7 +23,6 @@ export interface CostValues {
   daxCuP95: number;
 }
 
-const AGENT_TOLERANCE = 0.5;
 // The flow writes DAX costs to six decimals (`daxFromMean`).
 const DAX_TOLERANCE = 0.0000005;
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance;
@@ -50,6 +49,8 @@ export interface ModelCost {
   current: CostValues | null;
   /** What the test queries that measured this model's cost were like, when the plan holds their average. */
   probe?: ProbeQuality | null;
+  /** The cost of a query is what a measurement of the data agent set (the plan still holds those figures): how many questions it is from. */
+  measurement?: { questions: number } | null;
 }
 
 /** A load the import dialog set (FUAM, or a reading the admin took there), not the flow's own reading. */
@@ -66,8 +67,10 @@ export interface AgentCost {
   counted: boolean;
   /** CU seconds per question the plan holds for it. Null when the questions are measured ones, as in a pilot. */
   cuSeconds: number | null;
-  /** What the history measured for the data agents of the capacity. Null before it was read. */
-  calibration: Calibration['agent'] | null;
+  /** What the history measured for the billing rows of the data agents of the capacity. Not evidence of the cost of a question by itself: only the basis the plan holds is. */
+  calibration?: Calibration['agent'] | null;
+  /** What the figure rests on (a measurement, the billing rows of the capacity's agents, the tokens), while the plan still holds the figure it gave. */
+  basis?: AgentBasis | null;
 }
 
 export interface EvidenceInput {
@@ -94,6 +97,8 @@ export interface EvidenceInput {
   handCostTyped: boolean;
   /** The measured questions the plan rests on, when it rests on a pilot. */
   pilot: { questions: number; withAgent: boolean } | null;
+  /** The day it is, for how old a measurement is. The clock when absent. */
+  now?: Date;
 }
 
 export type DaxSource =
@@ -104,10 +109,13 @@ export type DaxSource =
   | { kind: 'history'; queries: number; thin: boolean; burst: boolean; basis: CostBasis; roles: boolean }
   /** `none`: nobody measured or typed what a query costs on this model, so the plan holds nothing. */
   | { kind: 'probes'; quality?: ProbeQuality }
+  /** The questions of a measurement of the data agent ran the queries whose cost the model holds. */
+  | { kind: 'measurement'; questions: number }
   | { kind: 'own' | 'none' };
 
 /** Where one model's DAX cost comes from. */
 export function daxSourceOf(model: ModelCost, context: { acceptThin: boolean; advisorMark: boolean }): DaxSource {
+  if (model.measurement) return { kind: 'measurement', questions: model.measurement.questions };
   const measured = model.calibration?.dax;
   const untouched = model.current === null || sameDax(model.reference, model.current);
   if (model.applied && untouched && daxUsable(measured, context.acceptThin)) {
@@ -130,6 +138,15 @@ export function daxSourceOf(model: ModelCost, context: { acceptThin: boolean; ad
   return { kind: 'none' };
 }
 
+const DAY_MS = 86_400_000;
+
+/** How many whole days old a measurement of that UTC day is, today; null when its day is not one. A day to come is 0. */
+export function measurementAgeDays(measuredOn: string, now: Date = new Date()): number | null {
+  const time = Date.parse(`${measuredOn}T00:00:00Z`);
+  if (Number.isNaN(time)) return null;
+  return Math.max(0, Math.floor((now.getTime() - time) / DAY_MS));
+}
+
 function agentEvidenceOf(input: EvidenceInput): AgentEvidence {
   const { agent, evidence } = input;
   if (!agent.counted) return { kind: 'excluded' };
@@ -137,10 +154,13 @@ function agentEvidenceOf(input: EvidenceInput): AgentEvidence {
   if (agent.cuSeconds === null) return { kind: 'own' };
   if (agent.cuSeconds <= 0) return { kind: 'none' };
 
-  const measured = agent.calibration;
-  if (measured && measured.sufficiency !== 'none' && measured.cuSeconds !== null && near(agent.cuSeconds, Math.round(measured.cuSeconds), AGENT_TOLERANCE)) {
-    return { kind: 'history', requests: measured.requests, agents: measured.agents, thin: measured.sufficiency !== 'enough' };
+  const measurement = agent.basis;
+  if (measurement?.kind === 'measured') {
+    return { kind: 'measured', entry: measurement.entry, questions: measurement.questions, precisionPct: measurement.precisionPct ?? null, ageDays: measurementAgeDays(measurement.measuredOn, input.now) };
   }
+  // The history of the capacity's agents counts only through a basis: the cost of a billing row is not the cost of a question.
+  if (measurement?.kind === 'rows') return { kind: 'history', requests: measurement.rows, agents: measurement.agents, thin: measurement.rows < MIN_AGENT_REQUESTS };
+  if (measurement?.kind === 'tokens') return { kind: 'tokens' };
   return { kind: 'own' };
 }
 
@@ -186,10 +206,12 @@ export function evidenceFor(input: EvidenceInput): { load: LoadEvidence; agent: 
         ? { kind: 'history', queries: only.queries, thin: only.thin, burst: only.burst, basis: only.basis, roles: only.roles }
         : only.kind === 'probes'
           ? { kind: 'probes', ...(only.quality ? { quality: only.quality } : {}) }
-          : { kind: only.kind };
+          : only.kind === 'measurement'
+            ? { kind: 'measurement', questions: only.questions }
+            : { kind: only.kind };
   } else {
     const sources = models.map((model) => daxSourceOf(model, input));
-    const measured = sources.filter((s) => s.kind === 'history' || s.kind === 'probes').length;
+    const measured = sources.filter((s) => s.kind === 'history' || s.kind === 'probes' || s.kind === 'measurement').length;
     if (measured === 0) dax = { kind: sources.every((s) => s.kind === 'own') ? 'own' : 'none' };
     else {
       dax = {

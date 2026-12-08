@@ -1,3 +1,4 @@
+import { agentSamplesOf } from './agent-basis';
 import { rlsFactor } from './dax-cost';
 import { TOKEN_CU_SECONDS_PER_1K } from './constants';
 import { Sampler, sigmaFromMedianP95 } from './rng';
@@ -14,7 +15,8 @@ export interface CompiledProfile {
   draw: (sampler: Sampler, out: QuestionDraw) => void;
   /**
    * The parametric agent cost only feeds the flat 24-hour background load, so its daily
-   * total is drawn once from a normal approximation instead of question by question.
+   * total is drawn once from a normal approximation instead of question by question. A plan made from measured
+   * questions draws them one by one instead, so what the dear ones cost is in the day's total.
    */
   dailyTokens: { mean: number; sd: number } | null;
 }
@@ -36,10 +38,17 @@ function isAutoName(name: string): boolean {
   return name === CUSTOM_NAME || name === UNMEASURED_NAME || name === 'Starter assumptions' || name === 'Starter assumptions copy';
 }
 
-/** Applies edits to a profile and keeps an automatic name in step with it: a profile whose numbers were set is no longer "not measured yet". */
+/**
+ * Applies edits to a profile and keeps an automatic name in step with it: a profile whose numbers were set is no longer "not measured yet".
+ * A new figure for the agent's cost is somebody's own number, not the measurement the profile held: the measurement goes.
+ */
 export function applyValues(profile: ParametricProfile, change: Partial<ProfileValues>): ParametricProfile {
   const next: ParametricProfile = { ...profile, ...change };
   next.daxCuP95 = Math.max(next.daxCuP95, next.daxCuMedian);
+  if (change.agentCuSeconds !== undefined && Math.abs(change.agentCuSeconds - profile.agentCuSeconds) > 1e-9) {
+    delete next.agentBasis;
+    delete next.agentSamples;
+  }
   if (isAutoName(profile.name)) next.name = CUSTOM_NAME;
   return next;
 }
@@ -113,16 +122,16 @@ export function compileProfile(
   const { countDax } = options;
 
   const agent = Math.max(profile.agentCuSeconds, 0);
+  const measured = options.countTokens ? agentSamplesOf(profile) : null;
 
   return {
-    dailyTokens: options.countTokens ? { mean: agent, sd: AGENT_COST_CV * agent } : null,
+    dailyTokens: options.countTokens && measured === null ? { mean: agent, sd: AGENT_COST_CV * agent } : null,
     draw: (sampler, out) => {
       const u = sampler.uniform();
       let extra = 0;
       while (extra < table.length - 1 && u > table[extra]) extra += 1;
       const queries = 1 + extra;
       out.queries = queries;
-      out.aiCu = 0;
       if (countDax) {
         let sum = 0;
         for (let i = 0; i < queries; i += 1) sum += sampler.lognormal(median, sigma);
@@ -130,6 +139,7 @@ export function compileProfile(
       } else {
         out.daxCu = 0;
       }
+      out.aiCu = measured === null ? 0 : measured[Math.floor(sampler.uniform() * measured.length)];
     },
   };
 }

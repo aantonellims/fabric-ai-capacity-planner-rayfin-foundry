@@ -55,7 +55,8 @@ import { capacityPatterns, type CapacityPatterns } from '@/lib/flow/patterns';
 import { ALL_ACKS, NO_ACKS, readiness, type FlowAcks, type Readiness } from '@/lib/flow/readiness';
 import type { CapacityInfo, Catalog, FlowServices } from '@/lib/flow/services';
 import { browserOffsetHours } from '@/lib/flow/time';
-import { agentCostOf, modelProfileId, modelWorkloadId, withModelProfile, withModelWorkloads } from '@/lib/flow/workloads';
+import { agentCostOf, agentBasisInPlan, modelProfileId, modelWorkloadId, withModelProfile, withModelWorkloads } from '@/lib/flow/workloads';
+import { measuredAgentOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { LIMITS, getSku } from '@/lib/planner/constants';
 import { DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, daxFromMean } from '@/lib/planner/dax-cost';
 import { daxCostKnown, defaultBaseline, unmeasuredProfile } from '@/lib/planner/scenario';
@@ -857,6 +858,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
   const modelCosts: ModelCost[] = selected.map((model) => {
     const profile = ownProfile(scenario, model);
     const state = security[model.id];
+    const setByMeasurement = measuredDaxOf(profile ?? undefined) !== null ? measuredAgentOf(profile ?? undefined) : null;
     return {
       calibration: calibrations[model.id] ?? null,
       applied: appliedMap[model.id] !== undefined,
@@ -866,6 +868,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
       reference: appliedMap[model.id] ?? unmeasuredValues(),
       current: profile ? valuesOf(profile) : null,
       probe: probeQualityOf(model.id),
+      measurement: setByMeasurement ? { questions: setByMeasurement.questions } : null,
     };
   });
   const pilotProfile = scenario.profiles.find((p) => p.kind === 'empirical' && scenario.workloads.some((w) => w.profileId === p.id));
@@ -940,6 +943,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
         counted: agentInPlan.counted,
         cuSeconds: agentInPlan.cuSeconds,
         calibration: (selected[0] ? calibrations[selected[0].id]?.agent : undefined) ?? null,
+        basis: agentBasisInPlan(scenario),
       },
       handCostTyped,
       pilot,

@@ -118,7 +118,19 @@ Two **optional** fields appear only when they apply, and a reader may ignore the
 
 ## Using it in the app
 
-Step 4 of the app can load this file, and use the measured cost of the agent's question and its DAX queries in place of an assumption (v1.0.0: see the app's step 4). Until then it is the figure to type there, and to compare with what the Calibrate tab measures: that tab measures DAX queries that the Advisor writes, and not what your agent really sends or its own cost ([Measuring your own questions](usage.md#measuring-your-own-questions)).
+In step 4 of the app, tick **Also count the data agent’s own cost**. Under **Measure the data agent**, **Load a measurement** takes the file this tool wrote. The planner reads it the way `validateMeasurement` does: it refuses a file that the tool would refuse, one that is not JSON, one over 1 MB or 1,000 questions, and a file of a later schema version (with a sentence, never guessed at); fields it does not know are ignored. A refusal says in one sentence what is wrong and changes nothing.
+
+What the file sets:
+
+| In the plan | Comes from |
+| --- | --- |
+| The data agent’s cost per question | The mean of the questions’ `agentCuSeconds`. The questions themselves are kept, so the forecast draws each one from the measured ones and a few dear questions are not averaged away. |
+| The queries per question, and the cost of a query | The mean of `daxQueries`, and `daxCuSeconds` ÷ `daxQueries`, read by the tool from the capacity events of the accelerator. Only when the plan has one model: a file’s queries cannot be told apart by model, so with several models each keeps its own and the app says so. A question that ran no query counts as one: when most did not, the DAX of a question is kept as measured. |
+| What it rests on | How many questions it is the mean of, the day (`measuredAt`) and the agent’s name from the file, shown beside the figure (“Measured on 10 questions, 8 Dec 2026”), in the assumptions of the forecast, in the copied summary and to the Advisor, and saved with the scenario. The agent’s workspace and id are not kept. |
+
+It changes nothing else: not the capacity, the load, the usage or the names. Loading a second file replaces the first; **Remove the measurement** returns the agent’s cost to not measured and gives the cost of a query back to the model’s history. A number you type over the figure is yours: it is no longer called a measurement. If you have a figure from another measurement, **I have a measured figure** takes the mean CU-seconds per question (the agent’s own rows), how many questions it is the mean of, the day and what measured it: without the number of questions and the day it is only a number you typed.
+
+The confidence in the data agent’s cost follows the measurement: how many questions it holds (it is firm from 30), how steady their average was (the standard error of the mean, from the questions of a file) and, a little, how old it is. A few questions are not a measurement, and the first thing the card suggests is to measure more. Measure again when the agent’s instructions, examples or models change: they change what a question costs. The Calibrate tab measures DAX queries that the Advisor writes, and not what your agent really sends or its own cost ([Measuring your own questions](usage.md#measuring-your-own-questions)).
 
 ## What it cannot tell
 

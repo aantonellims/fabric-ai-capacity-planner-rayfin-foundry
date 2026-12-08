@@ -1,3 +1,4 @@
+import { normalizeAgentBasis, normalizeAgentSamples } from './agent-basis';
 import { presetHourly } from './baseline';
 import { AI_MARGIN, LIMITS, MATERIAL_SPIKE_SHARE_PCT, SKUS } from './constants';
 import { DAX_TAIL, MAX_RLS_EXTRA_PCT, daxFromMean } from './dax-cost';
@@ -190,6 +191,7 @@ export function simulationRequestFrom(inputs: SimulationInputs): SimulationReque
       questionsPerUserPerDay: w.questionsPerUserPerDay,
       countDax: w.daxOnThisCapacity,
       countTokens: w.mode === 'data-agent' && w.agentOnThisCapacity,
+      ...(w.agentOnDemand === true ? { onDemand: true } : {}),
       profile: profiles.get(w.profileId) ?? inputs.profiles[0],
     }));
 
@@ -311,6 +313,12 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
     // A cost the file does not give stays empty (zero): the planner does not fill it in.
     const median = num(value.daxCuMedian, 0, 0, 1e6);
     const rlsExtraPct = typeof value.rlsExtraPct === 'number' ? num(value.rlsExtraPct, 0, 0, MAX_RLS_EXTRA_PCT) : undefined;
+    const agentCuSeconds = agentCuSecondsOf(value);
+    // What the agent's cost rests on counts only while the file's own figure is the one it gave. The questions of a measurement
+    // are kept with the measurement they make (a file's, which is its questions): without it the figure is a number.
+    const questions = normalizeAgentSamples(value.agentSamples, agentCuSeconds);
+    const agentBasis = normalizeAgentBasis(value.agentBasis, agentCuSeconds, questions);
+    const agentSamples = agentBasis?.kind === 'measured' && agentBasis.entry === 'file' ? questions : undefined;
     return {
       kind: 'parametric',
       id,
@@ -319,7 +327,9 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
       daxCuMedian: median,
       daxCuP95: Math.max(median, num(value.daxCuP95, median * DAX_TAIL, 0, 1e7)),
       ...(rlsExtraPct !== undefined ? { rlsExtraPct } : {}),
-      agentCuSeconds: agentCuSecondsOf(value),
+      agentCuSeconds,
+      ...(agentSamples ? { agentSamples } : {}),
+      ...(agentBasis ? { agentBasis } : {}),
     };
   }
   return null;
@@ -347,13 +357,17 @@ function profileLimitError(profiles: readonly unknown[]): string | null {
   }
   let measured = 0;
   for (const item of profiles) {
-    if (!isRecord(item) || !Array.isArray(item.samples)) continue;
-    if (item.samples.length > LIMITS.maxProfileSamples) {
-      return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
-    }
-    measured += item.samples.length;
-    if (measured > LIMITS.maxScenarioSamples) {
-      return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
+    if (!isRecord(item)) continue;
+    // The measured questions of a pilot, and the questions a measurement of the data agent was made from: both count, whatever else a profile carries.
+    for (const questions of [item.samples, item.agentSamples]) {
+      if (!Array.isArray(questions)) continue;
+      if (questions.length > LIMITS.maxProfileSamples) {
+        return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
+      }
+      measured += questions.length;
+      if (measured > LIMITS.maxScenarioSamples) {
+        return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
+      }
     }
   }
   return null;
@@ -410,6 +424,7 @@ function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
       if (!isRecord(item)) continue;
       const mode: AgentMode = item.mode === 'external-skill' ? 'external-skill' : 'data-agent';
       const requestedProfile = str(item.profileId, profiles[0].id);
+      const agentOnThisCapacity = bool(item.agentOnThisCapacity, true);
       workloads.push({
         id: str(item.id, newId('wl')),
         name: str(item.name, 'AI workload'),
@@ -418,7 +433,9 @@ function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
         questionsPerUserPerDay: num(item.questionsPerUserPerDay, 0, 0, 1000),
         profileId: profiles.some((p) => p.id === requestedProfile) ? requestedProfile : profiles[0].id,
         daxOnThisCapacity: bool(item.daxOnThisCapacity, true),
-        agentOnThisCapacity: bool(item.agentOnThisCapacity, true),
+        agentOnThisCapacity,
+        // Where the agent is billed means something only for a data agent that is counted.
+        ...(item.agentOnDemand === true && mode === 'data-agent' && agentOnThisCapacity ? { agentOnDemand: true } : {}),
       });
     }
   }

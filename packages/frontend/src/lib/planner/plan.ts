@@ -74,6 +74,7 @@ function mean(values: ArrayLike<number>): number {
 export function addedLoad(simulation: Simulation, percentile: number): AddedLoad {
   const interactiveTotal = mean(simulation.interactiveTotal);
   const backgroundTotal = mean(simulation.backgroundTotal);
+  const onDemandTotal = simulation.onDemandTotal ? mean(simulation.onDemandTotal) : undefined;
   const dayCuSeconds = TIMEPOINTS_PER_DAY * TIMEPOINT_SECONDS;
 
   const peaks = new Float64Array(simulation.runs);
@@ -96,6 +97,7 @@ export function addedLoad(simulation: Simulation, percentile: number): AddedLoad
     averageCu: (interactiveTotal + backgroundTotal) / dayCuSeconds,
     interactiveAverageCu: interactiveTotal / dayCuSeconds,
     backgroundAverageCu: backgroundTotal / dayCuSeconds,
+    ...(onDemandTotal !== undefined ? { onDemandCuSecondsPerDay: onDemandTotal } : {}),
     peakCu: quantileSorted(peaks, percentile),
   };
 }
@@ -233,6 +235,7 @@ export function withAiMargin(simulation: Simulation, marginPct: number): Simulat
     backgroundPerTimepoint: padded(simulation.backgroundPerTimepoint),
     interactiveTotal: padded(simulation.interactiveTotal),
     backgroundTotal: padded(simulation.backgroundTotal),
+    ...(simulation.onDemandTotal ? { onDemandTotal: padded(simulation.onDemandTotal) } : {}),
   };
 }
 
@@ -259,8 +262,9 @@ export function buildPlan(
   const headroomScale = maxAdoptionScale(full, baseline, focusSku, policy, background);
   const recommendedHeadroom = recommended ? (recommended.sku === focusSku ? headroomScale : maxAdoptionScale(full, baseline, recommended.sku, policy, background)) : null;
 
+  // An agent billed on demand is not on the capacity: moving its cost moves nothing here, so it is not a driver.
   const includeTokens = scenario.workloads.some(
-    (w) => w.mode === 'data-agent' && w.agentOnThisCapacity
+    (w) => w.mode === 'data-agent' && w.agentOnThisCapacity && w.agentOnDemand !== true
   );
 
   const notes: string[] = [];

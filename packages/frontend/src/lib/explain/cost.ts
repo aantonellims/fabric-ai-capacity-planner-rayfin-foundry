@@ -24,11 +24,14 @@ import {
   type Outcomes,
 } from '@/lib/flow/history';
 import { formatOffset } from '@/lib/flow/time';
+import { METHOD_NAME, measuredLine, precisionSentence } from '@/lib/planner/agent-basis';
 import { TOKEN_CU_SECONDS_PER_1K } from '@/lib/planner/constants';
-import { DAX_TAIL, DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, rlsFactor } from '@/lib/planner/dax-cost';
+import { DAX_TAIL, DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, daxMean, rlsFactor } from '@/lib/planner/dax-cost';
+import { measuredDayText } from '@/lib/planner/measurement';
 import { formatInt, formatQueryCu } from '@/lib/planner/format';
 import { DEFAULT_QUERIES_PER_QUESTION } from '@/lib/planner/scenario';
 import { tokenCuSeconds } from '@/lib/planner/profiles';
+import type { AgentMeasured } from '@/lib/planner/types';
 
 import { countText, cuText, dayText, momentText, percent, plural, totalText, utcDayText } from './text';
 import type { Explanation } from './types';
@@ -99,7 +102,7 @@ export function p95Missing(dax: Calibration['dax']): string | null {
 }
 
 /** Where one model's average cost of a query comes from. `none`: nobody measured or typed it, so the plan holds nothing. */
-export type DaxKind = 'history' | 'probes' | 'own' | 'none';
+export type DaxKind = 'history' | 'probes' | 'measurement' | 'own' | 'none';
 
 export function explainQueryCost(input: {
   kind: DaxKind;
@@ -112,10 +115,23 @@ export function explainQueryCost(input: {
   source?: BaselineSourceId;
   /** The probes were the admin's own questions, not test queries. */
   questions?: boolean;
+  /** A measurement of the data agent set the figure: how many questions it was made from, and the day. */
+  measurement?: { questions: number; measuredOn: string };
 }): Explanation {
   const { kind, dax, days } = input;
   const basis = input.basis ?? 'average';
   const fuam = (input.source ?? DEFAULT_SOURCE) === 'fuam';
+
+  if (kind === 'measurement') {
+    const m = input.measurement;
+    return {
+      kind: 'measured',
+      what: 'Cost of a query',
+      source: `A measurement of your data agent${m ? ` (${plural(m.questions, 'question', 'questions')}, ${measuredDayText(m.measuredOn)})` : ''}: the file that ${MEASURE_SCRIPT} wrote, which reads what each question cost from the capacity events of the accelerator.`,
+      how: 'The CU-seconds of the DAX queries the questions ran, divided by their number. The queries per question is the mean of what the questions ran (a question that ran none counts as one, with the DAX of a question kept).',
+      note: 'The questions were asked one at a time, by one person, on a model that was warm: row-level security, many users at once and the cost of a model that sat idle are not in them. Your own questions (Calibrate tab) or the model’s history can replace it.',
+    };
+  }
 
   if (kind === 'history' && dax) {
     const reads = basis === 'xmla' ? XMLA_OPERATION : basis === 'reads' ? `${QUERY_OPERATION} and ${XMLA_OPERATION}` : QUERY_OPERATION;
@@ -518,8 +534,17 @@ export function explainBurst(burst: Burst, days: number, scope?: Scope): Explana
   };
 }
 
-/** How many queries a question runs. */
-export function explainQueriesPerQuestion(value: number): Explanation {
+/** How many queries a question runs. `measured`: a measurement of the data agent set it. */
+export function explainQueriesPerQuestion(value: number, options: { measured?: boolean } = {}): Explanation {
+  if (options.measured) {
+    return {
+      kind: 'measured',
+      what: 'Queries per question',
+      source: `A measurement of your data agent: the mean of the DAX queries its questions ran, read from the capacity events of the accelerator by ${MEASURE_SCRIPT} (${MEASURE_DOC}).`,
+      how: 'The forecast draws it at random for each question: 1 query plus a random number of extra ones that averages one less than this. A question that ran no query counts as one: when most did, the DAX of a question is kept as measured, as the cost of a query.',
+      note: 'The questions were asked one at a time, by one person. Type another number to plan with it: it is then yours, and the measurement no longer stands behind it.',
+    };
+  }
   const untouched = value === DEFAULT_QUERIES_PER_QUESTION;
   return {
     kind: untouched ? 'assumed' : 'input',
@@ -600,21 +625,42 @@ export function tokensArithmetic(tokens: AgentTokens): { uncached: number; cache
   };
 }
 
-/** The cost of a data agent question, by what it rests on: the tokens, the capacity's own agents, or a typed number. */
+/** The cost of a data agent question, by what it rests on: the tokens, the capacity's own agents, a measurement, or a typed number. */
 export function explainAgentCost(input: {
-  basis: 'tokens' | 'agents' | null;
+  basis: 'tokens' | 'agents' | 'measured' | null;
   cuSeconds: number;
   tokens: AgentTokens;
   summary?: Calibration['agent'] | null;
   days?: number;
+  /** The measurement the figure rests on, when it does. */
+  measured?: AgentMeasured | null;
+  /** The billing rows a question leaves, as the admin said, when the figure is worked out from the capacity's agents. */
+  rowsPerQuestion?: number;
 }): Explanation {
-  const { basis, cuSeconds, tokens, summary, days } = input;
+  const { basis, cuSeconds, tokens, summary, days, measured, rowsPerQuestion } = input;
+  if (basis === 'measured' && measured) {
+    const when = `${plural(measured.questions, 'question', 'questions')}, ${measuredDayText(measured.measuredOn)}`;
+    const steady = precisionSentence(measured.precisionPct);
+    return {
+      kind: 'measured',
+      what: 'Data agent cost per question',
+      source:
+        measured.entry === 'file'
+          ? `A measurement of your agent${measured.agentName ? `, ${measured.agentName}` : ''}: the file that ${MEASURE_SCRIPT} wrote (${when}). It reads the agent’s own ${AGENT_OPERATION} rows of each question from the capacity events of the accelerator.`
+          : `A figure you measured and typed with its basis: the mean of ${when}, measured with ${METHOD_NAME[measured.method]}.`,
+      how:
+        measured.entry === 'file'
+          ? `The mean of the agent’s rows of the ${plural(measured.questions, 'question', 'questions')} = ${formatInt(cuSeconds)} CU-s${measured.billingRows === undefined ? '' : `, from ${countText(measured.billingRows)} billing rows a question`}. The forecast draws each question from the measured ones, so the dear ones are not averaged away. The DAX queries are counted separately, in the cost of a query.`
+          : `Background load: the forecast takes ${formatInt(cuSeconds)} CU-s a question and spreads it over 24 hours. In the simulation a question varies around it by about 40% (one standard deviation): a typed figure has no questions to draw from.`,
+      note: `Measured means a sample of real questions asked of the agent, counting its own rows and the DAX queries it ran. One person asked them, one at a time: many users at once and row-level security are not in them.${steady} Instructions, examples and models change what a question costs: measure again when they change.`,
+    };
+  }
   if (basis === 'tokens' && cuSeconds <= 0) {
     return {
       kind: 'input',
       what: 'Data agent cost per question',
       source: `Not set, and the planner does not guess it. Type the tokens a question uses (the three numbers below): they are priced at Microsoft’s published rates for a Fabric data agent, ${RATES}.`,
-      how: 'Until it is set the forecast stays a preview. Choose this capacity’s agents instead to use what they cost, or type the tokens a question uses (a pilot with real users shows them).',
+      how: 'Until it is set the forecast stays a preview. Type the tokens a question uses (a pilot with real users shows them), or choose this capacity’s agents and say how many billing rows a question leaves.',
       note: `Microsoft publishes the rates, not the tokens a question uses. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
@@ -628,13 +674,22 @@ export function explainAgentCost(input: {
       note: `Microsoft publishes the rates, not the tokens a question uses: the token counts are yours. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
-  if (basis === 'agents' && summary) {
+  if (basis === 'agents' && summary && rowsPerQuestion !== undefined && rowsPerQuestion > 0 && summary.cuSeconds !== null) {
     return {
-      kind: 'measured',
+      kind: 'calculated',
       what: 'Data agent cost per question',
-      source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days ?? 14, 'day', 'days')}, a background load.`,
-      how: `${plural(summary.requests, 'request', 'requests')} to ${plural(summary.agents, 'data agent', 'data agents')}: their CU-s in total ÷ ${formatInt(summary.requests)} requests = ${formatInt(cuSeconds)} CU-s.`,
-      note: `These are all the data agents of the capacity, not necessarily the ones you plan, so take it as a reference. Fewer than ${MIN_AGENT_REQUESTS} requests is too few to rely on.`,
+      source: `{Source}: the cost of a billing row (one ${AGENT_OPERATION} operation) of the data agents on this capacity over the last ${plural(days ?? 14, 'day', 'days')}, a background load. They are other agents than the one you plan.`,
+      how: `${formatInt(summary.requests)} billing rows of ${plural(summary.agents, 'data agent', 'data agents')}: their CU-s in total ÷ ${formatInt(summary.requests)} billing rows = ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row. A question of your agent leaves ${rowsPerQuestion.toLocaleString('en-US', { maximumFractionDigits: 2 })} billing rows (the number you gave): ${rowsPerQuestion.toLocaleString('en-US', { maximumFractionDigits: 2 })} × ${formatInt(Math.round(summary.cuSeconds))} = ${formatInt(cuSeconds)} CU-s.`,
+      note: `The cost of a billing row is not the cost of a question, and no source the planner reads counts questions: the rows a question leaves are yours to say. A different agent can cost twice or half as much. Fewer than ${MIN_AGENT_REQUESTS} billing rows is too few to rely on. ${MEASURE_ADVICE}`,
+    };
+  }
+  if (basis === 'agents') {
+    return {
+      kind: 'input',
+      what: 'Data agent cost per question',
+      source: `Not set. The data agents of this capacity give the cost of a billing row (one ${AGENT_OPERATION} operation), not of a question: one question can leave several rows.`,
+      how: 'Type how many billing rows a question of your agent leaves, or the questions those rows were for, and the cost of a question follows. Nothing is assumed: without it the forecast stays a preview.',
+      note: `${MEASURE_ADVICE}`,
     };
   }
   return {
@@ -681,6 +736,18 @@ export function explainAgentToken(field: keyof typeof TOKEN_FIELD, tokens: Agent
   };
 }
 
+/** Where the data agent is billed: to this capacity (the default) or on demand (preview). */
+export function explainAgentBilling(): Explanation {
+  return {
+    kind: 'input',
+    what: 'Where the data agent is billed',
+    source:
+      'Microsoft Learn, On-demand billing (preview), learn.microsoft.com/fabric/enterprise/on-demand-billing: in the billing category “Data agents” the AI Query operations run outside the capacity and are billed through Azure meters. Operations in an enabled category no longer draw capacity units, and on-demand consumption is not smoothed.',
+    how: 'On this capacity (the default): the agent’s CU-s load the capacity as a background operation, smoothed over 24 hours. On demand: they leave the capacity forecast and are shown apart as on-demand CU-s, in the result and the summary. The DAX queries the agent writes are Query operations on the model: they still load the capacity, unless the category “Power BI Semantic Models” is also on demand, which this choice does not cover.',
+    note: 'The planner cannot read it from the capacity: FUAM and the Capacity Metrics app cannot tell an on-demand operation apart (its column “Billing type” says Billable or Non-billable), so the load read in step 2 may or may not hold them; the capacity events of the accelerator carry a billing mode, and the app leaves on-demand operations out of what test queries cost on the capacity. You say which applies. The cost of a question is the same either way; only where it is billed changes.',
+  };
+}
+
 /** The choice between estimating from the tokens and taking the capacity's own agents. */
 export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Calibration['agent'] | null; days: number }): Explanation {
   const { tokensCuSeconds, summary, days } = input;
@@ -691,7 +758,7 @@ export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Cal
     how: [
       `Tokens: the tokens below at the published rates = ${formatInt(tokensCuSeconds)} CU-s. ${TOKEN_BASIS_WARNING}`,
       summary && summary.cuSeconds !== null
-        ? `This capacity’s agents: ${plural(summary.requests, 'request', 'requests')} to ${plural(summary.agents, 'data agent', 'data agents')} over the last ${plural(days, 'day', 'days')}, ${formatInt(Math.round(summary.cuSeconds))} CU-s on average.`
+        ? `This capacity’s agents: ${plural(summary.requests, 'billing row', 'billing rows')} of ${plural(summary.agents, 'data agent', 'data agents')} over the last ${plural(days, 'day', 'days')}, ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row on average. That is the cost of a billing row, not of a question: you say how many rows a question leaves.`
         : null,
     ]
       .filter((line): line is string => line !== null)
@@ -700,14 +767,14 @@ export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Cal
   };
 }
 
-/** The line that gives the capacity's agents' average and their range. */
+/** The line that gives the cost of a billing row of the capacity's agents and its range. */
 export function explainAgentReference(summary: Calibration['agent'], days: number): Explanation {
   return {
     kind: 'measured',
     what: 'Data agents on this capacity',
-    source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days, 'day', 'days')}.`,
-    how: `${plural(summary.requests, 'request', 'requests')} from ${plural(summary.agents, 'data agent', 'data agents')}; the average is their CU-s in total ÷ ${formatInt(summary.requests)} requests${summary.cuSeconds === null ? '' : ` = ${formatInt(Math.round(summary.cuSeconds))} CU-s`}.${summary.range ? ` The range is the lowest and highest average among the agents with a few requests: ${formatInt(summary.range.min)} to ${formatInt(summary.range.max)} CU-s.` : ''}`,
-    note: 'One operation is counted as one question, which may not hold: a question can start several operations. These requests are also in the existing load read in step 2, for the days you pick there, so the forecast counts them in the load and then adds the AI you plan on top.',
+    source: `{Source}: every ${AGENT_OPERATION} operation on this capacity over the last ${plural(days, 'day', 'days')}. Each is one billing row.`,
+    how: `${plural(summary.requests, 'billing row', 'billing rows')} of ${plural(summary.agents, 'data agent', 'data agents')}; the average is their CU-s in total ÷ ${formatInt(summary.requests)} billing rows${summary.cuSeconds === null ? '' : ` = ${formatInt(Math.round(summary.cuSeconds))} CU-s a billing row`}.${summary.range ? ` The range is the lowest and highest average among the agents with a few billing rows: ${formatInt(summary.range.min)} to ${formatInt(summary.range.max)} CU-s a row.` : ''}`,
+    note: 'A question can leave several billing rows, and no source the planner reads counts questions: this is the cost of a row, not of a question. These rows are also in the existing load read in step 2, for the days you pick there, so the forecast counts them in the load and then adds the AI you plan on top.',
   };
 }
 
@@ -716,9 +783,71 @@ export function explainAgentRow(agent: AgentUse, days: number): Explanation {
   return {
     kind: 'measured',
     what: agent.name,
-    source: `{Source}: the ${AGENT_OPERATION} operations of this agent over the last ${plural(days, 'day', 'days')}.`,
-    how: `${plural(agent.operations, 'request', 'requests')}; their ${totalText(agent.cuSeconds)} CU-s in total ÷ ${formatInt(agent.operations)} = ${agent.mean === null ? 'n/a' : formatInt(Math.round(agent.mean))} CU-s each.`,
+    source: `{Source}: the ${AGENT_OPERATION} operations of this agent over the last ${plural(days, 'day', 'days')}. Each is one billing row.`,
+    how: `${plural(agent.operations, 'billing row', 'billing rows')}; their ${totalText(agent.cuSeconds)} CU-s in total ÷ ${formatInt(agent.operations)} = ${agent.mean === null ? 'n/a' : formatInt(Math.round(agent.mean))} CU-s a billing row.`,
   };
+}
+
+/** The billing rows a question leaves: the number the cost of a question is worked out from. */
+export function explainAgentRows(source: { perRowCuSeconds: number }): Explanation {
+  return {
+    kind: 'input',
+    what: 'Billing rows a question leaves',
+    source: `How many billing rows (${AGENT_OPERATION} operations) one question of the agent you plan leaves on the capacity. You give it: no source the planner reads counts questions, so it cannot know.`,
+    how: `The cost of a question = the rows × ${formatInt(Math.round(source.perRowCuSeconds))} CU-s a billing row. With nothing typed there is no cost per question.`,
+    note: `${MEASURE_ADVICE} A measurement of your agent gives the rows per question itself.`,
+  };
+}
+
+/** The questions the capacity's agents answered: the other way to say how many rows a question leaves. */
+export function explainAgentQuestions(source: { rows: number; perRowCuSeconds: number }): Explanation {
+  return {
+    kind: 'input',
+    what: 'The questions those rows were for',
+    source: 'How many questions the data agents of this capacity answered over the same days, when you know it. You give it: no source the planner reads counts questions.',
+    how: `The cost of a question = the CU-s of all ${formatInt(source.rows)} billing rows ÷ the questions you give. The rows a question leaves are then ${formatInt(source.rows)} ÷ the questions.`,
+    note: 'Use it only if you know the number: a guess spreads wrongly into the whole forecast. It replaces the rows a question leaves.',
+  };
+}
+
+/** The block that loads a measurement of the data agent: what it is and how to get one. */
+export function explainMeasureAgent(): Explanation {
+  return {
+    kind: 'input',
+    what: 'Measure the data agent',
+    source: `${MEASURE_SCRIPT} asks your agent the questions your people ask, one at a time, and reads from the capacity events of the accelerator what each one billed: the agent’s own ${AGENT_OPERATION} rows and the DAX queries it ran. It writes a file; this loads it (${MEASURE_DOC}).`,
+    how: 'The mean of the agent’s rows per question becomes the data agent cost, the questions themselves are what the forecast draws from, and the DAX queries per question and what a query cost (when the plan has one model) are set too. Loading again replaces it; Remove returns to not measured.',
+    note: 'It changes nothing else in the plan: not the capacity, the load, the usage or the names. A run spends the agent’s own capacity, and what it measures is a sample of the questions you gave it, asked by one person one at a time.',
+  };
+}
+
+/** A figure the admin measured and types in, with its basis. */
+export function explainMeasuredFigure(): Explanation {
+  return {
+    kind: 'input',
+    what: 'A measured figure',
+    source: 'You give the mean CU-seconds of the agent’s own rows per question, how many questions it is the mean of, the day it was measured and what measured it.',
+    how: 'With the number of questions and the day it counts as measured: the confidence follows how many questions, and lowers it a little for months. Without them it is a number you typed.',
+    note: 'Measured means a sample of real questions asked of the agent, counting its own rows (the AI Query operations) and the DAX queries it ran, as scripts/measure-data-agent.mjs does. The planner takes the agent’s rows here and counts the DAX in the cost of a query, so give the agent’s own part: a figure that includes the DAX counts it twice, which is small next to the agent’s rows.',
+  };
+}
+
+/** The line beside the figure: what the measurement is, who, and what it holds. */
+export function measuredDetail(basis: AgentMeasured, drawn = true): string {
+  const who = basis.agentName ? ` · ${basis.agentName}` : basis.entry === 'typed' ? ` · with ${METHOD_NAME[basis.method]}` : '';
+  const rows = basis.billingRows === undefined ? '' : ` ${countText(basis.billingRows)} billing rows a question on average.`;
+  const steady = basis.entry === 'file' && !drawn ? ' The questions of the file are gone: the forecast takes the average and assumes the spread.' : '';
+  return `${measuredLine(basis)}${who}. The agent’s own rows only: its DAX queries are counted in the cost of a query.${rows}${precisionSentence(basis.precisionPct)}${steady}`;
+}
+
+/** The line under the cost of a query when a measurement of the data agent set it: what it holds, and where it comes from. */
+export function measuredDaxLine(measured: AgentMeasured, dax: NonNullable<AgentMeasured['dax']>): string {
+  const perQuery = daxMean(dax.daxCuMedian, dax.daxCuP95);
+  const queries =
+    dax.meanQueriesPerQuestion < 1
+      ? `Some of the questions ran no DAX query (${countText(dax.meanQueriesPerQuestion)} a question on average); the planner counts at least one, so the cost of a query is the DAX of a question, ${cuText(perQuery)}.`
+      : `${countText(dax.queriesPerQuestion)} queries a question at ${cuText(perQuery)} each.`;
+  return `Set by your measurement of ${measured.agentName ?? 'the data agent'} (${plural(measured.questions, 'question', 'questions')}): ${queries} Read from the capacity events of the accelerator, as the agent ran them.`;
 }
 
 /* ----------------------------------------------------------------------------------------- *

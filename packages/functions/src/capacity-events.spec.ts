@@ -270,6 +270,29 @@ describe('readCapacityOperations', () => {
     expect(body.properties.Options.request_readonly).toBe(true);
   });
 
+  it('leaves out the operations that were billed on demand, which draw no capacity unit: an anti-join with the raw events of the same window and one hour more, and nothing else is read', async () => {
+    const csl = operationsQuery(MODEL, WINDOW) ?? '';
+    expect(csl).toContain('let onDemand = CapacityEventsRaw');
+    // `time` is a KQL keyword: bracketed, as the accelerator's own queries write it. Left bare, the service refuses the whole query.
+    expect(csl).toContain("| where ['time'] >= datetime(2026-11-18T13:21:00Z) and ['time'] < datetime(2026-11-18T13:24:30.500Z) + 1h");
+    expect(csl).not.toMatch(/\| where time /);
+    expect(csl).toContain('| where tostring(data.billingMode) == "OnDemand"');
+    expect(csl).toContain('| project id;');
+    expect(csl).toContain('| join kind=leftanti onDemand on id');
+    // The join follows every filter of the model and comes before what is returned, so the rows and their columns are the ones that were asked for.
+    expect(csl.indexOf('join kind=leftanti')).toBeGreaterThan(csl.indexOf('where status !in'));
+    expect(csl.indexOf('join kind=leftanti')).toBeLessThan(csl.indexOf('| project startUtc'));
+    // Still one read-only query, from validated values: the model id and the two moments are the only things written into it.
+    const written = csl.replaceAll(MODEL.toLowerCase(), 'MODEL').replaceAll('2026-11-18T13:21:00Z', 'FROM').replaceAll('2026-11-18T13:24:30.500Z', 'TO');
+    expect(written).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(written.match(/\bdatetime\(/g)).toHaveLength(4);
+    expect(csl).not.toMatch(/\.(set|drop|create|alter|ingest|delete)\b/);
+    const doFetch = fetchOf(respond(200, operationsAnswer([])));
+    await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, null, doFetch);
+    const [, init] = calls(doFetch)[0];
+    expect((JSON.parse(init.body as string) as { properties: { Options: Record<string, unknown> } }).properties.Options.request_readonly).toBe(true);
+  });
+
   it('is a good answer, with nothing listed, when the window holds no operation yet', async () => {
     const result = await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, null, fetchOf(respond(200, operationsAnswer([]))));
     expect(result).toMatchObject({ ok: true, operations: [], truncated: false });
