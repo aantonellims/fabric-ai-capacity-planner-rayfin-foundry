@@ -10,21 +10,31 @@
  *     FILTER, ADDCOLUMNS, ISBLANK, SUBSTITUTE, UPPER, UNICHAR, CONTAINSSTRING, LEN, IF and SUMX; INFO.VIEW.TABLES,
  *     INFO.VIEW.COLUMNS, INFO.VIEW.MEASURES and INFO.VIEW.RELATIONSHIPS (no other INFO function), with no argument; numbers
  *     and text; `{ "text", ... }` lists; the operators = > - * & | and the word NOT; the columns of those views
- *     that the app reads (and the names `x` and `Value`), only inside a function that goes through the rows of a table;
- *     and the variables the query declares. A value is a count, a flag or a literal: no column of a view and no cell of
- *     the data is a column of the result.
+ *     that the app reads, `x` (which its measure logic query adds with ADDCOLUMNS) and `Value` (the column of a list),
+ *     each only inside a function that goes through the rows of a table that has that column; and the variables the
+ *     query declares. A value is a count, a flag or a literal: no column of a view and no cell of the data is a column
+ *     of the result.
  *  2. The same after `DEFINE VAR name = value`, which is how the measure logic query keeps the measures in one variable.
  *     Nothing else can be defined: no MEASURE, TABLE, COLUMN or FUNCTION, and no second DEFINE.
  *  3. `EVALUATE SELECTCOLUMNS(FILTER(INFO.VIEW.TABLES(), [Name] IN { "text", ... }), "name", [Name], "mode", [StorageMode])`:
  *     the storage mode of the tables whose names are listed.
  *
  * The only name of a model object that a query can use is a table, in `COUNTROWS('Table')`, which gives its number of
- * rows (the row counts of a profile). A bare table name, a `Table[Column]`, a `[Measure]` that is not one of the columns
- * above, any other function and any other operator is refused, as is everything after the statement (ORDER BY, START AT,
- * another EVALUATE).
+ * rows (the row counts of a profile). A bare table name, a `Table[Column]`, a `[Measure]` or a [Column] that no table in
+ * scope has (see below), any other function and any other operator is refused, as is everything after the statement
+ * (ORDER BY, START AT, another EVALUATE).
  *
  * A variable is not visible in its own definition, as in DAX: `VAR Sales = COUNTROWS(Sales)` reads the table, not the
  * variable, so a name counts as a variable only after its definition.
+ *
+ * A bare [Column] is read from the table whose rows a FILTER, an ADDCOLUMNS or a SUMX goes through (its first argument,
+ * which is read where the function stands, not in its own rows), and it must be a column of that table or of one that
+ * encloses it: a name that no table in scope has is read by the engine as a measure of the model, and a measure is data,
+ * so `SUMX({1}, [x])` would answer the grand total of a measure called x. A table is one of the four views (with the
+ * columns of it that the app reads: [Type] belongs to INFO.VIEW.COLUMNS, not to INFO.VIEW.TABLES), a FILTER or an
+ * ADDCOLUMNS of a table (with the names the ADDCOLUMNS adds, which its own other arguments do not see), a list of texts
+ * and numbers (whose one column is Value), or a variable that `DEFINE VAR` made of one of these. Anything else, such as
+ * a ROW, a list of other things or a variable made inside a function, has no column the check knows.
  *
  * It is a list of what is allowed, not of what is forbidden, read through the lexer of dax-lexer.ts, so a keyword in a
  * comment or in a text is never mistaken for code. Words and names are compared in ASCII only (JavaScript folds some
@@ -39,8 +49,13 @@ import { hasForbiddenCharacter, lex, type Token } from './dax-lexer.js';
 /** The `fabricIq` function takes up to this many characters of a query. */
 export const MAX_METADATA_QUERY_LENGTH = 4_000;
 
-/** The views of the model that the app reads: the only INFO functions, each called with no argument. */
-const INFO_VIEWS = new Set(['INFO.VIEW.TABLES', 'INFO.VIEW.COLUMNS', 'INFO.VIEW.MEASURES', 'INFO.VIEW.RELATIONSHIPS']);
+/** The views of the model that the app reads: the only INFO functions, each called with no argument, with the columns of the view that the app reads (lower case). */
+const VIEW_COLUMNS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['INFO.VIEW.TABLES', new Set(['storagemode', 'expression', 'calculationgroupprecedence'])],
+  ['INFO.VIEW.COLUMNS', new Set(['type'])],
+  ['INFO.VIEW.MEASURES', new Set(['expression'])],
+  ['INFO.VIEW.RELATIONSHIPS', new Set(['fromcardinality', 'tocardinality', 'crossfilteringbehavior', 'isactive'])],
+]);
 
 /** The other functions of the app's metadata queries: they count, filter, test, compare and spell text. */
 const FUNCTIONS = new Set(
@@ -50,10 +65,12 @@ const FUNCTIONS = new Set(
 /** Functions that hand a row of their table argument to the other arguments, where a bare [Column] is valid. */
 const ROW_CONTEXT_FUNCTIONS = new Set(['FILTER', 'ADDCOLUMNS', 'SUMX']);
 
-/** The columns of the views the app reads in a value (lower case), the name it gives a computed column, and the column of a list of text. */
-const COLUMNS = new Set(
-  'storagemode expression calculationgroupprecedence fromcardinality tocardinality crossfilteringbehavior isactive type x value'.split(' ')
-);
+/** The column of a list of text or numbers, `{ "a", "b" }`. */
+const LIST_COLUMNS: ReadonlySet<string> = new Set(['value']);
+const NO_COLUMNS: ReadonlySet<string> = new Set();
+
+/** The names a bare [Column] may have (lower case): the columns of the views that the app reads, the one a list has, and `x`, which its measure logic query adds. */
+const COLUMNS: ReadonlySet<string> = new Set([...[...VIEW_COLUMNS.values()].flatMap((columns) => [...columns]), ...LIST_COLUMNS, 'x']);
 
 /** The words that are syntax, not a reference to something in the model. */
 const KEYWORDS = new Set(['NOT']);
@@ -105,23 +122,84 @@ function isBalanced(tokens: readonly Token[]): boolean {
   return stack.length === 0;
 }
 
+/** The arguments of a call (the tokens between its parentheses), split at the commas that are not inside a group. */
+function splitArguments(tokens: readonly Token[]): Token[][] {
+  const args: Token[][] = [[]];
+  let depth = 0;
+  for (const token of tokens) {
+    if (isPunct(token, '(') || isPunct(token, '{')) depth++;
+    else if (isPunct(token, ')') || isPunct(token, '}')) depth--;
+    if (depth === 0 && isPunct(token, ',')) args.push([]);
+    else args[args.length - 1].push(token);
+  }
+  return args;
+}
+
+/** The name a text gives a column, as the engine reads it, in ASCII lower case. */
+const textName = (token: Token) => lower(token.text.slice(1, -1).replace(/""/g, '"'));
+
+/**
+ * The columns that a bare [Column] can be in the rows of the table the tokens make, or none. A name that no table in
+ * scope has could only be a measure of the model, whose total would then come back in the row: so a table is only what
+ * the app goes through, and only with the columns that it has:
+ *  - one of the four views, with the columns of it that the app reads;
+ *  - a FILTER of a table, with the columns of that table, and an ADDCOLUMNS of a table, with those and the names it adds;
+ *  - a list of texts and numbers, `{ "a", "b" }`, with its one column, Value (a list of anything else has other columns);
+ *  - a variable that holds one of these, as `DEFINE VAR` declares it.
+ * `variable` is the columns of the variable of that name (upper case), or undefined when there is none.
+ */
+function columnsOf(tokens: readonly Token[], variable: (name: string) => ReadonlySet<string> | undefined): ReadonlySet<string> {
+  const head: Token | undefined = tokens[0];
+  if (head === undefined) return NO_COLUMNS;
+  if (tokens.length === 1 && head.kind === 'word') return variable(upper(head.text)) ?? NO_COLUMNS;
+  if (head.kind === 'punct' && head.text === '{') {
+    const elements = closingIndex(tokens, 0) === tokens.length - 1 ? splitArguments(tokens.slice(1, -1)) : [];
+    const isList = elements.length > 0 && elements.every((element) => element.length === 1 && (element[0].kind === 'string' || element[0].kind === 'number'));
+    return isList ? LIST_COLUMNS : NO_COLUMNS;
+  }
+  if (head.kind !== 'word' || !isPunct(tokens[1], '(') || closingIndex(tokens, 1) !== tokens.length - 1) return NO_COLUMNS;
+  const name = upper(head.text);
+  const view = VIEW_COLUMNS.get(name);
+  if (view !== undefined) return tokens.length === 3 ? view : NO_COLUMNS;
+  if (name !== 'FILTER' && name !== 'ADDCOLUMNS') return NO_COLUMNS;
+  const args = splitArguments(tokens.slice(2, -1));
+  const table = columnsOf(args[0], variable);
+  if (name === 'FILTER') return table;
+  const added = args.filter((arg, index) => index % 2 === 1 && arg.length === 1 && arg[0].kind === 'string').map((arg) => textName(arg[0]));
+  return new Set([...table, ...added]);
+}
+
 interface Frame {
   /** The function whose arguments this group of parentheses holds, in upper case; empty for a brace or a plain group. */
   fn: string;
-  /** The variables declared in this group: visible to it and to the groups inside it. */
-  vars: Set<string>;
+  /** The variables declared in this group: visible to it and to the groups inside it, with the columns of the table each holds (none for a value). */
+  vars: Map<string, ReadonlySet<string>>;
   /** The variable whose definition is being read: it becomes visible at the next VAR or at RETURN. */
   pending: string | null;
+  /** Where the first argument of the function starts. */
+  argStart: number;
+  /**
+   * The columns of the table whose rows the other arguments of a function that goes through rows are read for. It is
+   * not known before the first argument ends, and what that argument says is read where it stands, not in these rows.
+   */
+  columns: ReadonlySet<string> | null;
 }
 
 /**
  * Why the tokens of one value are not made only of what the metadata queries use, or null when they are. `declared`
- * are the variables a DEFINE made, which every group sees.
+ * are the variables a DEFINE made, with their columns, which every group sees.
  */
-function valueProblem(tokens: readonly Token[], declared: ReadonlySet<string>): string | null {
+function valueProblem(tokens: readonly Token[], declared: ReadonlyMap<string, ReadonlySet<string>>): string | null {
   if (tokens.length === 0) return 'it has an empty value';
-  const frames: Frame[] = [{ fn: '', vars: new Set(declared), pending: null }];
+  const frames: Frame[] = [{ fn: '', vars: new Map(declared), pending: null, argStart: 0, columns: null }];
   const visible = (name: string) => frames.some((frame) => frame.vars.has(name));
+  const variable = (name: string) => {
+    for (let depth = frames.length - 1; depth >= 0; depth--) {
+      const columns = frames[depth].vars.get(name);
+      if (columns !== undefined) return columns;
+    }
+    return undefined;
+  };
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -133,9 +211,13 @@ function valueProblem(tokens: readonly Token[], declared: ReadonlySet<string>): 
     if (token.kind === 'punct') {
       if (!PUNCTUATION.has(token.text)) return `it uses the operator ${token.text}`;
       if (token.text === '(' || token.text === '{') {
-        frames.push({ fn: token.text === '(' && isWord(prev) ? upper(prev.text) : '', vars: new Set(), pending: null });
+        const fn = token.text === '(' && isWord(prev) ? upper(prev.text) : '';
+        frames.push({ fn, vars: new Map(), pending: null, argStart: i + 1, columns: null });
       } else if (token.text === ')' || token.text === '}') {
         frames.pop();
+      } else if (token.text === ',') {
+        const frame = frames[frames.length - 1];
+        if (ROW_CONTEXT_FUNCTIONS.has(frame.fn) && frame.columns === null) frame.columns = columnsOf(tokens.slice(frame.argStart, i), variable);
       }
       continue;
     }
@@ -149,8 +231,10 @@ function valueProblem(tokens: readonly Token[], declared: ReadonlySet<string>): 
     if (token.kind === 'bracket') {
       const unqualified = prev !== undefined && ((prev.kind === 'punct' && BEFORE_A_COLUMN.has(prev.text)) || isWord(prev, 'NOT') || isWord(prev, 'RETURN'));
       if (!unqualified) return `it uses ${token.text} as a reference to something in the model`;
-      if (!COLUMNS.has(bracketName(token))) return `${token.text} is not a column the metadata queries read, and could be a measure`;
+      const column = bracketName(token);
+      if (!COLUMNS.has(column)) return `${token.text} is not a column the metadata queries read, and could be a measure`;
       if (!frames.some((frame) => ROW_CONTEXT_FUNCTIONS.has(frame.fn))) return `${token.text} is not read from the rows of a table, and could be a measure`;
+      if (!frames.some((frame) => frame.columns?.has(column))) return `${token.text} is not a column of a table whose rows it is read from, and could be a measure`;
       continue;
     }
 
@@ -159,7 +243,7 @@ function valueProblem(tokens: readonly Token[], declared: ReadonlySet<string>): 
     const name = upper(token.text);
     const frame = frames[frames.length - 1];
     if (isPunct(next, '(')) {
-      if (INFO_VIEWS.has(name)) {
+      if (VIEW_COLUMNS.has(name)) {
         if (!isPunct(tokens[i + 2], ')')) return `${token.text} takes no argument here`;
       } else if (!FUNCTIONS.has(name)) {
         return `it calls ${token.text}, which can read or compute more than the metadata queries do`;
@@ -170,13 +254,13 @@ function valueProblem(tokens: readonly Token[], declared: ReadonlySet<string>): 
       const named = tokens[i + 1];
       if (frames.length < 2) return 'it has a VAR outside a function, and only the one `DEFINE VAR` is allowed there';
       if (!isWord(named) || !IDENTIFIER.test(named.text) || !isPunct(tokens[i + 2], '=')) return 'it has a VAR that is not `VAR name =`';
-      if (frame.pending !== null) frame.vars.add(frame.pending);
+      if (frame.pending !== null) frame.vars.set(frame.pending, NO_COLUMNS);
       frame.pending = upper(named.text);
       i += 2;
       continue;
     }
     if (name === 'RETURN') {
-      if (frame.pending !== null) frame.vars.add(frame.pending);
+      if (frame.pending !== null) frame.vars.set(frame.pending, NO_COLUMNS);
       frame.pending = null;
       continue;
     }
@@ -227,7 +311,7 @@ export function daxMetadataProblem(dax: unknown): string | null {
   if (!isBalanced(tokens)) return 'parentheses or braces are not balanced';
 
   // [DEFINE VAR name = value] EVALUATE body
-  const declared = new Set<string>();
+  const declared = new Map<string, ReadonlySet<string>>();
   let evaluateAt = 0;
   if (isWord(tokens[0], 'DEFINE')) {
     const name = tokens[2];
@@ -236,9 +320,10 @@ export function daxMetadataProblem(dax: unknown): string | null {
     }
     evaluateAt = tokens.findIndex((token, index) => index > 3 && isWord(token, 'EVALUATE') && isBalanced(tokens.slice(4, index)));
     if (evaluateAt < 0) return 'the query needs an EVALUATE statement';
-    const problem = valueProblem(tokens.slice(4, evaluateAt), declared);
+    const definition = tokens.slice(4, evaluateAt);
+    const problem = valueProblem(definition, declared);
     if (problem !== null) return problem;
-    declared.add(upper(name.text));
+    declared.set(upper(name.text), columnsOf(definition, () => undefined));
   }
   if (!isWord(tokens[evaluateAt], 'EVALUATE')) return 'the query needs an EVALUATE statement';
   const body = tokens.slice(evaluateAt + 1);
@@ -250,15 +335,8 @@ export function daxMetadataProblem(dax: unknown): string | null {
     return 'after EVALUATE it has something other than one ROW(...)';
   }
 
-  // ROW("name", value, "name", value, ...): the arguments are split at the commas that are not inside a group.
-  const args: Token[][] = [[]];
-  let depth = 0;
-  for (const token of body.slice(2, -1)) {
-    if (isPunct(token, '(') || isPunct(token, '{')) depth++;
-    else if (isPunct(token, ')') || isPunct(token, '}')) depth--;
-    if (depth === 0 && isPunct(token, ',')) args.push([]);
-    else args[args.length - 1].push(token);
-  }
+  // ROW("name", value, "name", value, ...)
+  const args = splitArguments(body.slice(2, -1));
   if (args.length < 2 || args.length % 2 !== 0) return 'ROW needs a text and a value for each column';
   for (let index = 0; index < args.length; index += 2) {
     if (args[index].length !== 1 || args[index][0].kind !== 'string') return 'each column of ROW needs its name as a text';

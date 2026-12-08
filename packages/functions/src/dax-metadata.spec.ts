@@ -94,7 +94,7 @@ describe('a query that reads more of the model than the app does', () => {
     ['a view that is not one of the four', 'EVALUATE ROW("a", COUNTROWS(INFO.VIEW.PARTITIONS()))', /calls INFO\.VIEW\.PARTITIONS/],
     ['a column the app does not read', 'EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.TABLES(), [Description] = "x")))', /\[Description\]/],
     ['an operator the app does not use', 'EVALUATE ROW("a", COUNTROWS(INFO.VIEW.TABLES()) + 1)', /operator \+/],
-    ['a list test in a value', 'EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.TABLES(), [Type] IN {"a"})))', /refers to IN/],
+    ['a list test in a value', 'EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [Type] IN {"a"})))', /refers to IN/],
     ['a comparison the app does not use', 'EVALUATE ROW("a", COUNTROWS(INFO.VIEW.TABLES()) < 1)', /operator </],
     ['a sort', 'EVALUATE ROW("a", 1) ORDER BY [a]', /ROW\(\.\.\.\)/],
     ['a second statement', 'EVALUATE ROW("a", 1) EVALUATE ROW("b", 2)', /ROW\(\.\.\.\)/],
@@ -181,11 +181,65 @@ describe('a query that hides what it reads', () => {
   });
 
   it('keeps a column of a view to the groups that go through its rows, and to the ones that follow a comma or an operator', () => {
-    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.TABLES(), [Type] = "x")))')).toBeNull();
+    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [Type] = "x")))')).toBeNull();
     expect(problem('EVALUATE ROW("a", COALESCE([Type], 0))')).toMatch(/not read from the rows/);
     expect(problem('EVALUATE ROW("a", [Type])')).toMatch(/reference to something in the model/);
-    expect(problem('EVALUATE ROW("a", COUNTROWS(INFO.VIEW.TABLES()) [Type])')).toMatch(/reference to something in the model/);
-    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.TABLES(), Sales [Type] = "x")))')).toMatch(/Sales/);
-    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.TABLES(), "x" [Type])))')).toMatch(/reference to something in the model/);
+    expect(problem('EVALUATE ROW("a", COUNTROWS(INFO.VIEW.COLUMNS()) [Type])')).toMatch(/reference to something in the model/);
+    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), Sales [Type] = "x")))')).toMatch(/Sales/);
+    expect(problem('EVALUATE ROW("a", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), "x" [Type])))')).toMatch(/reference to something in the model/);
+  });
+});
+
+describe('a column that is read from a table that does not have it', () => {
+  // A bare [name] in the rows of a table with no column of that name is read as a measure of the model, and a measure is data.
+  const NOT_THERE = /is not a column of a table whose rows it is read from/;
+  const withMeasures = (body: string) =>
+    `DEFINE VAR m = ADDCOLUMNS(FILTER(INFO.VIEW.MEASURES(), NOT ISBLANK([Expression])), "x", UPPER([Expression])) EVALUATE ROW("a", ${body})`;
+
+  it.each([
+    ['x over a list', 'EVALUATE ROW("v", SUMX({1}, [x]))'],
+    ['Value over a ROW', 'EVALUATE ROW("v", SUMX(ROW("a", 1), [Value]))'],
+    ['Type over a list', 'EVALUATE ROW("v", SUMX({1}, [Type]))'],
+    ['Expression over a list', 'EVALUATE ROW("v", SUMX({1}, [Expression]))'],
+    ['IsActive over a list', 'EVALUATE ROW("v", SUMX({1}, [IsActive]))'],
+    ['StorageMode over a ROW', 'EVALUATE ROW("v", SUMX(ROW("a", 1), [StorageMode]))'],
+    ['Type over a list that is filtered', 'EVALUATE ROW("v", SUMX(FILTER({1}, [Value] = 1), [Type]))'],
+    ['Value over a list of pairs, which has the columns Value1 and Value2', 'EVALUATE ROW("v", SUMX({(1, 2)}, [Value]))'],
+    ['Value over a list that is not of texts and numbers', 'EVALUATE ROW("v", SUMX({COUNTROWS(INFO.VIEW.TABLES())}, [Value]))'],
+    ['Value over an empty list', 'EVALUATE ROW("v", SUMX({}, [Value]))'],
+    ['a column of another view: Type of the tables', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.TABLES(), [Type] = "x")))'],
+    ['a column of another view: StorageMode of the columns', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [StorageMode] = "x")))'],
+    ['a column of another view: IsActive of the tables', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.TABLES(), [IsActive])))'],
+    ['a column of another view: Expression of the relationships', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.RELATIONSHIPS(), [Expression] = "x")))'],
+    ['x when nothing adds it', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.MEASURES(), [x] = "a")))'],
+    ['x in the ADDCOLUMNS that adds it, which its own arguments do not see', 'EVALUATE ROW("v", COUNTROWS(ADDCOLUMNS(INFO.VIEW.MEASURES(), "x", 1, "y", [x])))'],
+    ['x added with the letters of another width', 'EVALUATE ROW("v", COUNTROWS(FILTER(ADDCOLUMNS(INFO.VIEW.MEASURES(), "\uff58", 1), [x] = 1)))'],
+    ['a name in the first argument, which is read where the function stands and not in its rows', 'EVALUATE ROW("v", SUMX(IF([Value] = 1, {1}, {2}), [Value]))'],
+    ['a name in the first argument of a function inside the rows of another table', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), SUMX(IF([x] = 1, {1}, {2}), [Value]) > 0)))'],
+    ['a table that a variable of a function holds, whose columns the check does not know', `EVALUATE ROW("v", SUMX({"a"}, VAR t = INFO.VIEW.TABLES() RETURN COUNTROWS(FILTER(t, [StorageMode] = "x"))))`],
+    ['a variable that holds a table without the column', withMeasures('COUNTROWS(FILTER(m, [Type] = "x"))')],
+    ['a variable that holds a value', 'DEFINE VAR m = COUNTROWS(INFO.VIEW.TABLES()) EVALUATE ROW("v", COUNTROWS(FILTER(m, [Value] = 1)))'],
+    ['a variable that holds a ROW', 'DEFINE VAR m = ROW("a", 1) EVALUATE ROW("v", SUMX(m, [Value]))'],
+  ])('is refused: %s', (_name, query) => {
+    expect(problem(query)).toMatch(NOT_THERE);
+    expect(isMetadataOnlyDax(query)).toBe(false);
+  });
+
+  it('reads no name that ADDCOLUMNS adds but the x the app adds, so a table cannot be given a column to read through', () => {
+    const added = (name: string) => `EVALUATE ROW("v", COUNTROWS(FILTER(ADDCOLUMNS(INFO.VIEW.MEASURES(), "${name}", 1), [${name}] = 1)))`;
+    expect(problem(added('x'))).toBeNull();
+    expect(problem(added('y'))).toMatch(/not a column the metadata queries read/);
+  });
+
+  it.each([
+    ['Value of a list of numbers', 'EVALUATE ROW("v", SUMX({1, 2}, [Value]))'],
+    ['Value of a list of texts', 'EVALUATE ROW("v", COUNTROWS(FILTER({"a", "b"}, [Value] = "a")))'],
+    ['Type of the columns', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [Type] = "Calculated")))'],
+    ['a column of a view, in any letter case', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [TYPE] = "a")))'],
+    ['a name that ADDCOLUMNS adds, read by the function around it', 'EVALUATE ROW("v", COUNTROWS(FILTER(ADDCOLUMNS(INFO.VIEW.MEASURES(), "X", [Expression]), CONTAINSSTRING([x], "a"))))'],
+    ['a name of the table that a function is inside of, read inside a function of a list', 'EVALUATE ROW("v", COUNTROWS(FILTER(INFO.VIEW.TABLES(), SUMX({"a"}, IF([StorageMode] = [Value], 1, 0)) > 0)))'],
+    ['the columns of a variable that holds a table made of a view', withMeasures('COUNTROWS(FILTER(m, CONTAINSSTRING([x], "a") && NOT ISBLANK([Expression])))')],
+  ])('is accepted: %s', (_name, query) => {
+    expect(problem(query)).toBeNull();
   });
 });
