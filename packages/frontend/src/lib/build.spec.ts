@@ -44,4 +44,10 @@ describe('which build this is, for the whole UI', () => {
     const config = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'vite.config.ts'), 'utf8');
     expect(config).toMatch(/define:\s*\{[^}]*__APP_COMMIT__:\s*JSON\.stringify\(process\.env\.APP_COMMIT \?\? ''\)/);
   });
+
+  it('puts the build on a line of its own at the end of the copied summary, so that a figure in a ticket can be traced to a version', async () => {
+    const { withBuildLine, APP_BUILD_TEXT } = await buildWith(undefined);
+    expect(withBuildLine('# Plan\n- a')).toBe(`# Plan\n- a\n\nMade with the AI Capacity Planner ${APP_BUILD_TEXT}.`);
+    expect(withBuildLine('# Plan', 'v9.9.9 · abc1234')).toBe('# Plan\n\nMade with the AI Capacity Planner v9.9.9 · abc1234.');
+  });
 });

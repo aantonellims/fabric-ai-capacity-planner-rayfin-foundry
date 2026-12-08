@@ -26,6 +26,7 @@ import { questionsMessage, EMPTY_DRAFT, type CalibrateDraft } from '@/lib/adviso
 import { createLiveServices } from '@/lib/advisor/services-live';
 import type { AppliedPatch } from '@/lib/advisor/tools';
 import { createRayfinTransport } from '@/lib/advisor/transport';
+import { withBuildLine } from '@/lib/build';
 import type { Confidence } from '@/lib/flow/confidence';
 import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepKey } from '@/lib/flow/readiness';
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
@@ -225,7 +226,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
 
   const copySummary = async () => {
     if (!planner.plan) return;
-    const summary = buildSummary(scenario, planner.plan, flow.confidence);
+    const summary = withBuildLine(buildSummary(scenario, planner.plan, flow.confidence));
     try {
       await navigator.clipboard.writeText(summary);
       setNotice({ tone: 'success', text: 'Summary copied. Paste it into a ticket or an email.' });

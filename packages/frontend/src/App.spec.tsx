@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import App from '@/App';
+import { APP_BUILD_TEXT } from '@/lib/build';
 import { fakeFlowServices } from '@/test/fake-flow';
 import { scaled } from '@/test/timing';
 
@@ -19,6 +20,10 @@ const renderApp = () => render(<App flowServices={fakeFlowServices()} />);
 const step = (number: number) => screen.getByRole('region', { name: new RegExp(`^Step ${number}:`) });
 const enterByHand = () => fireEvent.click(screen.getByRole('button', { name: 'Enter the numbers by hand' }));
 const countAgent = () => fireEvent.click(screen.getByRole('checkbox', { name: /Also count the data agent’s own cost/ }));
+
+afterEach(() => {
+  Reflect.deleteProperty(navigator, 'clipboard');
+});
 
 describe('AI Capacity Planner', () => {
   it('shows no forecast, only what the four steps will read, until a model is chosen', async () => {
@@ -204,6 +209,22 @@ describe('AI Capacity Planner', () => {
     fireEvent.change(margin, { target: { value: '900' } });
     expect(margin).toHaveValue('900');
     expect((await screen.findAllByText(/Sized with a 200% margin/, undefined, FORECAST_WAIT)).length).toBeGreaterThan(0);
+  });
+
+  it('copies the summary with the version of the planner that made it', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderApp();
+
+    enterByHand();
+    fireEvent.change(within(step(4)).getByLabelText('Cost of a query'), { target: { value: '1' } });
+    await screen.findByRole('heading', { level: 2, name: /F64 is enough/ }, FORECAST_WAIT);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy summary' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = String(writeText.mock.calls[0][0]);
+    expect(copied).toMatch(/^# Fabric AI capacity plan/);
+    expect(copied.endsWith(`Made with the AI Capacity Planner ${APP_BUILD_TEXT}.`)).toBe(true);
   });
 
   it('keeps the Calibrate tab for the admin’s own questions, with no file to import', () => {

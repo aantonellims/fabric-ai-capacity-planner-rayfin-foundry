@@ -16,3 +16,6 @@ export const APP_BUILD: BuildInfo = {
 
 /** `v1.0.0 · abc1234`, or `v1.0.0` while the commit is not known: what the Method tab and the copied summary say. */
 export const APP_BUILD_TEXT = describeBuild(APP_BUILD);
+
+/** The copied summary says which build made it, so that a figure in a ticket can be traced to a version of the planner. */
+export const withBuildLine = (summary: string, build: string = APP_BUILD_TEXT): string => `${summary}\n\nMade with the AI Capacity Planner ${build}.`;
