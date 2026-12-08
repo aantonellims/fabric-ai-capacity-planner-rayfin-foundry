@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { az, azureToken, ensureTenant, fabric, isMain, loadState, log, root, statePaths } from './lib/cli.mjs';
-import { KUSTO_RESOURCE, dropViewerCommand, kustoManagement } from './lib/capacity-events.mjs';
+import { KUSTO_RESOURCE, dropViewerCommand, isOwner, kustoManagement, ownersOf, signedInPrincipalId } from './lib/capacity-events.mjs';
 import { forgetRayfinRecord } from './lib/rayfin.mjs';
 
 const HELP = `Usage: node scripts/teardown.mjs --environment <name> [--yes] [options]
@@ -23,7 +23,7 @@ Deletes what the deployment of that environment created. Without --yes nothing i
   --skip-fabric          Keep the Rayfin app in Fabric.
   --keep-state           Keep the local deployment state afterwards (it contains the client secret of the Capacity Events reader).
 
-Never deleted: your semantic models and workspaces other than the one the deployment created, FUAM, the Capacity Events accelerator (only the Viewer role that the deployment gave its reader is dropped), Fabric capacities, and the Azure subscription.
+Never deleted: your semantic models and workspaces other than the one the deployment created, FUAM, the Capacity Events accelerator (only the Viewer role that the deployment gave its reader is dropped), an app registration that the deployment did not create and that you do not own, Fabric capacities, and the Azure subscription.
 `;
 
 export function parseTeardownArgs(argv) {
@@ -77,6 +77,17 @@ async function dropViewerRole(app, kusto) {
   }
   if (answer.status === 200) return `its Viewer role on the KQL database "${app.database}" was dropped`;
   return `its Viewer role on the KQL database "${app.database}" could not be dropped (${answer.status ? `HTTP ${answer.status}` : answer.text}); an administrator of the database can run:\n    ${command ?? '.drop database [...] viewers (...)'}`;
+}
+
+// Whether the signed-in principal owns the app registration, read the way the deployment reads it (lib/capacity-events.mjs) from the raw answers of az that the steps here work with.
+// Throws when az cannot say.
+function ownsApp(run, appId) {
+  const tsv = (args) => {
+    const result = run([...args, '-o', 'tsv']);
+    if (result.status !== 0) throw new Error(first(result) || `az ${args.slice(0, 3).join(' ')} failed`);
+    return String(result.stdout ?? '').trim();
+  };
+  return isOwner(signedInPrincipalId(tsv), ownersOf(tsv, appId));
 }
 
 export function planTeardown(state, options) {
@@ -170,6 +181,18 @@ export function planTeardown(state, options) {
           throw new Error(`The app registration ${app.clientId} is now called "${shown.stdout.trim()}", not "${app.displayName}", so it is not deleted.`);
         }
         const role = database ? await dropViewerRole(app, kusto) : undefined;
+        const withRole = (text) => (role ? `${text}; ${role}` : text);
+        // What the deployment did not make is deleted only while the signed-in principal owns it: the name that is compared above is one that anybody can give an app registration.
+        // A record from before the deployment kept this flag has none, and is decided by ownership too.
+        let owned = app.created === true;
+        if (!owned) {
+          try {
+            owned = ownsApp(run, app.clientId);
+          } catch (error) {
+            throw new Error(withRole(`Could not tell whether the signed-in principal owns the app registration "${app.displayName ?? '?'}" (client id ${app.clientId}), so it is not deleted (${error.message})`));
+          }
+        }
+        if (!owned) return withRole(`left in place, because this deployment did not create the app registration "${app.displayName ?? '?'}" (client id ${app.clientId}) and the signed-in principal does not own it`);
         const removed = run(['ad', 'app', 'delete', '--id', app.clientId]);
         if (removed.status !== 0 && !gone(removed)) throw new Error(`Deleting the app registration failed: ${first(removed)}`);
         return role ? `deleted; ${role}` : 'deleted';

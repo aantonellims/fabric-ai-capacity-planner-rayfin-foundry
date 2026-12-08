@@ -453,6 +453,8 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   if (options.capacityEventsUri) {
     step('Preparing the service principal that reads the Capacity Events accelerator');
     reader = ensureReaderApp({ displayName: options.servicePrincipal ?? state.capacityEvents?.displayName ?? `sp-${options.environment}-capevents` }, state.capacityEvents);
+    // Everything but its age is recorded, `created` included (whether this deployment made the app registration): a rerun looks the app up by the recorded id, never by its name, and teardown
+    // deletes an app registration that the deployment did not make only while the signed-in principal owns it.
     const { principalCreated, ...record } = reader;
     state.capacityEvents = { ...record, queryUri: options.capacityEventsUri.replace(/\/$/, ''), database: capacityEventsDatabase };
     saveState(options.environment, state);
