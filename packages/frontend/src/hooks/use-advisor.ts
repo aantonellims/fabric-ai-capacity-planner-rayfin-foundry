@@ -773,11 +773,7 @@ export function useAdvisor(options: UseAdvisorOptions): AdvisorApi {
       const patch = probeCostPatch(costs, target);
       const result = applyScenarioPatch(before, patch, { importedLoad: null });
       if (!result.ok) return { ok: false, message: result.reason };
-      if (result.unchanged) {
-        // The plan holds this average to the precision it shows: nothing to change, but the admin used the measurement, so the evidence follows it.
-        setMarks({ ...marksRef.current, evidence: nextEvidenceMark(before, before, marksRef.current.evidence, 'L2') });
-        return { ok: true, message: 'The plan already uses this cost.' };
-      }
+      if (result.unchanged) return { ok: true, message: 'The plan already uses this cost.' };
       applyScenario(result.scenario, { title: patch.title, changes: result.changes, skuChanged: false, by: 'admin' });
       setMarks({ ...marksRef.current, evidence: nextEvidenceMark(before, result.scenario, marksRef.current.evidence, 'L2') });
       return { ok: true, message: result.changes.join('; ') };

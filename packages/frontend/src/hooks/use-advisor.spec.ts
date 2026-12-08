@@ -801,7 +801,7 @@ describe('useAdvisor', () => {
           expect(t.applied).toHaveLength(1);
         });
 
-        it('records the measurement as the evidence when the plan holds the average only to the precision it shows, a hair apart', async () => {
+        it('leaves the plan and its evidence alone when the plan holds the average only to the precision it shows, a hair apart: the weaker label is the safe one', async () => {
           const base = defaultScenario();
           const hairApart = { ...base, profiles: base.profiles.map((p) => (p.kind === 'parametric' ? { ...p, ...daxFromMean(4.004) } : p)) };
           const t = setupRun({}, hairApart);
@@ -815,7 +815,8 @@ describe('useAdvisor', () => {
           expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
           expect(t.applied).toEqual([]);
           t.syncScenario();
-          expect(t.advisor().evidenceLevel).toBe('L2');
+          // No change was made, so nothing claims a measurement: the evidence would otherwise be scored without the quality of the measurement.
+          expect(t.advisor().evidenceLevel).toBe('L0');
         });
       });
     });
