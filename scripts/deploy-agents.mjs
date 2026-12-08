@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ensureTenant, isMain, root } from './lib/cli.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
+import { INCONSISTENT_WAIT_MS, NOT_CONSISTENT_CODE, WAITING_FOR_FOUNDRY, isNotConsistent, newBudget, staleProjectMessage } from './lib/foundry-wait.mjs';
 import { harnessAdvice } from './lib/model.mjs';
 import { valueProblems } from './lib/validate.mjs';
 
@@ -184,7 +185,7 @@ export function skillRootOf(folder) {
 export function findSameSkillVersion({ hash, candidates, download }) {
   for (const version of candidates) {
     let folder;
-    try { folder = download(version); } catch { folder = undefined; }
+    try { folder = download(version); } catch (error) { if (error?.code === NOT_CONSISTENT_CODE) throw error; folder = undefined; }
     if (!folder) continue;
     try { if (hashSkillFiles(folder) === hash) return String(version); } catch { /* a package that cannot be read is not this one */ }
   }
@@ -201,25 +202,70 @@ const REFUSED = /\b(401|403)\b|Forbidden|Unauthorized|PermissionDenied|not autho
 const TRANSIENT = /AzureDeveloperCLICredential|AzureCLICredential|ECONNRESET|ETIMEDOUT|EAI_AGAIN|temporarily unavailable|\b(429|502|503|504)\b/i;
 const FOUNDRY_SCOPE = 'https://ai.azure.com/.default';
 
-// The first Foundry calls after the Azure phase can fail for reasons that clear by themselves. A role assignment made moments ago takes a few minutes to reach Foundry, so a
-// refusal (401/403) is waited for at length; a credential or network hiccup is retried a few times. Every other error is reported at once.
-export function retryTransient(run, { refusedAttempts = 24, transientAttempts = 5, waitMs = 20_000, transientWaitMs = 15_000, say = console.log, sleep = blockingSleep } = {}) {
+// The word that makes a failure a hiccup (a credential that was not given in time, a dropped connection, a service that is busy): the first of them, or undefined.
+export const hiccupOf = (message) => TRANSIENT.exec(String(message))?.[0];
+
+// What a call to Foundry is waited for. A role assignment made moments ago takes a few minutes to reach Foundry (a refusal, 401/403: up to about eight minutes for a call). A project that was
+// deleted and created again with the same name is not consistent for a while (the three answers of lib/foundry-wait.mjs): every call waits for them, because the endpoint flaps and a call
+// that worked proves nothing about the next one, but for about six minutes in all, shared by the calls of a run (`budget`), and then the run stops with one message. A credential or network
+// hiccup is repeated a few times. A call that writes something is not repeated for a hiccup: it may have been done.
+export const WAIT_FOR_READS = ['inconsistent', 'refused', 'hiccup'];
+export const WAIT_FOR_WRITES = ['inconsistent', 'refused'];
+// A read whose failure is an answer (the agent is not published, the version is not there): only a project that is not consistent is waited for.
+export const WAIT_FOR_PROBES = ['inconsistent'];
+// The publication is repeated by publishWithRetry, which would repeat a wait for a refusal too: it waits only for a project that is not consistent.
+export const WAIT_FOR_PUBLISH = ['inconsistent'];
+
+// The first Foundry calls after the Azure phase can fail for reasons that clear by themselves. Every other error is reported at once. `staleProject` says which deployment the run is about
+// ({ environment, account, project }) for the message that ends the wait. The budget counts the time of the calls that failed (in whole seconds) as well as the waits: it is the time
+// the run spends, and `now` is for the tests.
+export function retryTransient(run, {
+  waitFor = WAIT_FOR_READS, refusedAttempts = 24, transientAttempts = 5, waitMs = INCONSISTENT_WAIT_MS, transientWaitMs = 15_000, budget = newBudget(), staleProject, say = console.log,
+  sleep = blockingSleep, now = Date.now,
+} = {}) {
+  const waits = new Set(waitFor);
   let refused = 0;
   let transient = 0;
   for (; ;) {
+    const started = now();
     try {
       return run();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (REFUSED.test(message) && ++refused < refusedAttempts) {
+      if (waits.has('inconsistent') && isNotConsistent(message)) {
+        budget.leftMs -= Math.floor((now() - started) / 1000) * 1000;
+        if (budget.leftMs < waitMs) throw Object.assign(new Error(staleProjectMessage(staleProject, message)), { code: NOT_CONSISTENT_CODE, cause: error });
+        budget.leftMs -= waitMs;
+        say(WAITING_FOR_FOUNDRY);
+        sleep(waitMs);
+      } else if (waits.has('refused') && REFUSED.test(message) && ++refused < refusedAttempts) {
         say('  waiting for the Azure AI User role assignment to reach Foundry (this can take a few minutes)...');
         sleep(waitMs);
-      } else if (!REFUSED.test(message) && TRANSIENT.test(message) && ++transient < transientAttempts) {
-        say('  the call failed in a way that usually clears by itself; trying again...');
+      } else if (waits.has('hiccup') && !REFUSED.test(message) && hiccupOf(message) && ++transient < transientAttempts) {
+        say(`  the call failed in a way that usually clears by itself (${hiccupOf(message)}); trying again...`);
         sleep(transientWaitMs);
       } else throw error;
     }
   }
+}
+
+// How azd is run: with its output captured (what the caller reads) or shown (the publication, which takes about a minute). azd writes the line of a failure to its output, not to its error stream,
+// unless it is asked for JSON, so both streams are kept in both cases: the words of a failure ("404 ... Project not found") decide whether it is waited for. When the output is shown, it is
+// written out once azd has ended.
+export function azdCommand({ azd, cwd, env, spawn = spawnSync, write = (text, stream) => process[stream].write(text) }) {
+  return (commandArgs, capture = true, extraEnv = {}) => {
+    const result = spawn(azd, commandArgs, {
+      cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: withAzdOnPath({ ...env, ...extraEnv }, azd),
+      stdio: [capture ? 'ignore' : 'inherit', 'pipe', 'pipe'],
+    });
+    if (result.error) throw result.error;
+    if (!capture) {
+      if (result.stdout) write(result.stdout, 'stdout');
+      if (result.stderr) write(result.stderr, 'stderr');
+    }
+    if (result.status !== 0) throw new Error(`azd ${commandArgs.slice(0, 3).join(' ')} failed: ${[result.stderr, result.stdout].filter((text) => text && String(text).trim()).join('\n').trim().slice(-2000)}`);
+    return capture ? result.stdout : '';
+  };
 }
 
 // The Foundry extensions get their tokens by running `azd auth token` themselves, with ten seconds to answer. The first run for a subscription has to find the subscription's tenant,
@@ -236,13 +282,13 @@ export function warmAzdToken(command, scope = FOUNDRY_SCOPE) {
 
 // Publishing an agent (`azd deploy <agent>`, about a minute) makes azd ask for a token again and again, and one request that is cut off at its ten seconds ends the whole publication
 // with "AzureDeveloperCLICredential: exit status 1", although the next try works. Publishing is safe to repeat (an agent that is already there is replaced by the same definition),
-// so it is tried once more before the step stops.
+// so it is tried once more before the step stops. The message that ends the wait for a project that is not consistent is final: trying again would only wait again.
 export function publishWithRetry(run, { attempts = 2, waitMs = 15_000, say = console.log, sleep = blockingSleep } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       return run();
     } catch (error) {
-      if (attempt >= attempts) throw error;
+      if (attempt >= attempts || error?.code === NOT_CONSISTENT_CODE) throw error;
       say('  publishing the agent failed; it is safe to repeat, so it is tried once more...');
       sleep(waitMs);
     }
@@ -281,8 +327,8 @@ export function ensureAzdProject(directory, name = 'cu-planner-advisor-deploy') 
   return true;
 }
 
-// `deps` is for the tests: answers (does the published agent answer), command (azd, in place of the program), root (the folder of the project) and activeTenant.
-export async function deployAgent(args = process.argv.slice(2), { answers = agentAnswers, command: runAzd, root: projectRoot = root, activeTenant } = {}) {
+// `deps` is for the tests: answers (does the published agent answer), command (azd, in place of the program), root (the folder of the project), activeTenant and sleep (the waits).
+export async function deployAgent(args = process.argv.slice(2), { answers = agentAnswers, command: runAzd, root: projectRoot = root, activeTenant, sleep } = {}) {
   const options = parseAgentArgs(args);
   if (options.help) {
     console.log('Usage: node scripts/deploy-agents.mjs [--environment <name>] [--azd-path <executable>] [--skip-skills] [--republish] [--render-only]\n  --azd-path     azd 1.37+, if the one on PATH is older (--azd is the same option under its earlier name)\n  --skip-skills  Use the Skill versions already recorded or published, and register no Skill\n  --republish    publish the agent again even when its rendered definition is unchanged\n  --render-only  Render the azd project without any cloud call');
@@ -307,18 +353,13 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
   };
   // azd keeps its own profile for this deployment, so the operator's global azd configuration is never changed.
   const azdConfigDir = process.env.AZD_CONFIG_DIR || path.join(projectRoot, 'infra', '.deployment', 'azd');
-  function command(commandArgs, capture = true, extraEnv = {}) {
-    if (runAzd) return runAzd(commandArgs, capture, extraEnv);
-    const result = spawnSync(options.azd, commandArgs, {
-      cwd: renderFolder, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
-      env: withAzdOnPath({ ...process.env, AZD_CONFIG_DIR: azdConfigDir, AZD_ALPHA_ENABLE_AGENTS_MANAGED_HARNESS: 'true', ...extraEnv }, options.azd),
-      stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-    });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`azd ${commandArgs.slice(0, 3).join(' ')} failed: ${(result.stderr || result.stdout || '').trim().slice(-1200)}`);
-    return capture ? result.stdout : '';
-  }
+  const command = runAzd ?? azdCommand({ azd: options.azd, cwd: renderFolder, env: { ...process.env, AZD_CONFIG_DIR: azdConfigDir, AZD_ALPHA_ENABLE_AGENTS_MANAGED_HARNESS: 'true' } });
   const json = (commandArgs) => JSON.parse(command([...commandArgs, '--output', 'json']));
+  // Every call to the project waits for what clears by itself (see retryTransient), and the time spent waiting for a project that is not consistent is one budget for the whole run.
+  const budget = newBudget();
+  const staleProject = { environment: options.environment, account: state.azure.accountName, project: String(state.azure.projectResourceId).split('/').filter(Boolean).at(-1) };
+  const patient = { ...(sleep ? { sleep } : {}), budget, staleProject };
+  const foundry = (commandArgs, waitFor) => retryTransient(() => json(commandArgs), { ...patient, waitFor });
   const hashes = Object.fromEntries(agent.skills.map((name) => [name, validateSkillPackage(name, path.join(agentFolder, 'skills', name))]));
   const tenantId = state.azure.tenantId;
   const endpoint = state.azure.projectEndpoint;
@@ -346,11 +387,12 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     })) command(['env', 'set', name, value, '--environment', azdEnvironment]);
     // The environment the extensions run in, so that the token request below resolves the same subscription and tenant they will.
     warmAzdToken((tokenArgs) => command(tokenArgs, true, { AZURE_SUBSCRIPTION_ID: state.azure.subscription, ...(tenantId ? { AZURE_TENANT_ID: tenantId } : {}), AZURE_ENV_NAME: azdEnvironment }));
-    const parents = asList(retryTransient(() => json(['ai', 'skill', 'list', '--project-endpoint', endpoint])), 'Skill list');
+    const parents = asList(foundry(['ai', 'skill', 'list', '--project-endpoint', endpoint], WAIT_FOR_READS), 'Skill list');
     // The agent as the project runs it now, when it runs one: which Skill versions it pins, and (below) whether it is already what this run would publish. Not asked for when the
-    // agent is to be published again whatever it is.
+    // agent is to be published again whatever it is. An agent that is not there is an answer (nothing is published); a project that is not known yet is waited for, or this would read
+    // "nothing is published" from an endpoint that flaps and publish a new version of an agent that is already there.
     if (!options.republish) {
-      try { published = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]); } catch { published = undefined; }
+      try { published = foundry(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment], WAIT_FOR_PROBES); } catch (error) { if (error?.code === NOT_CONSISTENT_CODE) throw error; published = undefined; }
     }
     const downloads = path.join(azdConfigDir, 'skill-check');
     for (const name of agent.skills) {
@@ -372,7 +414,7 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
           download: (version) => {
             const folder = path.join(downloads, `${name}-${version}`);
             fs.rmSync(folder, { recursive: true, force: true });
-            json(['ai', 'skill', 'download', name, '--version', version, '--output-dir', folder, '--force', '--project-endpoint', endpoint]);
+            foundry(['ai', 'skill', 'download', name, '--version', version, '--output-dir', folder, '--force', '--project-endpoint', endpoint], WAIT_FOR_PROBES);
             return skillRootOf(folder);
           },
         });
@@ -383,7 +425,7 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
           continue;
         }
       }
-      const skill = json(['ai', 'skill', parent ? 'update' : 'create', name, '--file', path.join(agentFolder, 'skills', name), '--project-endpoint', endpoint]);
+      const skill = foundry(['ai', 'skill', parent ? 'update' : 'create', name, '--file', path.join(agentFolder, 'skills', name), '--project-endpoint', endpoint], WAIT_FOR_WRITES);
       if (!/^[1-9]\d*$/.test(String(skill.version))) throw new Error(`Skill ${name} returned no immutable version.`);
       nativeState.skills[name] = { version: String(skill.version), hash: hashes[name] };
       save();
@@ -420,15 +462,16 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     }
     if (!unchanged) {
       console.log(`Deploying ${agent.name} with the Microsoft Copilot harness and ${rendered.definition.skills.length} Skills...`);
-      publishWithRetry(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false));
-      const now = json(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment]);
+      publishWithRetry(() => retryTransient(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false), { ...patient, waitFor: WAIT_FOR_PUBLISH }), sleep ? { sleep } : {});
+      const now = foundry(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment], WAIT_FOR_READS);
       verifyPublishedDefinition(now.versions?.latest?.definition, rendered.definition);
       nativeState.agent = { name: agent.name, version: now.versions?.latest?.version, definitionHash: hash };
       save();
     }
     // The harness takes an agent on a model it cannot run without a word, and refuses it at the first message: send one now, so that a deployment says so.
-    const answer = await answers({ projectEndpoint: endpoint, agentName: agent.name });
+    const answer = await answers({ projectEndpoint: endpoint, agentName: agent.name, budget });
     if (answer.ok) console.log(`${agent.name} answers (${answer.seconds.toFixed(0)} s).`);
+    else if (answer.kind === 'stale') throw Object.assign(new Error(staleProjectMessage(staleProject, answer.detail)), { code: NOT_CONSISTENT_CODE });
     else if (answer.kind === 'model') throw new Error(`${agent.name} is published, but the Microsoft Copilot harness could not run it on the model deployment "${state.azure.modelDeploymentName}": ${answer.detail}\n${harnessAdvice()}`);
     else console.log(`[warn] ${agent.name} is published, but a message to it could not be sent now (${answer.detail}). A role assignment or a publication of a moment ago can take a few minutes: run node scripts/smoke.mjs --environment ${options.environment} later.`);
   }

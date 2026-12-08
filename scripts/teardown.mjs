@@ -237,6 +237,10 @@ export async function teardown(options, deps = {}) {
   } else if (!ok) {
     say('\nSome steps failed. The local deployment state was kept so that you can run this again: every step is idempotent.');
   }
+  // The Foundry service keeps the data of a deleted project for hours (D-030): a new project with the same name shows it, and answers 404 or 409 for a long time.
+  if (ok && results.some((result) => result.id === 'azure')) {
+    say(`\nThe Microsoft Foundry service can keep the data of a deleted project for hours, so a new deployment should use another --environment name (for example ${options.environment.slice(0, 19)}2), not "${options.environment}" again.`);
+  }
   return { ok, results };
 }
 

@@ -126,6 +126,34 @@ test('a workspace the deployment created and the run kept is said to be out of r
   assert.doesNotMatch(await run({ skipFabric: true }), /was kept\. With the state gone/, 'nor does one that was not touched, since the state stays');
 });
 
+test('a removal that took the Azure resources away ends by saying that the Foundry service keeps the data of a deleted project for hours, so a new deployment needs another environment name (D-030)', async () => {
+  const sentence = '\nThe Microsoft Foundry service can keep the data of a deleted project for hours, so a new deployment should use another --environment name (for example cuplanner2), not "cuplanner" again.';
+  const run = async (options, state = fullState(), made = fakes()) => {
+    const spoken = [];
+    const result = await teardown({ environment: 'cuplanner', ...options }, { state, log: (line) => spoken.push(line), az: made.az, fabric: made.fabricRequest, tenant: () => TENANT, removeState: () => {} });
+    return { spoken, result };
+  };
+  const done = await run({ yes: true });
+  assert.equal(done.result.ok, true);
+  assert.equal(done.spoken.at(-1), sentence, 'it is the last thing said');
+  assert.equal(done.spoken.filter((line) => line.includes('can keep the data of a deleted project')).length, 1, 'once');
+  assert.equal((await run({ yes: true, keepState: true })).spoken.at(-1), sentence, 'whether the state is kept or not');
+  assert.equal((await run({ yes: true, skipFabric: true, skipEntra: true })).spoken.at(-1), sentence, 'a removal of the Azure part alone');
+  const long = 'a'.repeat(20);
+  assert.equal((await run({ yes: true, environment: long }, fullState(), fakes({ tags: { workload: 'ai-capacity-planner', environment: long } }))).spoken.at(-1), sentence.replace('cuplanner2', `${'a'.repeat(19)}2`).replace('"cuplanner"', `"${long}"`), 'a name that is as long as it can be keeps room for the 2');
+  const quietly = [
+    ['the preview, which deletes nothing', {}],
+    ['a removal that left the Azure resources alone', { yes: true, skipAzure: true }],
+  ];
+  for (const [what, options] of quietly) assert.doesNotMatch((await run(options)).spoken.join('\n'), /can keep the data of a deleted project/, what);
+  const foreign = await run({ yes: true }, fullState(), fakes({ tags: { workload: 'other' } }));
+  assert.equal(foreign.result.ok, false);
+  assert.doesNotMatch(foreign.spoken.join('\n'), /can keep the data of a deleted project/, 'nor a removal that failed: it is not over');
+  const noAzure = fullState();
+  delete noAzure.azure;
+  assert.doesNotMatch((await run({ yes: true }, noAzure)).spoken.join('\n'), /can keep the data of a deleted project/, 'nor one with no Azure resources recorded');
+});
+
 test('a resource group that is not tagged as this deployment\'s, or an app registration that was renamed, is not deleted, and the state is kept', async () => {
   const foreign = fakes({ tags: { workload: 'other' } });
   const kept = [];
