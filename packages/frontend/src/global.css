@@ -120,7 +120,7 @@
 
   /* Font Families
      Usage: font-* (e.g. font-heading, font-base)
-     IBM Plex is loaded in index.html; Segoe UI is the offline fallback. */
+     IBM Plex is self-hosted (main.tsx imports the Fontsource packages); Segoe UI is the fallback until it loads. */
   --font-heading:
     'IBM Plex Sans Condensed', 'IBM Plex Sans', 'Segoe UI', -apple-system,
     BlinkMacSystemFont, Roboto, 'Helvetica Neue', sans-serif;

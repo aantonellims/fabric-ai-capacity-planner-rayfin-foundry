@@ -12,8 +12,24 @@ import { defineConfig, type PluginOption } from 'vite';
 import license from 'rollup-plugin-license';
 
 import { resolve } from 'path';
+import { readFileSync } from 'fs';
+import { createRequire } from 'module';
 
 const projectRoot = process.env.PROJECT_ROOT || import.meta.dirname;
+
+// Fonts are CSS and font files, and rollup-plugin-license lists only the modules that render JavaScript, so it never sees them. The Open Font License asks for its text to go with the
+// fonts, so the notices add every @fontsource package that the app depends on (a font package that ships no LICENSE fails the build).
+function fontDependencies() {
+  const manifest = resolve(projectRoot, 'package.json');
+  const { dependencies = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const fromApp = createRequire(manifest);
+  return Object.keys(dependencies)
+    .filter((name) => name.startsWith('@fontsource/'))
+    .map((name) => {
+      const pkg = JSON.parse(readFileSync(fromApp.resolve(`${name}/package.json`), 'utf8'));
+      return { name, version: pkg.version, license: pkg.license, author: pkg.author, noticeText: '', licenseText: readFileSync(fromApp.resolve(`${name}/LICENSE`), 'utf8') };
+    });
+}
 
 // Dev-only middleware: makes the local Vite server compatible with browsers that
 // enforce Local Network Access (LNA) checks when a public origin (the Fabric portal)
@@ -84,12 +100,13 @@ export default defineConfig({
             output: {
               file: resolve(projectRoot, 'dist', 'THIRD_PARTY_NOTICES.txt'),
               template(dependencies) {
-                if (dependencies.length === 0) {
+                const listed = [...dependencies, ...fontDependencies()];
+                if (listed.length === 0) {
                   return 'No third-party dependencies.';
                 }
                 return (
                   'This file was auto-generated at build time.\n\n' +
-                  dependencies
+                  listed
                     .map((dep) => {
                       const lines = [
                         `${dep.name}@${dep.version}`,
