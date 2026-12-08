@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 
 import { Explain, InfoTip } from '@/components/Explain';
 import { ChartKey } from '@/components/results/ChartKey';
+import { BaselineNote } from '@/components/results/BaselineNote';
 import { Card, Segmented } from '@/components/ui';
 import type { BaselineMode } from '@/lib/advisor/baseline/mapping';
 import { agentCounted, dayKey, monthKey } from '@/lib/chart-key';
@@ -68,6 +69,11 @@ export function DayChart({
         style={{ height: 360 }}
       />
       <ChartKey label="What the day chart shows" groups={dayKey({ curve: plan.curve, sku: plan.focusSku, ceilingPct, percentile })} />
+      {scenario.baseline.spikes ? (
+        <p data-explains="" className="mt-200 text-200 leading-300 text-muted-foreground">
+          <BaselineNote short spikes={scenario.baseline.spikes} sku={scenario.baseline.currentSku} />
+        </p>
+      ) : null}
     </Card>
   );
 }
@@ -119,6 +125,12 @@ export function MonthChart({
             EXISTING_LOAD_NOTE[loadMode ?? 'other']
           )}{' '}
           The forecast does not know weekdays, so the bars are ranked, not dated.
+          {scenario.baseline.spikes ? (
+            <>
+              {' '}
+              <BaselineNote short spikes={scenario.baseline.spikes} sku={scenario.baseline.currentSku} />
+            </>
+          ) : null}
         </p>
       </div>
     </Card>

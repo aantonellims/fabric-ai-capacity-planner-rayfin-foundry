@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { Explain, InfoTip } from '@/components/Explain';
 import { Badge, Button, Card, type Tone } from '@/components/ui';
-import { explainHeadroom, explainSkuCell, explainSkuColumn, type SkuColumn } from '@/lib/explain/forecast';
+import { explainBorderline, explainHeadroom, explainSkuCell, explainSkuColumn, type SkuColumn } from '@/lib/explain/forecast';
 import type { Explanation } from '@/lib/explain/types';
 import { SKUS, getSku, skuLabel } from '@/lib/planner/constants';
 import { formatInt, formatPct } from '@/lib/planner/format';
@@ -158,6 +158,13 @@ export function SkuTable({
                       {!dedicated && m.sku === current.sku ? <Badge>Current</Badge> : null}
                       {recommended && m.sku === recommended.sku ? (
                         <Badge tone="success">Recommended</Badge>
+                      ) : null}
+                      {plan.borderline && m.sku === plan.borderline.sku ? (
+                        <Badge tone="warning">
+                          <Explain tip={explainBorderline(plan.borderline, plan.runs, scenario)} tabbable={false}>
+                            Borderline
+                          </Explain>
+                        </Badge>
                       ) : null}
                     </div>
                   </th>

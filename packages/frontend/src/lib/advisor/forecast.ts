@@ -3,6 +3,8 @@
  * plan into the small, numbers-only summary the agent may quote. Every figure here comes from
  * the engine; the agent never computes one.
  */
+import { describeBaselineSpikes, describeBaselineSpikesShort } from '@/lib/planner/baseline-note';
+import { borderlineAdvice, describeBorderline } from '@/lib/planner/borderline';
 import { buildPlan, type PlanResult } from '@/lib/planner/plan';
 import type { WorkerRequest, WorkerResponse } from '@/lib/planner/planner.worker';
 import { dailyQuestions as plannedQuestions, simulationRequestFrom } from '@/lib/planner/scenario';
@@ -203,19 +205,26 @@ export function summarizePlan(
 
   const caveats = [evidenceSentence(evidence.level)];
   if (evidence.baselineNote) caveats.push(evidence.baselineNote);
+  const spikes = scenario.baseline.spikes;
+  if (spikes) caveats.push(describeBaselineSpikes(spikes));
   if (evidence.profileNote) caveats.push(evidence.profileNote);
   caveats.push(CONFIDENCE_SENTENCE[plan.confidence]);
   caveats.push(marginSentence(plan.aiMarginPct));
+  if (plan.borderline) caveats.push(`Borderline. ${describeBorderline(plan.borderline, scenario.policy.percentile)}`);
   if (!scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity)) caveats.push(DAX_ONLY_SENTENCE);
   caveats.push(...plan.notes);
 
   const scored = evidence.confidence ? scoreConfidence(evidence.confidence, plan) : null;
+  const understated = spikes !== undefined && spikes.mode === 'left-out' && spikes.material;
+  const headline = [headlineOf(scenario, plan), plan.borderline ? borderlineAdvice(plan.borderline) : null, understated ? `${describeBaselineSpikesShort(spikes)}.` : null]
+    .filter((part): part is string => part !== null)
+    .join(' ');
 
   return {
     verdict: recommended ? current.verdict : 'beyond',
     currentSku: scenario.baseline.currentSku,
     recommendedSku: recommended?.sku ?? null,
-    headline: headlineOf(scenario, plan),
+    headline,
     ceilingPct: scenario.policy.ceilingPct,
     aiMarginPct: plan.aiMarginPct,
     planningPeakPctOnCurrent: round1(current.planningPeakPct),
@@ -231,6 +240,21 @@ export function summarizePlan(
     })),
     skus: skuRows(plan),
     evidenceLevel: evidence.level,
+    ...(plan.borderline
+      ? {
+          borderline: {
+            sku: plan.borderline.sku,
+            planningPeakPct: round1(plan.borderline.planningPeakPct),
+            ceilingPct: plan.borderline.ceilingPct,
+            errorPts: round1(plan.borderline.errorPts),
+            saferSku: plan.borderline.saferSku,
+            saferPeakPct: plan.borderline.saferPeakPct === null ? null : round1(plan.borderline.saferPeakPct),
+          },
+        }
+      : {}),
+    ...(spikes
+      ? { baseline: { spikes: spikes.mode, spikeCount: spikes.count, spikeSharePct: round1(spikes.sharePct), material: spikes.material } }
+      : {}),
     ...(scored && evidence.confidence
       ? {
           confidence: {

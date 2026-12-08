@@ -158,6 +158,7 @@ describe('loadProfile', () => {
       selectable: false,
       pausedHours: 0,
       hoursOfDays: 0,
+      spikes: null,
     });
     const short: CapacityBaseline = { ...quietWeekends(), hourlyCells: { startMs: START + 6 * HOUR, values: Array<number>(20).fill(20) } };
     expect(loadProfile(short, DEFAULT_DAY_CHOICE)).toMatchObject({ avg: short.hourlyAvgPct, days: 0, selectable: false });

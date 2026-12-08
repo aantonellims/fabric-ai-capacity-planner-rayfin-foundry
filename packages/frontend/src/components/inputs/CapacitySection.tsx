@@ -46,30 +46,40 @@ export function CapacitySection({
   const [pasted, setPasted] = useState('');
   const [pasteError, setPasteError] = useState<string | null>(null);
 
+  // What was said of the hours of the reading (their share of background use, and what its spikes hold) described the hours it
+  // made: once the hours are changed by hand, it no longer does.
+  const edited = (next: Baseline): Baseline => ({ ...next, spikes: undefined, backgroundSharePct: undefined });
+
   const withPreset = (preset: BaselinePreset) =>
-    onChange({
-      ...baseline,
-      preset,
-      hourlyPct: presetHourly(preset, baseline.avgPct, baseline.peakPct),
-    });
+    onChange(
+      edited({
+        ...baseline,
+        preset,
+        hourlyPct: presetHourly(preset, baseline.avgPct, baseline.peakPct),
+      })
+    );
 
   const withShape = (avgPct: number, peakPct: number) =>
-    onChange({
-      ...baseline,
-      avgPct,
-      peakPct,
-      hourlyPct: presetHourly(baseline.preset, avgPct, peakPct),
-    });
+    onChange(
+      edited({
+        ...baseline,
+        avgPct,
+        peakPct,
+        hourlyPct: presetHourly(baseline.preset, avgPct, peakPct),
+      })
+    );
 
   const setHour = (hour: number, value: number) => {
     const hourlyPct = baseline.hourlyPct.map((v, i) => (i === hour ? value : v));
-    onChange({
-      ...baseline,
-      preset: 'custom',
-      hourlyPct,
-      avgPct: Math.round(averagePct(hourlyPct) * 10) / 10,
-      peakPct: Math.max(...hourlyPct),
-    });
+    onChange(
+      edited({
+        ...baseline,
+        preset: 'custom',
+        hourlyPct,
+        avgPct: Math.round(averagePct(hourlyPct) * 10) / 10,
+        peakPct: Math.max(...hourlyPct),
+      })
+    );
   };
 
   const applyPasted = () => {
@@ -80,13 +90,15 @@ export function CapacitySection({
     }
     setPasteError(null);
     setPasted('');
-    onChange({
-      ...baseline,
-      preset: 'custom',
-      hourlyPct: result.values,
-      avgPct: Math.round(averagePct(result.values) * 10) / 10,
-      peakPct: Math.max(...result.values),
-    });
+    onChange(
+      edited({
+        ...baseline,
+        preset: 'custom',
+        hourlyPct: result.values,
+        avgPct: Math.round(averagePct(result.values) * 10) / 10,
+        peakPct: Math.max(...result.values),
+      })
+    );
   };
 
   const options =
@@ -97,7 +109,7 @@ export function CapacitySection({
   const shaped = baseline.preset === 'business' || baseline.preset === 'night';
   // The note goes as soon as the hourly values are edited or replaced: it then no longer describes them.
   const importNote = imported && imported.hourlyPct === baseline.hourlyPct ? imported.info : null;
-  const importCaveat = importNote ? baselineCaveat(importNote.quality, baseline.currentSku) : null;
+  const importCaveat = importNote ? baselineCaveat(importNote.quality, baseline.currentSku, baseline.spikes) : null;
 
   return (
     <div className="flex flex-col gap-400">

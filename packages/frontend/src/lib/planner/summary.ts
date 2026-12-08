@@ -1,6 +1,9 @@
 import { DISCLAIMER_TEXT } from '@/lib/disclaimer';
 import { scoreConfidence, type Confidence } from '@/lib/flow/confidence';
 
+import { describeBaselineSpikes } from './baseline-note';
+import { describeBorderline, forecastErrorPts } from './borderline';
+import { PEAK_NOISE_PCT_AT_100_DAYS, peakNoisePts, percentileNoiseFactor } from './constants';
 import { formatCu, formatInt, formatPct } from './format';
 import type { PlanResult } from './plan';
 import { dailyQuestions } from './scenario';
@@ -17,6 +20,20 @@ const CONFIDENCE_LABEL = {
   mixed: 'Partly calibrated',
   calibrated: 'Calibrated with pilot measurements',
 } as const;
+
+/** What the forecast says of its own error: for the recommended size, or for an AI peak of half the capacity when no capacity fits. */
+function precision(plan: PlanResult, aiPeakCu: number, percentile: number): string {
+  const wider = percentileNoiseFactor(percentile);
+  const sized = Math.abs(wider - 1) < 0.05 ? '' : `; at P${Math.round(percentile * 100)} the error is ${wider.toFixed(1)} times the one at P95`;
+  const how = `one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days and P95, falling with the square root of the days${sized}`;
+  const after = 'two forecasts of the same plan differ by about 1.4 times that. The existing load adds none of it: it is the same on every simulated day.';
+  const { recommended } = plan;
+  if (!recommended) {
+    return `the planning peak is known to about ±${peakNoisePts(plan.runs, undefined, percentile).toFixed(1)} points for an AI peak of half the capacity (${how}): ${after}`;
+  }
+  const points = forecastErrorPts(plan.runs, aiPeakCu, recommended.cus, percentile);
+  return `the planning peak of ${recommended.sku} is known to about ±${points.toFixed(1)} points (${how}; the AI peaks at ${formatPct((aiPeakCu / recommended.cus) * 100)} of ${recommended.sku}): ${after}`;
+}
 
 /** Markdown an admin can paste into a ticket or an email. */
 export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: Confidence): string {
@@ -37,6 +54,8 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
       `**Result:** no single capacity up to F2048 meets the ${ceiling}% ceiling. Split the workload across capacities or reduce its scope.`
     );
   }
+  if (plan.borderline) lines.push(`**Borderline:** ${describeBorderline(plan.borderline, scenario.policy.percentile)}`);
+  if (scenario.baseline.spikes) lines.push(`**Existing load:** ${describeBaselineSpikes(scenario.baseline.spikes)}`);
   if (confidence) {
     const scored = scoreConfidence(confidence, plan);
     lines.push(
@@ -92,6 +111,7 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
       : '- Monte Carlo of AI sessions over a 24 h day on 30-second timepoints. DAX is smoothed over 5 minutes (interactive).',
     ...(countsAgent ? ['- Token rates: 100 / 10 / 400 CU seconds per 1,000 input / cached input / output tokens.'] : []),
     '- Throttling: interactive requests are delayed when the capacity of the next 10 minutes is used up (the carry-forward plus what smoothing has already scheduled) and rejected when the next 60 minutes are. An estimate.',
+    `- Precision: ${formatInt(plan.runs)} random days were simulated, so ${precision(plan, added.peakCu, scenario.policy.percentile)}`,
     plan.confidence === 'calibrated'
       ? '- Cost per question comes from measured pilot runs.'
       : '- Cost per query is an average measured on the semantic model when its history had enough queries, and an assumption otherwise. Measure your own questions (Calibrate tab) or run a pilot before committing to a SKU.'

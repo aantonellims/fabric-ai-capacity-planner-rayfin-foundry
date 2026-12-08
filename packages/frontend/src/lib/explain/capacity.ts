@@ -11,8 +11,9 @@ import type { BaselineQuality } from '@/lib/advisor/contracts';
 import { FUAM_PIPELINE, fuamRefreshLink, fuamState, type FuamState } from '@/lib/flow/fuam';
 import { BUSY_SHARE, QUIET_SHARE } from '@/lib/flow/patterns';
 import { formatLocalTime, formatOffset } from '@/lib/flow/time';
-import { TIMEPOINT_SECONDS, TIMEPOINTS_PER_DAY, TIMEPOINTS_PER_HOUR, type Sku } from '@/lib/planner/constants';
+import { MATERIAL_SPIKE_SHARE_PCT, TIMEPOINT_SECONDS, TIMEPOINTS_PER_DAY, TIMEPOINTS_PER_HOUR, type Sku } from '@/lib/planner/constants';
 import { formatInt, formatPct } from '@/lib/planner/format';
+import type { SpikeReport } from '@/lib/planner/types';
 
 import { momentText } from './text';
 import type { Explanation } from './types';
@@ -83,28 +84,48 @@ const readOver = (days: number, selection?: DaySelection) =>
     ? `over the last ${plural(selection.windowDays, 'day', 'days')}, on ${selection.label}`
     : `over the last ${plural(days, 'day', 'days')}`;
 
-/** The bars of the hourly chart. */
-export function explainHourlyAverage(days: number, sku: string, selection?: DaySelection): Explanation {
+/** The spikes whose consumption the baseline keeps, when it does: only then do the hours hold more than the readings. */
+const keptSpikes = (spikes?: SpikeReport | null) => (spikes?.mode === 'kept' && spikes.count > 0 ? spikes : undefined);
+
+/** What keeping the consumption of the spikes puts in the hours, in words. */
+const spreadOf = (kept: SpikeReport) =>
+  `each spike’s CU-seconds are spread evenly over the 24 hours of the day it was read in and added to every hour of that day, about +${kept.addedPct.toFixed(1)} points on an average hour`;
+
+/**
+ * The bars of the hourly chart. With the baseline that keeps the consumption of the spikes (`spikes`) they hold the
+ * readings and the spread of that consumption, which is an assumption: they are then calculated, not measured.
+ */
+export function explainHourlyAverage(days: number, sku: string, selection?: DaySelection, spikes?: SpikeReport | null): Explanation {
+  const kept = keptSpikes(spikes);
   return {
-    kind: 'measured',
+    kind: kept ? 'calculated' : 'measured',
     what: days === 1 ? 'Utilization by hour' : 'Average utilization by hour',
     source: `{Source}: the capacity's utilization, read every 30 seconds ${readOver(days, selection)}.`,
     how: `For each hour of the day, the mean of its ${TIMEPOINTS_PER_HOUR} readings (background plus interactive use, as a share of ${sku})${
       days === 1
-        ? ' on that day. Nothing is averaged across days. An hour with no readings shows as no use'
+        ? ` on that day. Nothing is averaged across days. An hour with no readings shows ${kept ? 'the spread of the spikes alone' : 'as no use'}`
         : ', averaged over the days on which the capacity ran that hour. A paused capacity writes no readings, so an hour it did not run is left out of the average, not counted as no use; an hour that has at least half of its readings counts as run and is the mean of the readings it has, and one with fewer is left out as well'
-    }. Readings above ${OUTLIER_PCT}% are left out as pause and resume artifacts.`,
+    }.${
+      kept
+        ? ` You chose to keep the consumption of the spikes: ${spreadOf(kept)}. That spread is an assumption, not a reading (see Baseline for the spikes under the chart).${
+            days === 1 ? '' : ' An hour the capacity did not run on a day takes the typical load of the days that ran it, and an hour it never ran in the days picked shows the spread alone.'
+          }`
+        : ` Readings above ${OUTLIER_PCT}% of the capacity (what a paused capacity is billed for the consumption it still held, booked at one timepoint) are left out of the hours, and counted: see the spikes under the chart.`
+    }`,
     note: 'A reading taken on another size is converted to the current one.',
   };
 }
 
 /** The line of the hourly chart. */
-export function explainHourlyBusyDay(days: number, sku: string, selection?: DaySelection): Explanation {
+export function explainHourlyBusyDay(days: number, sku: string, selection?: DaySelection, spikes?: SpikeReport | null): Explanation {
+  const kept = keptSpikes(spikes);
   return {
-    kind: 'measured',
+    kind: kept ? 'calculated' : 'measured',
     what: 'Busy day (P95) by hour',
     source: `The same readings of {source} ${readOver(days, selection)}.`,
-    how: `For each hour of the day, the 95th percentile, across the ${plural(days, 'day', 'days')}, of that hour's average utilization of ${sku}: the level that 1 day in 20 would exceed at that hour.`,
+    how: `For each hour of the day, the 95th percentile, across the ${plural(days, 'day', 'days')}, of that hour's average utilization of ${sku}: the level that 1 day in 20 would exceed at that hour.${
+      kept ? ' Each day’s value has that day’s own spread of the spikes in it (the baseline you chose keeps their consumption), so a day on which the capacity was paused weighs more in it.' : ''
+    }`,
     note: days < 20 ? `With ${plural(days, 'day', 'days')} it sits close to the busiest day seen at that hour.` : undefined,
   };
 }
@@ -135,19 +156,24 @@ export function explainDays(input: { days: number; selection: DaySelection; sku:
 }
 
 /** One hour of the chart, for a pointer resting on its column. */
-export function explainHour(input: { hour: number; avgPct: number; busyPct: number | null; sku: string; days: number; selection?: DaySelection }): Explanation {
+export function explainHour(input: { hour: number; avgPct: number; busyPct: number | null; sku: string; days: number; selection?: DaySelection; spikes?: SpikeReport | null }): Explanation {
   const { hour, avgPct, busyPct, sku, days, selection } = input;
+  const kept = keptSpikes(input.spikes);
   const at = `${String(hour).padStart(2, '0')}:00`;
   return {
-    kind: 'measured',
+    kind: kept ? 'calculated' : 'measured',
     what: `${at} to ${String((hour + 1) % 24).padStart(2, '0')}:00 on ${sku}`,
     source: selection
       ? `{Source}, on ${selection.label} (of the last ${plural(selection.windowDays, 'day', 'days')}).`
       : `{Source}, the last ${plural(days, 'day', 'days')}.`,
     how:
       busyPct === null
-        ? `Utilization ${formatPct(avgPct, 1)}: the mean of the ${TIMEPOINTS_PER_HOUR} readings of this hour on that day.`
-        : `Average ${formatPct(avgPct, 1)}: the mean of the ${TIMEPOINTS_PER_HOUR} readings of this hour, averaged over the days.\nBusy day ${formatPct(busyPct, 1)}: the 95th percentile of this hour across the days.`,
+        ? `Utilization ${formatPct(avgPct, 1)}: the mean of the ${TIMEPOINTS_PER_HOUR} readings of this hour on that day${
+            kept ? `, with the consumption of that day’s spikes spread evenly over its 24 hours (+${kept.addedPct.toFixed(1)} points in each)` : ''
+          }.`
+        : `Average ${formatPct(avgPct, 1)}: the mean of the ${TIMEPOINTS_PER_HOUR} readings of this hour, averaged over the days${
+            kept ? `, with the consumption of the spikes spread evenly over the 24 hours of each day (about +${kept.addedPct.toFixed(1)} points on an average hour)` : ''
+          }.\nBusy day ${formatPct(busyPct, 1)}: the 95th percentile of this hour across the days${kept ? ', each day with its own spread' : ''}.`,
   };
 }
 
@@ -212,13 +238,33 @@ export function explainCoverage(quality: BaselineQuality, scope: ReadingScope): 
   };
 }
 
-/** Readings left out as artifacts. */
+/** Readings left out of the hours: what they are, from Microsoft, and where the share they hold is said. */
 export function explainSpikes(quality: BaselineQuality, scope: ReadingScope): Explanation {
+  const n = quality.outliersExcluded;
   return {
     kind: 'measured',
     what: 'Spikes left out',
     source: `{Source}: readings above the limit. ${countedOver(scope)}`,
-    how: `${plural(quality.outliersExcluded, 'reading', 'readings')} of more than ${OUTLIER_PCT}% of the capacity were left out of the averages: they are pause and resume artifacts, not load. They are not counted in the minutes throttled either.`,
+    how: `${plural(n, 'reading', 'readings')} of more than ${OUTLIER_PCT}% of the capacity ${n === 1 ? 'was' : 'were'} left out of the hourly averages. Microsoft bills the consumption a paused capacity still held (its smoothed use and overages) when it is paused, and the Capacity Metrics app shows it at one timepoint, far above 100%. It is real consumption, used earlier, so an average that leaves it out understates the load${
+      scope.picked ? `: step 2 says what share of the days picked these readings hold and, from ${MATERIAL_SPIKE_SHARE_PCT}% of their consumption, offers a baseline that keeps it` : ''
+    }. They are not counted in the minutes throttled either.`,
+  };
+}
+
+/** The choice of baseline for the spikes: how the share is worked out, what each baseline does, and what rests on an assumption. */
+export function explainSpikeChoice(input: { spikes: SpikeReport; sku: string }): Explanation {
+  const { spikes, sku } = input;
+  return {
+    kind: 'calculated',
+    what: 'Baseline for the spikes',
+    source: `{Source}: the readings of this capacity above ${OUTLIER_PCT}% of it, in the days you picked. Microsoft Learn (Monitor a paused capacity): when a capacity is paused, the smoothed usage and the overages it still held are converted to utilization and billed, and the Capacity Metrics app shows them at one timepoint.`,
+    how: [
+      `Share: the CU-seconds of the ${plural(spikes.count, 'spike', 'spikes')} ÷ the CU-seconds of all the readings of the days you picked = ${formatPct(spikes.sharePct, 1)}. From ${MATERIAL_SPIKE_SHARE_PCT}% a baseline that leaves them out is too low by a quarter or more, as much as the what-if on the existing load in What moves the peak.`,
+      'Leave them out (the default): the hours hold the other readings only, as read.',
+      `Keep their consumption: each spike’s CU-seconds are spread evenly over the 24 hours of the day it was read in (÷ ${formatInt(TIMEPOINTS_PER_DAY)} timepoints, as a share of ${sku}) and added to every hour of that day. An hour the capacity did not run on a day takes the typical load of the days that ran it, and an hour it never ran in any of these days gets the spread alone, so the baseline holds all the consumption of the days. The busy day is taken over the days with their spikes in them. It adds about +${spikes.addedPct.toFixed(1)} points on an average hour.`,
+      `The baseline in use ${spikes.mode === 'kept' ? 'keeps their consumption' : 'leaves them out'}.`,
+    ].join('\n'),
+    note: 'The even spread is an assumption: Microsoft Learn says when the consumption is billed (at the pause), not in which hour it was used, and Fabric smooths background use over 24 hours, so the planner spreads it over the 24 hours of the day it was read in. It keeps the total consumption of the days; it does not say in which hour it was used.',
   };
 }
 
