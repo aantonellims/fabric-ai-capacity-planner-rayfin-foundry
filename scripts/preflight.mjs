@@ -35,7 +35,9 @@ const check = (id, label, status, detail, fix) => ({ id, label, status, detail, 
 export const eligibleCapacities = (capacities) => capacities.filter((capacity) => capacity.state === 'Active' && ELIGIBLE_SKU.test(String(capacity.sku)));
 
 export const describeCapacity = (capacity) => `${capacity.displayName} (${capacity.sku}, ${capacity.region})`;
-const listedCapacities = (capacities) => capacities.map((capacity) => `  - ${describeCapacity(capacity)} ${capacity.id}`).join('\n');
+const listedCapacities = (capacities) => [...capacities]
+  .sort((a, b) => String(a.displayName).localeCompare(String(b.displayName)))
+  .map((capacity) => `  - ${describeCapacity(capacity)} ${capacity.id}`).join('\n');
 
 // The capacity that --capacity-name names: the same name, whatever the letter case. Says what is wrong when there is none, more than one, or it cannot host the app.
 export function findCapacityByName(capacities, name) {

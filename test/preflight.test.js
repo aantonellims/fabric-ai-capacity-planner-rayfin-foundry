@@ -41,6 +41,8 @@ test('only active F, trial and P capacities can host the app, and the one that i
   assert.match(findCapacityByName([capacity(CAP, 'Dup'), capacity(WS, 'dup')], 'DUP').reason, /More than one Fabric capacity is called "DUP"/);
   assert.equal(pickCapacity([all[0]]).capacity.id, CAP);
   assert.match(pickCapacity(all).reason, /More than one Fabric capacity is active/);
+  const unordered = [capacity(WS, 'Zeta'), capacity(CAP, 'alpha'), capacity(MODEL, 'Mid')];
+  assert.deepEqual(pickCapacity(unordered).reason.split('\n').slice(1).map((line) => line.trim().split(' ')[1]), ['alpha', 'Mid', 'Zeta'], 'the same list in the same order whatever order Fabric answered in');
   assert.match(pickCapacity([all[1]]).reason, /paused.*Paused.*Resume one/s);
   assert.match(pickCapacity([]).reason, /No Fabric capacity \(F SKU, trial or P1\+\) is available/);
 });
