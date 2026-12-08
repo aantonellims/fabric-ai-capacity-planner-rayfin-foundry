@@ -46,8 +46,15 @@ export function skillNameOf(argsJson: string | undefined): string | null {
   }
 }
 
-export function traceLabel(entry: Pick<TraceEntry, 'origin' | 'name' | 'argsJson'>): string {
-  if (entry.origin === 'app') return APP_LABEL[entry.name] ?? 'Used an app tool';
+export function traceLabel(entry: Pick<TraceEntry, 'origin' | 'name' | 'argsJson' | 'resultPreview'>): string {
+  if (entry.origin === 'app') {
+    // A proposal the plan already held is not a failure and not a change: the row says so. The decision opens the
+    // result, so a cut preview still shows it.
+    if (entry.name === 'propose_scenario_patch' && /^\s*\{\s*"decision"\s*:\s*"unchanged"/.test(entry.resultPreview ?? '')) {
+      return `${APP_LABEL.propose_scenario_patch}: no change needed`;
+    }
+    return APP_LABEL[entry.name] ?? 'Used an app tool';
+  }
   if (entry.origin === 'harness') {
     if (entry.name !== 'skill') return 'Took a built-in step';
     const skill = skillNameOf(entry.argsJson);

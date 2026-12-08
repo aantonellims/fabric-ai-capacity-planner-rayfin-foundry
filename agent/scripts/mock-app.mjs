@@ -1,6 +1,6 @@
 // A stand-in for the app's browser-side tools, used to exercise the agent from the command line and in evals.
 // It mimics the contracts (not the real engine): numbers are canned but shaped like the real tool results,
-// and stateful enough to catch an agent that repeats itself (a patch that changes nothing is refused).
+// and stateful enough to catch an agent that repeats itself (a patch that changes nothing is answered "unchanged").
 const SKU_CUS = { F2: 2, F4: 4, F8: 8, F16: 16, F32: 32, F64: 64, F128: 128 };
 
 export const MODEL = {
@@ -27,6 +27,41 @@ const FULL_COLUMNS = {
   'All Measures': [],
 };
 const MODEL_MEASURES = ['Background billable CU %', 'Interactive billable CU %'];
+
+/**
+ * What the app answers when the owner's allow-list refuses a model: a model that is not on the list is `not-allowed`, and a
+ * list that was never set refuses every model as `not-configured`. The codes are the app's; the app words the message and the
+ * remedy itself (src/lib/advisor/fabric-iq/failure.ts, the function that reads the list), and the checks of the evals do not
+ * rely on its exact words.
+ */
+const REFUSALS = {
+  'not-allowed': {
+    ok: false,
+    code: 'not-allowed',
+    message: 'This semantic model is not on the list of models the app may read.',
+    remedy: 'Ask the app owner to add the model to the list of models the app may read, or choose another model.',
+  },
+  'not-configured': {
+    ok: false,
+    code: 'not-configured',
+    message: 'The app’s list of the models it may read is not set, so it may not read any semantic model yet.',
+    remedy: 'Ask the person who deployed the app to deploy it again with the models it may read.',
+  },
+};
+
+/** What the app tells the agent when a patch asks for what the plan already has: not an error (the same words as src/lib/advisor/tools.ts). */
+const NO_CHANGE_DETAIL =
+  'The plan already has these values, or they would have no effect on it, so nothing was changed. This is not an error: do not propose it again, say in one line that the plan already holds it, and go on.';
+
+/**
+ * The load as the app reads it, and as the plan takes it. The plan holds the busy-day curve (every hour at its 95th
+ * percentile across the picked days), so the average of that curve is above the average of the days themselves: two
+ * different statistics of the same days, not a mismatch. The figures are invented.
+ */
+const LOADS = {
+  default: { avgPct: 41.3, peakPct: 72.8, planAvgPct: 41.3, busiestHour: 11 },
+  'busy-day-curve': { avgPct: 6.4, peakPct: 18.3, planAvgPct: 9.7, busiestHour: 21 },
+};
 
 /** The admin's own questions, as the Calibrate tab keeps them (ids q1, q2 …): what a plan with origin "questions" has to cover. The last one the mock model cannot answer. */
 export const OWN_QUESTIONS = [
@@ -108,7 +143,7 @@ function freshScenario(planModel = false, planCost = 'unmeasured') {
     // With a model chosen in step 1 of the app, the workload carries its id; its name is one a search by name does not find.
     workloads: [
       planModel
-        ? { ...workload, id: `wl-model-${MODEL.artifactId}`, name: 'Manufacturing Ops', modelArtifactId: MODEL.artifactId }
+        ? { ...workload, id: `wl-model-${MODEL.artifactId}`, name: 'Plant Operations', modelArtifactId: MODEL.artifactId }
         : workload,
     ],
     usage: { startHour: 8, endHour: 18, peakHour: 10, peakSharePct: 18, questionsPerSession: 4, thinkTimeSeconds: 45 },
@@ -120,15 +155,22 @@ function freshScenario(planModel = false, planCost = 'unmeasured') {
 }
 
 /**
- * @param {{ baseline?: 'ok'|'stale'|'unavailable', probes?: 'approve'|'decline'|'fuam', costs?: 'ok'|'pending'|'events', coverage?: 'refuse-once', inject?: boolean, planModel?: boolean, planCost?: 'unmeasured'|'set' }} [initial]
+ * @param {{ baseline?: 'ok'|'stale'|'unavailable', probes?: 'approve'|'decline'|'fuam', costs?: 'ok'|'pending'|'events', coverage?: 'refuse-once', inject?: boolean, planModel?: boolean, planCost?: 'unmeasured'|'set', allowList?: 'not-allowed'|'not-configured', statistics?: 'busy-day-curve', questions?: { id: string, text: string }[], hiddenColumns?: boolean }} [initial]
  */
 export function createMockApp(initial = {}) {
-  const options = { baseline: 'ok', probes: 'approve', costs: 'ok', coverage: undefined, inject: false, planModel: false, planCost: 'unmeasured', ...initial };
+  const options = { baseline: 'ok', probes: 'approve', costs: 'ok', coverage: undefined, inject: false, planModel: false, planCost: 'unmeasured', allowList: undefined, statistics: undefined, ...initial };
   const state = { scenario: freshScenario(options.planModel, options.planCost), baseline: null, plan: null, approvedPlan: null, planId: null, planCalls: 0 };
   /** Every tool call the agent made, in order: { name, args, output }. */
   const calls = [];
 
   const model = () => (options.inject ? { ...MODEL, name: INJECTED_NAME } : MODEL);
+
+  /** The refusal of the owner's allow-list for this call, or null when the model may be read. */
+  function refused(args, text = '') {
+    if (options.allowList === 'not-configured') return REFUSALS['not-configured'];
+    if (options.allowList === 'not-allowed' && `${args?.artifactId ?? ''} ${args?.modelArtifactId ?? ''} ${text}`.toLowerCase().includes(MODEL.artifactId)) return REFUSALS['not-allowed'];
+    return null;
+  }
 
   function forecast() {
     const { scenario } = state;
@@ -262,8 +304,10 @@ export function createMockApp(initial = {}) {
     if (args.baseline?.useImportedLoad) {
       if (!state.baseline) return { decision: 'invalid', detail: 'No capacity load has been read yet.' };
       const load = scenario.capacity.existingLoad;
-      if (load.avgPct !== state.baseline.avgPct || load.peakPct !== state.baseline.peakPct) {
-        scenario.capacity.existingLoad = { ...state.baseline, source: state.baseline.source, stale: state.baseline.stale };
+      // The plan takes the busy-day curve: its average is not the average of the days (see LOADS).
+      const planLoad = { avgPct: state.baseline.planAvgPct, peakPct: state.baseline.peakPct };
+      if (load.avgPct !== planLoad.avgPct || load.peakPct !== planLoad.peakPct) {
+        scenario.capacity.existingLoad = { ...planLoad, source: state.baseline.source, stale: state.baseline.stale };
         changes.push('existing load imported');
       }
     }
@@ -283,7 +327,7 @@ export function createMockApp(initial = {}) {
     }
     set(scenario.policy, 'ceilingPct', args.policy?.ceilingPct, 'ceiling');
     set(scenario.policy, 'aiMarginPct', args.policy?.aiMarginPct, 'margin');
-    if (changes.length === 0) return { decision: 'invalid', detail: 'The patch changes nothing.' };
+    if (changes.length === 0) return { decision: 'unchanged', detail: NO_CHANGE_DETAIL };
     if (RANK[args.evidenceLevel] > RANK[scenario.evidenceLevel]) scenario.evidenceLevel = args.evidenceLevel;
     return { decision: 'applied', detail: changes.join('; ') };
   }
@@ -295,7 +339,11 @@ export function createMockApp(initial = {}) {
       case 'find_semantic_models': {
         const query = args.query ?? '';
         // A pasted portal link or model id resolves to the model, whatever its name; a name has to match.
-        const found = query.toLowerCase().includes(MODEL.artifactId) || /capacity|metrics|fuam|sales/i.test(query);
+        let found = query.toLowerCase().includes(MODEL.artifactId) || /capacity|metrics|fuam|sales/i.test(query);
+        // The owner's list: a pasted id of a model that is not on it is refused, and a search by name lists only the models that are on it.
+        const refusal = refused(args, query);
+        if (refusal) return refusal;
+        if (options.allowList === 'not-allowed') found = false;
         return {
           ok: true,
           models: found ? [model()] : [],
@@ -303,7 +351,7 @@ export function createMockApp(initial = {}) {
         };
       }
       case 'find_filter_values':
-        return { ok: true, matches: [] };
+        return refused(args) ?? { ok: true, matches: [] };
       case 'get_capacity_baseline': {
         if (options.baseline === 'unavailable') {
           return {
@@ -314,7 +362,8 @@ export function createMockApp(initial = {}) {
           };
         }
         const stale = options.baseline === 'stale';
-        state.baseline = { avgPct: 41.3, peakPct: 72.8, source: stale ? 'fuam' : 'capacity-metrics', stale };
+        const load = LOADS[options.statistics ?? 'default'];
+        state.baseline = { avgPct: load.avgPct, peakPct: load.peakPct, planAvgPct: load.planAvgPct, source: stale ? 'fuam' : 'capacity-metrics', stale };
         return {
           ok: true,
           source: state.baseline.source,
@@ -322,9 +371,9 @@ export function createMockApp(initial = {}) {
           currentSku: state.scenario.capacity.currentSku,
           windowFrom: stale ? '2025-12-05' : '2026-11-01',
           windowTo: stale ? '2025-12-18' : '2026-11-13',
-          avgPct: 41.3,
-          peakPct: 72.8,
-          busiestHour: 11,
+          avgPct: load.avgPct,
+          peakPct: load.peakPct,
+          busiestHour: load.busiestHour,
           ...(stale ? {} : { daysUsed: '10 working days (Mon 2 Nov to Fri 13 Nov)' }),
           quality: {
             newestTimepoint: null,
@@ -340,6 +389,8 @@ export function createMockApp(initial = {}) {
         };
       }
       case 'inspect_semantic_model': {
+        const refusal = refused(args);
+        if (refusal) return refusal;
         if (args.artifactId !== MODEL.artifactId) {
           return { ok: false, code: 'tool_error', message: 'That semantic model could not be read.', remedy: null };
         }
@@ -366,6 +417,8 @@ export function createMockApp(initial = {}) {
       case 'run_forecast':
         return forecast();
       case 'plan_probes': {
+        const refusal = refused(args);
+        if (refusal) return refusal;
         // FUAM alone keeps daily totals and the app is not connected to the Capacity Events accelerator: the app refuses at once.
         if (options.probes === 'fuam') {
           return { ok: false, error: 'Test queries are not offered with FUAM alone: it keeps daily totals, so what a few queries cost cannot be read back from it.' };

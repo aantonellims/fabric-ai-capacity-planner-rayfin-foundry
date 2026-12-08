@@ -204,6 +204,8 @@ export function nextEvidenceMark(
  * ----------------------------------------------------------------------------------------- */
 
 export type CardOutcome = 'accepted' | 'declined' | 'failed';
+/** A change the advisor proposed can also end because the plan already had it: nothing to apply, nothing wrong. */
+export type PatchOutcome = CardOutcome | 'unchanged';
 
 export interface PatchApprovalCard {
   title: string;
@@ -217,6 +219,10 @@ export interface ApprovalHandle {
   answer: Promise<boolean>;
   /** Records what finally happened, for example that a patch could no longer be applied. */
   settle(outcome: CardOutcome, detail?: string): void;
+}
+
+export interface PatchApprovalHandle extends Omit<ApprovalHandle, 'settle'> {
+  settle(outcome: PatchOutcome, detail?: string): void;
 }
 
 /** What the probe card shows while the approved queries run. */
@@ -276,7 +282,9 @@ export interface ProbePlanQuality {
 export interface ToolUi {
   showProfile(profile: ProfileView, outline: ModelOutline | null): void;
   showProbeCosts(card: ProbeCostsCard): void;
-  askPatchApproval(card: PatchApprovalCard): ApprovalHandle;
+  /** A proposal that changes nothing: a neutral card that says the plan already has it and waits for no one. */
+  showUnchangedPatch(card: PatchApprovalCard): void;
+  askPatchApproval(card: PatchApprovalCard): PatchApprovalHandle;
   askProbeApproval(plan: ProbePlanView): ProbeApprovalHandle;
 }
 
@@ -569,6 +577,10 @@ const sameLoad = (a: Baseline | null, b: Baseline | null): boolean =>
   a === b ||
   (a !== null && b !== null && a.currentSku === b.currentSku && a.hourlyPct.length === b.hourlyPct.length && a.hourlyPct.every((value, hour) => value === b.hourlyPct[hour]));
 
+/** What the agent is told when a proposal asks for what the plan already has: not an error, and no reason to try again. */
+const NO_CHANGE_DETAIL =
+  'The plan already has these values, or they would have no effect on it, so nothing was changed. This is not an error: do not propose it again, say in one line that the plan already holds it, and go on.';
+
 async function toolProposePatch(argsJson: string, ctx: ToolContext): Promise<PatchDecision> {
   const args = parseArgs(ScenarioPatchSchema, argsJson);
   if (!args.ok) return { decision: 'invalid', detail: args.error };
@@ -580,6 +592,10 @@ async function toolProposePatch(argsJson: string, ctx: ToolContext): Promise<Pat
   const proposedLoad = importedLoad();
   const preview = applyScenarioPatch(ctx.getScenario(), patch, { importedLoad: proposedLoad });
   if (!preview.ok) return { decision: 'invalid', detail: preview.reason };
+  if (preview.unchanged) {
+    ctx.ui.showUnchangedPatch({ title: patch.title, rationale: patch.rationale, evidenceLevel: patch.evidenceLevel, changes: [] });
+    return { decision: 'unchanged', detail: NO_CHANGE_DETAIL };
+  }
 
   const handle = ctx.ui.askPatchApproval({
     title: patch.title,
@@ -605,6 +621,11 @@ async function toolProposePatch(argsJson: string, ctx: ToolContext): Promise<Pat
   if (!result.ok) {
     handle.settle('failed', result.reason);
     return { decision: 'invalid', detail: result.reason };
+  }
+  if (result.unchanged) {
+    // The admin made the same change by hand while the card was open: there is nothing left to apply.
+    handle.settle('unchanged');
+    return { decision: 'unchanged', detail: NO_CHANGE_DETAIL };
   }
 
   const marks = ctx.getMarks();
