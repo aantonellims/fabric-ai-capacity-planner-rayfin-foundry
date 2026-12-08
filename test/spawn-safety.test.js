@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { exec, root } from '../scripts/lib/cli.mjs';
 import { ACCEPTED, SHELL_UNSAFE, assertShellSafe, projectFolderProblem, shapeProblems, usesShell } from '../scripts/lib/validate.mjs';
-import { azureBaseArgs, optionProblems, parseArgs } from '../scripts/deploy.mjs';
+import { azureBaseArgs, folderProblems, optionProblems, parseArgs, runDeployment } from '../scripts/deploy.mjs';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
@@ -49,33 +49,33 @@ test('no path of this machine goes to az with the Azure template: it is given in
   assert.equal(seen[0], root, 'exec runs from the project folder unless told otherwise');
 });
 
-test('a project folder that cmd.exe would read as more than text is named on Windows, where the build of the app runs through it, and is no problem elsewhere', () => {
-  for (const [what, folder] of [['an ampersand', 'C:\\R&D\\planner'], ['a caret', 'C:\\a^b\\planner'], ['a percent sign', 'C:\\100%\\planner'], ['an exclamation mark', 'C:\\Hello!\\planner'],
-    ['a semicolon', 'C:\\a;b\\planner'], ['a backtick', 'C:\\a`b\\planner']]) {
+test('a project folder that cmd.exe cannot work from is named on Windows, where the build of the app and the Azure CLI run through it, and is no problem elsewhere', () => {
+  for (const [what, folder, said] of [['an ampersand', 'C:\\R&D\\planner', 'holds "&"'], ['a semicolon', 'C:\\a;b\\planner', 'holds ";"'], ['a caret', 'C:\\a^b\\planner', 'holds "^"'],
+    ['a network path', '\\\\server\\share\\planner', 'is on a network path'], ['the network path of WSL', '\\\\wsl$\\Ubuntu\\home\\me\\planner', 'is on a network path']]) {
     const found = projectFolderProblem(folder, 'win32');
     assert.ok(found, what);
+    assert.ok(found.problem.includes(said), `${what}: ${found.problem}`);
     assert.ok(found.problem.includes(folder), `${what}: the message shows the path`);
-    assert.match(found.fix, /Clone or copy the project to a folder whose path has none of & \^ % ! ; ` .*run again/);
+    assert.match(found.fix, /^On Windows the build of the app .*cmd\.exe.*Move the project folder .* to .*for example C:\\src\\ai-capacity-planner, then run again\.$/, what);
     for (const platform of ['linux', 'darwin']) assert.equal(projectFolderProblem(folder, platform), undefined, `${what} on ${platform}`);
   }
-  assert.match(projectFolderProblem('C:\\R&D\\planner', 'win32').problem, /holds "&"/);
-  for (const folder of ['C:\\src\\planner', 'C:\\Users\\Jérôme Dupont\\Documents (travail)\\planner', 'D:\\Données\\app', '\\\\server\\share\\app', 'C:\\Users\\a.b-c_d\\x']) {
+  // Measured with cmd.exe, started the way Node.js starts a command file, on the first lines of the command files that npm puts in node_modules\.bin: these come through.
+  for (const folder of ['C:\\src\\planner', 'C:\\Users\\Jérôme Dupont\\Documents (travail)\\planner', 'D:\\Données\\app', 'C:\\Users\\a.b-c_d\\x', 'C:\\100%\\planner', 'C:\\Hello!\\planner', 'C:\\a`b\\planner', '\\\\?\\C:\\src\\planner']) {
     assert.equal(projectFolderProblem(folder, 'win32'), undefined, folder);
   }
 });
 
-test('a run that builds the app is refused before anything is created when the project folder is one of those; a run that does not build it is not', () => {
+test('every run is refused before anything is created when the project folder is one of those, with or without the preflight; the options alone know nothing of the folder', async () => {
   const unsafe = { folder: 'C:\\R&D\\planner', platform: 'win32' };
-  const safe = { folder: 'C:\\src\\planner', platform: 'win32' };
-  const builds = ['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allow-all-models'];
-  assert.deepEqual(optionProblems(parseArgs(builds), 'all', safe), []);
-  for (const phase of ['all', 'rayfin']) {
-    const problems = optionProblems(parseArgs(builds), phase, unsafe);
-    assert.equal(problems.length, 1, phase);
-    assert.match(problems[0], /^The path of the project, "C:\\R&D\\planner", holds "&"\. .*Clone or copy the project to a folder whose path has none of /, phase);
-  }
-  for (const [what, args, phase] of [['--skip-rayfin', ['--subscription', SUB, '--skip-rayfin'], 'all'], ['--what-if', ['--subscription', SUB, '--what-if'], 'all'], ['step 1', ['--subscription', SUB], 'provision']]) {
-    assert.deepEqual(optionProblems(parseArgs(args, phase), phase, unsafe), [], what);
+  assert.deepEqual(folderProblems({ folder: 'C:\\src\\planner', platform: 'win32' }), []);
+  assert.deepEqual(folderProblems({ folder: 'C:\\R&D\\planner', platform: 'linux' }), []);
+  const problems = folderProblems(unsafe);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^The path of the project, "C:\\R&D\\planner", holds "&"\. On Windows the build of the app /);
+  const argv = ['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allow-all-models'];
+  assert.deepEqual(optionProblems(parseArgs(argv)), []);
+  for (const [what, args, phase] of [['both steps', argv, 'all'], ['--skip-preflight', [...argv, '--skip-preflight'], 'all'], ['step 1', ['--subscription', SUB], 'provision'], ['step 2', argv, 'rayfin'], ['--what-if', [...argv, '--what-if'], 'all']]) {
+    await assert.rejects(runDeployment(args, phase, unsafe), /^Error: The path of the project, "C:\\R&D\\planner", holds "&"/, what);
   }
 });
 

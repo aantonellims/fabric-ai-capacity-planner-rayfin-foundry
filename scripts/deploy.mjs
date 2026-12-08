@@ -180,12 +180,9 @@ export function openingLines(options, phase, { reused, build = readBuildInfo(roo
   ];
 }
 
-// What was wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM and builds the
-// app, from the folder of the project (`where` is for the tests).
-export function optionProblems(options, phase = 'all', where = {}) {
+// What is wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM.
+export function optionProblems(options, phase = 'all') {
   const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
-  const folder = deploysApp(options, phase) ? projectFolderProblem(where.folder ?? root, where.platform) : undefined;
-  if (folder) problems.push(`${folder.problem[0].toUpperCase()}${folder.problem.slice(1)}. ${folder.fix}`);
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) problems.push('--environment must be 3-20 lowercase letters or digits.');
   if (options.capacityId && options.capacityName) problems.push('Give --capacity-id or --capacity-name, not both.');
   const given = (value) => String(value ?? '').trim() !== '';
@@ -207,6 +204,13 @@ export function optionProblems(options, phase = 'all', where = {}) {
   if (options.workspaceId !== undefined && !GUID.test(options.workspaceId)) problems.push(`--workspace-id "${options.workspaceId}" is not a GUID.`);
   if (options.servicePrincipal !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}$/.test(options.servicePrincipal)) problems.push('--service-principal must start with a letter or digit, use only letters, digits, spaces, ".", "_" and "-", and be at most 120 characters.');
   return problems;
+}
+
+// What is wrong with the folder the project is in (Windows only: see projectFolderProblem), as one sentence, or nothing. Every step runs from that folder, so every run is checked,
+// before any cloud call and whether or not the preflight is skipped. `where` replaces the folder and the platform, for the tests.
+export function folderProblems(where = {}) {
+  const found = projectFolderProblem(where.folder ?? root, where.platform);
+  return found ? [`${found.problem[0].toUpperCase()}${found.problem.slice(1)}. ${found.fix}`] : [];
 }
 
 // ---------- 1. Azure ----------
@@ -575,13 +579,13 @@ export function applyPhase(options, phase) {
   return options;
 }
 
-// phase: "all" (deploy.mjs), "provision" (step 1, provision.mjs) or "rayfin" (step 2, deploy-rayfin.mjs).
-export async function runDeployment(argv, phase = 'all') {
+// phase: "all" (deploy.mjs), "provision" (step 1, provision.mjs) or "rayfin" (step 2, deploy-rayfin.mjs). `where` is for the tests: the folder and the platform that the folder is judged on.
+export async function runDeployment(argv, phase = 'all', where = {}) {
   const options = parseArgs(argv, phase);
   if (options.help || (phase !== 'rayfin' && !options.subscription)) { console.log(helpText(phase)); process.exitCode = options.help ? 0 : 1; return; }
   // A rerun that gives neither --allowed-models nor --allow-all-models keeps what its environment recorded: that is read (a local file, no call) before the options are judged.
   const reused = deploysApp(options, phase) && /^[a-z0-9]{3,20}$/.test(options.environment) ? applyRecordedAllowList(options, loadState(options.environment)) : undefined;
-  const problems = optionProblems(options, phase);
+  const problems = [...optionProblems(options, phase), ...folderProblems(where)];
   if (problems.length) throw new Error(problems.join('\n'));
   for (const line of openingLines(options, phase, { reused })) log(line);
   applyPhase(options, phase);

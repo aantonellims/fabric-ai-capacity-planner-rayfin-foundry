@@ -99,8 +99,8 @@ test('the guide lists, for every option, what it accepts, in the words the scrip
   for (const { flag, accepts } of ACCEPTED) assert.equal(rows.get(flag), accepts, `${flag}: the row of "What each option accepts" says what the scripts check`);
   assert.match(guide, /\*\*What reaches a shell\.\*\*/);
   assert.match(guide, /refuse any argument for those two that holds a double quote/);
-  assert.match(guide, /The folder of the project gets the same check on Windows when step 2 runs/);
-  assert.match(guide, /\| The preflight, or the start of step 2, says that the path of the project holds `&`/, 'and the troubleshooting says what to do about it');
+  assert.match(guide, /The folder of the project is checked the same way on Windows, in every run/);
+  assert.match(guide, /\| The preflight, or the start of a run, says that the path of the project holds `&`, `\^` or `;`, or is on a network path \|/, 'and the troubleshooting says what to do about it');
 });
 
 test('the README, the guides and the notebook say the same defaults as the scripts: the model, its quota, the environment, the region and the workspace', () => {

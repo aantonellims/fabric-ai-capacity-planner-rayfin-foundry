@@ -35,18 +35,33 @@ export function assertShellSafe(values) {
   }
 }
 
-// The folder of the project, where the build of the app runs from. On Windows the build goes through cmd.exe, and the command files that npm puts in node_modules\.bin read the name of
-// their own folder with a line that cmd.exe cuts at an ampersand and loses a caret in: it would fail when the Azure resources are already created. The same characters are refused
-// as in any value that reaches a shell. Returns { problem, fix }, or undefined when the folder is fine (always, where no shell runs the build).
+// The folder of the project, where the build of the app and the Azure CLI run from on Windows, through cmd.exe. Measured, with cmd.exe started the way Node.js starts a command file and
+// the first lines of the command files that npm puts in node_modules\.bin: an ampersand cuts the folder name where the file reads its own place, a caret is dropped from it, and a
+// semicolon splits the PATH entry that npm adds for node_modules\.bin; a percent sign, an exclamation mark, a backtick, spaces, parentheses and accents come through. And cmd.exe
+// cannot work in a network path (\\server\share, \\wsl$\...): it falls back to the Windows folder. Returns { problem, fix }, or undefined when the folder is fine (always, where no
+// shell runs the build). A device path (\\?\C:\...) is a local one.
+const BREAKS_CMD = /[&^;]/;
+const NETWORK_PATH = /^\\\\(?![?.]\\)/;
+const MOVE = 'Move the project folder (or copy it with its infra/.deployment folder, which holds the state of earlier runs)';
+
 export function projectFolderProblem(folder, platform = process.platform) {
   if (platform !== 'win32') return undefined;
-  const found = SHELL_UNSAFE.exec(String(folder));
-  if (!found) return undefined;
-  return {
-    problem: `the path of the project, "${String(folder).replace(/[\u0000-\u001f\u007f]/g, '?')}", holds ${describeChar(found[0])}`,
-    fix: 'On Windows the build of the app runs through cmd.exe, which reads that as more than text and cuts the path. Clone or copy the project to a folder whose path has none of & ^ % ! ; ` '
-      + '(for example C:\\src\\ai-capacity-planner), then run again.',
-  };
+  const text = String(folder);
+  const shownPath = text.replace(/[\u0000-\u001f\u007f]/g, '?');
+  const found = BREAKS_CMD.exec(text);
+  if (found) {
+    return {
+      problem: `the path of the project, "${shownPath}", holds "${found[0]}"`,
+      fix: `On Windows the build of the app runs through cmd.exe, which misreads a path with "&", "^" or ";". ${MOVE} to a path without them, for example C:\\src\\ai-capacity-planner, then run again.`,
+    };
+  }
+  if (NETWORK_PATH.test(text)) {
+    return {
+      problem: `the project is on a network path, "${shownPath}"`,
+      fix: `On Windows the build of the app and the Azure CLI run through cmd.exe, which cannot work from a network path (\\\\server\\share). ${MOVE} to a local drive, for example C:\\src\\ai-capacity-planner, then run again.`,
+    };
+  }
+  return undefined;
 }
 
 const LINE = /^[^\u0000-\u001f\u007f]*$/;

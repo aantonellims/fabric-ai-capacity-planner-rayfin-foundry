@@ -256,8 +256,8 @@ export async function runPreflight(options, deps = {}) {
     return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, NODE_HELP);
   });
 
-  // A line only when there is something to say: the build of the app runs through cmd.exe on Windows, and some folder names break it (see projectFolderProblem).
-  const folderProblem = phases.rayfin ? projectFolderProblem(deps.projectDir ?? root, deps.platform) : undefined;
+  // A line only when there is something to say: every step runs from the project folder through cmd.exe on Windows, and some folders break that (see projectFolderProblem).
+  const folderProblem = projectFolderProblem(deps.projectDir ?? root, deps.platform);
   if (folderProblem) checks.push(check('folder', 'Project folder', 'fail', folderProblem.problem, folderProblem.fix));
 
   let account;

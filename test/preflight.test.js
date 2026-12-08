@@ -260,7 +260,7 @@ test('a resource group and a Foundry name that were chosen are checked, and only
 
 test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {
   const recorded = await runPreflight(parseArgs(['--subscription', SUB]), {
-    run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true,
+    run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true, platform: 'linux',
     state: { azure: { modelDeploymentName: DEFAULT_MODEL, modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
   });
   assert.match(recorded.checks.find((entry) => entry.id === 'quota').detail, /already deployed/);
@@ -344,7 +344,7 @@ test('a what-if checks Azure only, and each step checks what it needs', async ()
   const whatIf = await preflight(['--what-if']);
   assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
   const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
-    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW,
+    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, platform: 'linux',
   });
   assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
@@ -390,19 +390,20 @@ test('a Node.js below the floors is refused with how to get one on Windows, macO
   assert.equal(statusOf(await preflight([], { nodeVersion: '20.19.0' })).node, 'ok');
 });
 
-test('a project folder that Windows would misread stops a run that builds the app, as a failing check; it says nothing elsewhere, or when the app is not built', async () => {
+test('a project folder that cmd.exe cannot work from stops the run as a failing check on Windows, whichever steps run; it says nothing elsewhere or for a good folder', async () => {
   const unsafe = { platform: 'win32', projectDir: 'C:\\R&D\\planner' };
   const refused = await preflight([], unsafe);
   const folder = refused.checks.find((entry) => entry.id === 'folder');
   assert.equal(folder.status, 'fail');
   assert.equal(folder.label, 'Project folder');
   assert.equal(folder.detail, 'the path of the project, "C:\\R&D\\planner", holds "&"');
-  assert.match(folder.fix, /^On Windows the build of the app runs through cmd\.exe.*Clone or copy the project to a folder whose path has none of /);
+  assert.match(folder.fix, /^On Windows the build of the app runs through cmd\.exe.*then run again\.$/);
   assert.equal(refused.ok, false);
   assert.match(formatChecks(refused.checks), /\[FAIL\] Project folder +the path of the project/);
-  for (const [what, args, deps] of [['Linux', [], { platform: 'linux', projectDir: unsafe.projectDir }], ['step 1 only', ['--skip-rayfin'], unsafe], ['--what-if', ['--what-if'], unsafe],
-    ['a safe folder', [], { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
-    assert.equal(statusOf(await preflight(args, deps)).folder, undefined, what);
+  assert.match((await preflight([], { platform: 'win32', projectDir: '\\\\server\\share\\planner' })).checks.find((entry) => entry.id === 'folder').detail, /the project is on a network path/);
+  assert.equal(statusOf(await preflight(['--skip-rayfin'], unsafe)).folder, 'fail', 'step 1 runs the Azure CLI from the folder too');
+  for (const [what, deps] of [['Linux', { platform: 'linux', projectDir: unsafe.projectDir }], ['a good folder', { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
+    assert.equal(statusOf(await preflight([], deps)).folder, undefined, what);
   }
 });
 
