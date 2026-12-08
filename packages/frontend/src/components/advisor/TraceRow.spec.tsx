@@ -31,6 +31,26 @@ describe('traceLabel', () => {
     expect(traceLabel({ origin: 'app', name })).toBe(label);
   });
 
+  it('says so when a proposal changed nothing: the plan already had it, which is neither a change nor a failure', () => {
+    const unchanged = '{"decision":"unchanged","detail":"The plan already has these values."}';
+    expect(traceLabel({ origin: 'app', name: 'propose_scenario_patch', resultPreview: unchanged })).toBe('Proposed a change: no change needed');
+    // The preview of a long result is cut: the decision comes first, so it still shows.
+    expect(traceLabel({ origin: 'app', name: 'propose_scenario_patch', resultPreview: `${unchanged.slice(0, 40)}…` })).toBe('Proposed a change: no change needed');
+  });
+
+  it.each([
+    '{"decision":"applied","detail":"Daily active users: 200 → 500"}',
+    '{"decision":"rejected","detail":"The admin did not apply this change."}',
+    '{"decision":"invalid","detail":"No capacity load has been read yet."}',
+    undefined,
+  ])('keeps the plain label for a proposal that ended another way (%s)', (resultPreview) => {
+    expect(traceLabel({ origin: 'app', name: 'propose_scenario_patch', resultPreview })).toBe('Proposed a change');
+  });
+
+  it('does not rename another tool because its result says "unchanged"', () => {
+    expect(traceLabel({ origin: 'app', name: 'run_forecast', resultPreview: '{"decision":"unchanged"}' })).toBe('Ran the forecast');
+  });
+
   it('names the skill the harness loaded', () => {
     expect(traceLabel({ origin: 'harness', name: 'skill', argsJson: '{"name":"fabric-ai-cu-forecast"}' })).toBe(
       'Loaded the fabric-ai-cu-forecast guidance'
@@ -84,6 +104,17 @@ describe('TraceRow', () => {
   it('flags a failure', () => {
     render(<TraceRow entry={entry({ status: 'failed', resultPreview: '{"ok":false,"error":"x"}' })} />);
     expect(screen.getByText('Failed')).toBeInTheDocument();
+  });
+
+  it('does not flag a proposal that changed nothing: it is done, and the row says there was nothing to change', () => {
+    render(
+      <TraceRow
+        entry={entry({ name: 'propose_scenario_patch', status: 'done', resultPreview: '{"decision":"unchanged","detail":"The plan already has these values."}' })}
+      />
+    );
+    expect(screen.getByText('Proposed a change: no change needed')).toBeInTheDocument();
+    expect(screen.queryByText('Failed')).toBeNull();
+    expect(screen.getByText('Done')).toHaveClass('sr-only');
   });
 
   it('flags a call the app denied and says why', () => {

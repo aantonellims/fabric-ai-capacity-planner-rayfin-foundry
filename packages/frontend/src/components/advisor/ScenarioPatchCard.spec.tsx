@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PatchCardData } from '@/hooks/use-advisor';
@@ -6,10 +6,10 @@ import type { PatchCardData } from '@/hooks/use-advisor';
 import { ScenarioPatchCard } from './ScenarioPatchCard';
 
 const card = (overrides: Partial<PatchCardData> = {}): PatchCardData => ({
-  title: 'Heavier questions',
+  title: 'Costlier queries',
   rationale: 'The model has many measures and bidirectional filters.',
   evidenceLevel: 'L1',
-  changes: ['Cost per question: Typical → Heavy', 'DAX queries per question: 3 → 5'],
+  changes: ['Cost of a query: 4 → 6 CU-s', 'DAX queries per question: 3 → 5'],
   status: 'pending',
   ...overrides,
 });
@@ -17,11 +17,11 @@ const card = (overrides: Partial<PatchCardData> = {}): PatchCardData => ({
 describe('ScenarioPatchCard', () => {
   it('shows what is proposed, why, how sure the advisor is, and what changes', () => {
     render(<ScenarioPatchCard card={card()} onDecide={() => undefined} />);
-    const section = screen.getByRole('region', { name: 'Proposed change: Heavier questions' });
-    expect(section).toHaveTextContent('Heavier questions');
+    const section = screen.getByRole('region', { name: 'Proposed change: Costlier queries' });
+    expect(section).toHaveTextContent('Costlier queries');
     expect(section).toHaveTextContent('The model has many measures and bidirectional filters.');
     expect(section).toHaveTextContent('L1 · Model profile');
-    expect(screen.getByRole('list', { name: 'What changes' })).toHaveTextContent('Cost per question: Typical → Heavy');
+    expect(screen.getByRole('list', { name: 'What changes' })).toHaveTextContent('Cost of a query: 4 → 6 CU-s');
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
     expect(section).toHaveTextContent('Nothing changes until you apply it.');
   });
@@ -59,6 +59,35 @@ describe('ScenarioPatchCard', () => {
     render(<ScenarioPatchCard card={card({ status: 'failed', detail: 'The plan has no workload to change.' })} onDecide={() => undefined} />);
     expect(screen.getByText('Not applied')).toBeInTheDocument();
     expect(screen.getByText('Could not apply: The plan has no workload to change.')).toBeInTheDocument();
+  });
+
+  describe('a patch that changes nothing', () => {
+    const none = card({ status: 'unchanged', changes: [] });
+
+    it('is a neutral "No change needed" card, not a failure: what was proposed and why nothing changes', () => {
+      render(<ScenarioPatchCard card={none} onDecide={() => undefined} />);
+      const section = screen.getByRole('region', { name: 'Proposed change: Costlier queries' });
+      const badge = within(section).getByText('No change needed');
+      expect(badge).toHaveClass('bg-muted');
+      expect(badge).not.toHaveClass('text-destructive');
+      expect(section).toHaveTextContent('Costlier queries');
+      expect(section).toHaveTextContent('The model has many measures and bidirectional filters.');
+      expect(section).toHaveTextContent('No change needed. The plan already has what this asks for, so nothing was changed.');
+      expect(screen.queryByText('Not applied')).toBeNull();
+      expect(screen.queryByText(/Could not apply/)).toBeNull();
+      expect(screen.queryByText('The plan was not changed.')).toBeNull();
+    });
+
+    it('lists no changes and offers nothing to apply or skip', () => {
+      render(<ScenarioPatchCard card={none} onDecide={() => undefined} />);
+      expect(screen.queryByRole('list', { name: 'What changes' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^(Apply|Skip)$/ })).toBeNull();
+    });
+
+    it('does not take the keyboard: nothing waits for a decision', () => {
+      render(<ScenarioPatchCard card={none} onDecide={() => undefined} />);
+      expect(screen.getByRole('region', { name: /Proposed change/ })).not.toHaveFocus();
+    });
   });
 
   it('keeps long text inside the card', () => {

@@ -275,6 +275,25 @@ describe('useAdvisor', () => {
       await waitFor(() => expect(t.advisor().busy).toBe(false));
       expect(t.applied[0].skuChanged).toBe(true);
     });
+
+    it('shows a proposal that changes nothing as a neutral "no change needed" card, without a failure in the trace, the cards or the answer to the agent', async () => {
+      const same = { title: 'Same users', rationale: 'The plan already says 200.', evidenceLevel: 'L0', workload: { dailyActiveUsers: 200 } };
+      const t = setup([{ events: [fn('c1', 'propose_scenario_patch', same)] }, { events: [say('The plan already has that.')] }]);
+      t.send('Set 200 users');
+      await waitFor(() => expect(t.advisor().busy).toBe(false));
+
+      // Nothing waited for the admin, and nothing was applied.
+      expect(t.advisor().pending).toBeNull();
+      expect(t.applied).toEqual([]);
+      const { messages } = t.advisor();
+      expect(messages.find((m) => m.kind === 'patch')).toMatchObject({
+        card: { title: 'Same users', rationale: 'The plan already says 200.', status: 'unchanged', changes: [] },
+      });
+      expect(messages.find((m) => m.kind === 'trace')).toMatchObject({ entry: { name: 'propose_scenario_patch', status: 'done' } });
+      // No failed row, no failed card, no notice, anywhere in the list.
+      expect(messages.filter((m) => (m.kind === 'trace' && m.entry.status === 'failed') || (m.kind === 'patch' && m.card.status === 'failed') || m.kind === 'notice')).toEqual([]);
+      expect(JSON.parse(t.requests[1].items[0].output ?? '')).toMatchObject({ decision: 'unchanged' });
+    });
   });
 
   it('shows the profile and the outline of an inspected model and the capacity load that was read', async () => {
@@ -778,7 +797,8 @@ describe('useAdvisor', () => {
           act(() => {
             outcome = t.advisor().applyProbeCosts(costs);
           });
-          expect(outcome).toEqual({ ok: false, message: 'The patch changes nothing.' });
+          expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
+          expect(t.applied).toHaveLength(1);
         });
       });
     });

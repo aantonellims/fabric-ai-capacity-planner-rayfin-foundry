@@ -30,7 +30,9 @@ export interface PatchContext {
 }
 
 export type PatchResult =
-  | { ok: true; scenario: Scenario; changes: string[] }
+  | { ok: true; unchanged: false; scenario: Scenario; changes: string[] }
+  /** The plan already has what the patch asks for: nothing to apply and nothing wrong. The plan comes back as it was. */
+  | { ok: true; unchanged: true; scenario: Scenario; changes: [] }
   | { ok: false; reason: string };
 
 interface Failure {
@@ -494,7 +496,7 @@ export function applyScenarioPatch(
     changes.push(...step.changes);
   }
 
-  if (changes.length === 0) return fail('The patch changes nothing.');
+  if (changes.length === 0) return { ok: true, unchanged: true, scenario, changes: [] };
 
   const next: Scenario = {
     ...scenario,
@@ -509,5 +511,5 @@ export function applyScenarioPatch(
   const introduced = scenarioIssues(next).filter((issue) => !existing.has(issue));
   if (introduced.length > 0) return fail(introduced.join(' '));
 
-  return { ok: true, scenario: next, changes };
+  return { ok: true, unchanged: false, scenario: next, changes };
 }
