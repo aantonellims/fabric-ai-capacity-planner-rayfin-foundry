@@ -216,16 +216,15 @@ export function summarizeExecution(part: string): string {
 }
 
 /**
- * The answers of an ExecuteQuery, as they go back: the rows only of the queries that are metadata reads of the app, and
- * only when the browser did not ask for a summary; the others are summarized, whatever the browser said. A call that
- * mixes both is answered query by query when the answers are known to come one for each query, in order; otherwise
- * every answer is summarized, because the rows of a query must never be taken for the answer of a metadata read.
+ * The answers of an ExecuteQuery, as they go back: the rows only when every query of the call is one of the metadata
+ * reads of the app and the browser did not ask for a summary. One query that is not, makes every answer of the call a
+ * summary: the content items of an answer are not known to come one for each query, in order (the engine adds its
+ * suggestions, an item can be empty), so the answer of a query that reads the data must never be taken for the answer of
+ * a metadata read. The app never mixes the two in one call.
  */
-function answersOf(queries: readonly string[], parts: string[], oneEach: boolean, summaryOnly: boolean): string[] {
-  const rows = queries.map((query) => !summaryOnly && isMetadataOnlyDax(query));
-  if (rows.every(Boolean)) return parts;
-  if (oneEach && parts.length === queries.length) return parts.map((part, index) => (rows[index] ? part : summarizeExecution(part)));
-  return parts.map(summarizeExecution);
+function answersOf(queries: readonly string[], parts: string[], summaryOnly: boolean): string[] {
+  const readable = !summaryOnly && queries.every((query) => isMetadataOnlyDax(query));
+  return readable ? parts : parts.map(summarizeExecution);
 }
 
 /** Keeps only the allowed models of a DiscoverArtifacts answer. Null when the answer cannot be read. */
@@ -359,13 +358,12 @@ export async function callFabricIq(
 
     const parsed = parseRpc(called.body);
     if (parsed.error) return fail('tool_error', (parsed.error.message ?? 'Fabric IQ reported an error.').slice(0, 300));
-    const items = (parsed.result?.content ?? []).map((part) => (typeof part.text === 'string' ? part.text : ''));
-    let parts = items.filter((part) => part.length > 0);
+    let parts = (parsed.result?.content ?? [])
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .filter((part) => part.length > 0);
     if (parsed.result?.isError) return fail('tool_error', parts.join('\n').slice(0, 300) || 'The tool reported an error.');
 
-    if (tool === 'ExecuteQuery') {
-      parts = answersOf(args.daxQueries as string[], parts, parts.length === items.length, request.summaryOnly === true);
-    }
+    if (tool === 'ExecuteQuery') parts = answersOf(args.daxQueries as string[], parts, request.summaryOnly === true);
     if (tool === 'DiscoverArtifacts' && policy.allowedArtifactIds !== null) {
       const allowed = policy.allowedArtifactIds;
       const filtered = parts.map((part) => filterDiscovered(part, allowed));

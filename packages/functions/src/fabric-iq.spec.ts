@@ -204,6 +204,7 @@ describe('what an ExecuteQuery gives back', () => {
       semanticModel: { Name: 'Model' },
     });
   const ROWS = answer([1, 'EMEA'], [2, 'APAC']);
+  const COUNT = JSON.stringify({ executionResult: { tables: [{ columns: [{ name: 'tables', type: 'Int64' }], rows: [[6]] }] }, semanticModel: { Name: 'Model' } });
   const SUMMARY = { rows: 2, columns: ['Sales', 'Region'] };
   const reply = (...texts: string[]) =>
     vi
@@ -231,28 +232,30 @@ describe('what an ExecuteQuery gives back', () => {
     expect(JSON.parse(narrowed.text)).toEqual(SUMMARY);
   });
 
-  it('summarizes only the queries that read the data when a call has both, in either order', async () => {
-    const first = await execute(reply(ROWS, ROWS), [META, DATA]);
-    expect(lines(first.text)[0]).toBe(ROWS);
-    expect(JSON.parse(lines(first.text)[1])).toEqual(SUMMARY);
-
-    const second = await execute(reply(ROWS, ROWS), [DATA, META]);
-    expect(JSON.parse(lines(second.text)[0])).toEqual(SUMMARY);
-    expect(lines(second.text)[1]).toBe(ROWS);
+  it('summarizes every answer of a call that has a query that reads the data, whatever the order of the answers', async () => {
+    for (const queries of [[META, DATA], [DATA, META]]) {
+      for (const texts of [[COUNT, ROWS], [ROWS, COUNT]]) {
+        const out = await execute(reply(...texts), queries);
+        expect(out.ok).toBe(true);
+        expect(out.text).not.toContain('EMEA');
+        expect(lines(out.text).map((line) => Object.keys(JSON.parse(line)))).toEqual([['rows', 'columns'], ['rows', 'columns']]);
+      }
+    }
   });
 
-  it('summarizes every answer when they cannot be matched to the queries one by one', async () => {
-    // An extra part (the engine adds suggestions), a part that is empty, and fewer parts than queries.
-    for (const texts of [[ROWS, ROWS, 'Additional parser detected potential issues: [1] x'], ['', ROWS], [ROWS]]) {
+  it('never takes the answer of a query that reads the data for the answer of a metadata read', async () => {
+    // The engine adds a part (its suggestions) or leaves one out, so the parts are not one for each query, in order.
+    const SUGGESTION = 'Additional parser detected potential issues: [1] Query (1, 10) Name could not be resolved';
+    for (const texts of [[ROWS, SUGGESTION], [SUGGESTION, ROWS], [ROWS, COUNT, SUGGESTION], ['', ROWS], [ROWS]]) {
       const out = await execute(reply(...texts), [META, DATA]);
       expect(out.ok).toBe(true);
       expect(out.text, JSON.stringify(texts)).not.toContain('EMEA');
     }
   });
 
-  it('keeps the error of a query that failed, next to the answer of the one that ran', async () => {
+  it('keeps the error of a query that failed, next to the summary of the one that ran', async () => {
     const out = await execute(reply('DAX query syntax error: Query (1, 10) failed.', ROWS), [DATA, META]);
-    expect(lines(out.text)).toEqual(['DAX query syntax error: Query (1, 10) failed.', ROWS]);
+    expect(lines(out.text)).toEqual(['DAX query syntax error: Query (1, 10) failed.', JSON.stringify(SUMMARY)]);
   });
 });
 
