@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
+import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS } from '../scripts/lib/model.mjs';
 import { TENANT_SETTINGS } from '../scripts/lib/tenant-settings.mjs';
 import {
   NODE_FLOORS, NODE_HELP, atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes,
@@ -540,7 +540,15 @@ test('a what-if checks Azure only, and each step checks what it needs', async ()
 test('the model of a run is said when it is not validated or retires soon, and a model outside the list is a failure of its own', () => {
   const at = (day) => Date.parse(`${day}T00:00:00Z`);
   assert.deepEqual(modelNotes('gpt-6.1-terra', at('2026-12-08')), [], 'the validated default, far from its retirement, has nothing to say');
-  const pending = modelNotes('gpt-6.1-sol', at('2026-12-08'));
+  assert.deepEqual(modelNotes('gpt-6.1-sol', at('2026-12-08')), [], 'the other validated model has nothing to say either');
+  // A listed model whose evals have not been run is a warning that says what was validated instead.
+  MODELS['gpt-6.1-sol'].validated = false;
+  let pending;
+  try {
+    pending = modelNotes('gpt-6.1-sol', at('2026-12-08'));
+  } finally {
+    MODELS['gpt-6.1-sol'].validated = true;
+  }
   assert.deepEqual(pending.map((entry) => [entry.id, entry.status]), [['model', 'warn']]);
   assert.match(pending[0].detail, /^gpt-6\.1-sol: its validation is pending, the evals of this repository were run on gpt-6\.1-terra, not on it$/);
   assert.match(pending[0].fix, /Use --model gpt-6\.1-terra \(notebook: model = "gpt-6\.1-terra"\) for the behavior that was validated/);
@@ -553,7 +561,7 @@ test('the model of a run is said when it is not validated or retires soon, and a
   assert.equal(modelNotes('gpt-6.1-terra', at('2027-11-02'))[0].detail, 'gpt-6.1-terra was retired on 2027-10-26: Azure no longer serves it');
   const outside = modelNotes('gpt-5.5');
   assert.deepEqual(outside.map((entry) => [entry.id, entry.status]), [['model', 'fail']]);
-  assert.match(outside[0].fix, /The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
+  assert.match(outside[0].fix, /The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validated, retires 2028-03-11\)/);
 });
 
 test('a Node.js below the floors is refused with how to get one on Windows, macOS and Linux, and each line of the message is kept under its arrow', async () => {
@@ -691,7 +699,7 @@ test('quota that falls short is looked at in the other regions and for the other
     uksouth: exhausted(DEFAULT_MODEL), francecentral: exhausted(DEFAULT_MODEL),
   }) });
   const ways = withWays.checks.find((entry) => entry.id === 'quota').fix;
-  assert.match(ways, /gpt-6\.1-sol has 700 free in swedencentral: use --model gpt-6\.1-sol \(notebook: model = "gpt-6\.1-sol"\)\. Its validation is pending/);
+  assert.match(ways, /gpt-6\.1-sol has 700 free in swedencentral: use --model gpt-6\.1-sol \(notebook: model = "gpt-6\.1-sol"\)\. It is validated\./);
   assert.match(ways, /gpt-6\.1-terra has free quota in westus3 \(900\): use --location <region> \(notebook: location = "<region>"\)/);
   assert.match(ways, /Or ask for more quota in the Azure portal \(Quotas\)\.$/);
 

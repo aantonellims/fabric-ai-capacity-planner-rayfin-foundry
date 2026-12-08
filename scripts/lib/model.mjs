@@ -6,17 +6,17 @@ export const DEFAULT_MODEL = 'gpt-6.1-terra';
 
 // The models a deployment can use, by name. `version` is what Azure deploys when --model-version is not given. `validated` says that the evals of agent/scripts/eval.mjs were run on it: the
 // Advisor's behavior is only shown on a validated model, and the checks say so for another. `retires` is the date after which Azure no longer serves that version (calls then answer
-// 410 Gone: docs/deployment.md#model-retirement); a model whose date is not known here has none. gpt-6.1-sol is listed so that it can be chosen while its validation is pending: its
-// flag is set to true once the evals have been run on it.
+// 410 Gone: docs/deployment.md#model-retirement), from the Models API (GET .../locations/<region>/models, `deprecation.inference`, read on 8 December 2026); a model whose date is not known here has none.
+// Both models passed the 33 evals on 8 December 2026 (docs/deployment.md#model-and-quota has the runs).
 export const MODELS = {
   'gpt-6.1-terra': { version: '2026-10-26', validated: true, retires: '2027-10-26' },
-  'gpt-6.1-sol': { version: '2026-09-29', validated: false },
+  'gpt-6.1-sol': { version: '2026-09-29', validated: true, retires: '2028-03-11' },
 };
 export const MODEL_VERSIONS = Object.fromEntries(Object.entries(MODELS).map(([name, { version }]) => [name, version]));
 
 export const isListedModel = (model) => Object.hasOwn(MODELS, String(model));
 
-// "gpt-6.1-terra (validated, retires 2027-10-26)", "gpt-6.1-sol (validation pending)".
+// "gpt-6.1-terra (validated, retires 2027-10-26)", and "validation pending" for a listed model whose evals have not been run.
 export const describeModel = (name) => {
   const { validated, retires } = MODELS[name];
   return `${name} (${validated ? 'validated' : 'validation pending'}${retires ? `, retires ${retires}` : ''})`;
@@ -25,7 +25,7 @@ export const modelList = () => Object.keys(MODELS).map(describeModel).join(', ')
 
 // What stops a run whose --model is not one of the list, before anything is created.
 export const unlistedModelProblem = (model) => `--model "${model}" is not a model this project deploys. The models are: ${modelList()}. `
-  + 'The Advisor was only evaluated on the validated one. To run another model, deploy it in your own Foundry project, publish the agent there (agent/README.md) and give --foundry-endpoint <url>.';
+  + 'The Advisor was only evaluated on the validated ones. To run another model, deploy it in your own Foundry project, publish the agent there (agent/README.md) and give --foundry-endpoint <url>.';
 
 // How near a model's retirement is: { date, daysLeft } (negative once it is retired), or undefined when no date is known for it.
 export function retirementOf(model, now = Date.now()) {
@@ -42,11 +42,12 @@ export const HARNESS_RAN = ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-
 
 // What to tell a person whose agent was refused by the harness.
 export const harnessAdvice = () => `The preview harness does not run every model: ${HARNESS_REFUSED.join(' and ')} were refused this way on 23 November 2026, while the models of this project (${Object.keys(MODELS).join(', ')}) answered. `
-  + `Run step 1 again with --model ${DEFAULT_MODEL} (the default, and the one that was validated).`;
+  +   `Run step 1 again with --model ${DEFAULT_MODEL} (the default).`;
 
 // Thousand tokens per minute. The managed harness sends the whole conversation (instructions, three Skills, nine tool schemas) on every round: measured on gpt-6.1-terra
-// (the 27 evals, 142 rounds), 25K input tokens a round at the median, a round every 5 seconds, so one running conversation uses about 280K a minute (60K to 420K).
-// 200 therefore serves one conversation at a time (four of the five heaviest that were tried reached the model, and none of the four was turned away), and the harness does not repeat a call that the deployment
+// (the 33 evals of 8 December 2026, 158 rounds), 25.7K input tokens a round at the median, a round every 8 seconds, so one running conversation uses about 190K a minute (the middle half 100K to 250K,
+// one in ten above 340K); on gpt-6.1-sol the rounds are faster (5 seconds at the median) and a running conversation uses about 350K a minute.
+// 200 therefore serves one conversation at a time (two conversations at once on 200 were turned away in 2 of 33 cases, and passed when run alone), and the harness does not repeat a call that the deployment
 // turns away: the Advisor shows "rate limit exceeded" and the admin asks again. 600 is what several conversations need at the same moment. The minimum is the one-at-a-time case.
 export const DEFAULT_CAPACITY = 600;
 export const MIN_CAPACITY = 200;

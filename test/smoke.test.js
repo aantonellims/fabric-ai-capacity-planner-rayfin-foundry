@@ -87,7 +87,7 @@ const fabricStub = ({ capacityState = 'Active', item = { status: 200, json: { di
   if (route === `/workspaces/${WS}/items/${ITEM}`) return item;
   return { status: 404, json: {} };
 };
-const fetchStub = ({ agentAnswer = { status: 200, json: async () => published() }, site = { status: 200 } } = {}) => async (url) => (String(url).startsWith(ENDPOINT) ? agentAnswer : site);
+const fetchStub = ({ agentAnswer = { status: 200, json: async () => published() }, site = { status: 200 } } = {}) => async (url) => (String(url).startsWith(ENDPOINT) ? { text: async () => JSON.stringify(await agentAnswer.json()), ...agentAnswer } : site);
 const secretsOutput = (names) => ({ status: 0, stdout: JSON.stringify({ secrets: names.map((name) => ({ name })) }) });
 // What the deployed functions answer, by name; a test changes one of them.
 const SOURCE = { version: '1.0.0', commit: 'abc1234', commitKnown: true, commitFromGit: false };
@@ -256,6 +256,63 @@ test('what is wrong is reported check by check: a stale agent, a paused capacity
   assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, noItem.deps)).fabric, 'fail');
 });
 
+// D-030: a Foundry project whose name was used before answers on and off as the earlier project did (404 "Project not found", 404 "Subdomain does not map to a resource.", 409 "The project
+// workspace identity changed ..."), also after a success. Both Foundry calls of the check wait for it, for six minutes in all, and then say what to do.
+const staleProject = { status: 404, json: async () => ({ error: { code: 'NotFound', message: 'Project not found' } }) };
+const inTurn = (...answers) => {
+  const rest = [...answers];
+  return async (url) => {
+    if (!String(url).startsWith(ENDPOINT)) return { status: 200 };
+    const answer = rest.length > 1 ? rest.shift() : rest[0];
+    return { text: async () => JSON.stringify(await answer.json()), ...answer };
+  };
+};
+
+test('an agent read that the Foundry service answers as it does for a project of the same name deleted earlier is waited for, six minutes in all, and then reported as that, not as a missing agent (D-030)', async () => {
+  const said = [];
+  const { deps, slept } = depsFor({ fetch: inTurn(staleProject), say: (line) => said.push(line), agentAnswers: async () => { throw new Error('an agent that cannot be read is not asked'); } });
+  const result = await runSmoke({ environment: 'cuplanner' }, deps);
+  const entry = result.checks.find((item) => item.id === 'agent');
+  assert.equal(entry.status, 'fail');
+  assert.match(entry.detail, /^The Microsoft Foundry service still holds data of an earlier project with this name \(environment "cuplanner", account aif-x, project .+\)/);
+  assert.match(entry.detail, /Use another --environment name \(for example cuplanner2\).*Nothing was deleted\./);
+  assert.doesNotMatch(entry.detail, /no agent called/);
+  assert.deepEqual(slept, Array(18).fill(20_000), 'eighteen waits of twenty seconds are six minutes');
+  assert.equal(said.length, 18);
+  assert.equal(result.checks.some((item) => item.id === 'agent-answers'), false, 'an agent that cannot be read is not asked');
+});
+
+test('the endpoint flaps, so the agent read waits for each such answer and goes on with the first real one, and the answers check gets what is left of the same six minutes (D-030)', async () => {
+  let seen;
+  const { deps, slept } = depsFor({
+    fetch: inTurn(staleProject, { status: 409, json: async () => ({ error: { code: 'conflict', message: 'The project workspace identity changed during version creation. Read the current agent and retry.' } }) }, { status: 200, json: async () => published() }),
+    say: () => {}, agentAnswers: async (options) => { seen = options.budget.leftMs; return { ok: true, seconds: 3 }; },
+  });
+  const result = await runSmoke({ environment: 'cuplanner' }, deps);
+  assert.equal(idsOf(result)['agent'], 'ok');
+  assert.deepEqual(slept, [20_000, 20_000]);
+  assert.equal(seen, 6 * 60_000 - 40_000);
+});
+
+test('every other 404 of the agent read is still an answer at once, whatever words are around it (D-030)', async () => {
+  for (const message of ['Agent not found', 'The agent cu-planner-advisor does not exist in this project', 'Skill not found']) {
+    const { deps, slept } = depsFor({ fetch: inTurn({ status: 404, json: async () => ({ error: { code: 'NotFound', message } }) }) });
+    const entry = (await runSmoke({ environment: 'cuplanner' }, deps)).checks.find((item) => item.id === 'agent');
+    assert.match(entry.detail, /no agent called cu-planner-advisor/, message);
+    assert.deepEqual(slept, [], message);
+  }
+});
+
+test('an advisor that cannot be asked because the project holds an earlier one is a failure with the same message, not a warning that says to run it again (D-030)', async () => {
+  const { deps } = depsFor({ agentAnswers: async () => ({ ok: false, kind: 'stale', detail: 'HTTP 409 (The project workspace identity changed during version creation. Read the current agent and retry.)' }) });
+  const result = await runSmoke({ environment: 'cuplanner' }, deps);
+  const entry = result.checks.find((item) => item.id === 'agent-answers');
+  assert.equal(entry.status, 'fail');
+  assert.match(entry.detail, /still holds data of an earlier project with this name \(environment "cuplanner", account aif-x.*another --environment name/);
+  assert.match(entry.detail, /The last answer of the service: HTTP 409 \(The project workspace identity changed/);
+  assert.equal(result.ok, false);
+});
+
 test('a new address that does not answer yet is a warning and an old one a failure, and only a server error or no answer is asked again', async () => {
   const young = () => depsFor({ state: stateOf((state) => { state.rayfin.deployedAt = new Date().toISOString(); return state; }) });
   const sleepsOf = async (site, build = young) => {
@@ -301,7 +358,7 @@ test('the first read of the agent is asked again when the network drops it, and 
     if (!String(url).startsWith(ENDPOINT)) return { status: 200 };
     reads += 1;
     if (reads < 3) throw dropped('ECONNRESET');
-    return { status: 200, json: async () => published() };
+    return { status: 200, text: async () => JSON.stringify(published()) };
   };
   const recovering = depsFor({ fetch: flaky });
   assert.equal(idsOf(await runSmoke({ environment: 'cuplanner' }, recovering.deps)).agent, 'ok');

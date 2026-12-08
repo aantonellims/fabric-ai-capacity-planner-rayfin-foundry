@@ -47,7 +47,7 @@ The app is meant for the capacity administrator who deploys it. **A person who i
 | ☐ | They can open the app | A Fabric account, and the right to run the app item (*Run and interact*); a Fabric (Free) licence may not be enough on a small capacity ([Permissions](deployment.md#permissions)) |
 | ☐ | They can read FUAM | **Read and Build** on `FUAM_Core_SM` and a valid data-source credential on it. Without Build the connector refuses their queries |
 | ☐ | They can plan on a model | Read access to the model. The app's functions run as the owner, so the Advisor reads the allowed models for everyone who can open the app |
-| ☐ | They cannot call the functions without signing in | An anonymous request to a function answers HTTP 401 (it did in the lab: seven functions, a bogus bearer and the token exchange) |
+| ☐ | They cannot call the functions without signing in | An anonymous request to a function answers HTTP 401 (it did in the tenant tested: seven functions, a bogus bearer and the token exchange) |
 
 ## 5. Row-level security, if your models use it
 

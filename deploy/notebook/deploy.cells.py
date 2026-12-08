@@ -65,7 +65,7 @@
 #
 # **Which model the Advisor runs on**
 #
-# `model` is `gpt-6.1-terra` (the default: the evals of this repository were run on it) or `gpt-6.1-sol` (its validation is pending). Any other model is refused: to run one, deploy it in your own Foundry
+# `model` is `gpt-6.1-terra` (the default) or `gpt-6.1-sol`: the evals of this repository passed on both. Any other model is refused: to run one, deploy it in your own Foundry
 # project, publish the agent there and set `foundry_endpoint`. `model_version` stays blank unless you want another version of that model. The guide says when each model retires and what to do then.
 #
 # **Security**
@@ -100,7 +100,7 @@ github_token_secret = ""        # a private repository without a zip: the Azure 
 # ---- What is deployed, and where ----------------------------------------------------------------------------------------------------------
 environment = "cuplanner"       # 3 to 20 lowercase letters or digits; every name the deployment creates starts from it
 location = "swedencentral"      # Azure region of the Foundry resources
-model = "gpt-6.1-terra"         # the model of the Foundry deployment: "gpt-6.1-terra" (validated) or "gpt-6.1-sol" (validation pending); the guide says which and when each retires. Blank: gpt-6.1-terra
+model = "gpt-6.1-terra"         # the model of the Foundry deployment: "gpt-6.1-terra" or "gpt-6.1-sol" (both validated); the guide says when each retires. Blank: gpt-6.1-terra
 model_version = ""              # blank: the version this project deploys for that model; set it only to deploy another version of it
 model_capacity = ""             # blank: 600 thousand tokens per minute for the model deployment, or what is free when that is less (200 at least); a number sets it exactly
 fabric_capacity_name = ""       # blank: the only active Fabric capacity you can use (with several, the run stops and lists them)

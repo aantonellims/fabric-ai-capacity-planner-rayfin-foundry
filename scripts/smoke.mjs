@@ -13,6 +13,7 @@ import { az, azureToken, exec, fabric, isMain, loadState, log, root, sameTenant,
 import { DEFAULT_ENVIRONMENT, PROJECT_ENDPOINT, agentName } from './deploy.mjs';
 import { KEYTAR_REBUILD, keytarProblemIn, rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
+import { isNotConsistent, newBudget, staleProjectMessage, waitUntilConsistent } from './lib/foundry-wait.mjs';
 import { harnessAdvice } from './lib/model.mjs';
 import { buildInfoLine, commitsMatch, readBuildInfo } from './lib/build-info.mjs';
 
@@ -194,10 +195,19 @@ export async function runSmoke(options, deps = {}) {
   }
 
   if (foundryEndpoint) {
+    // A project whose name was used before answers on and off as the earlier one did (404/409) for hours, also after a success (D-030): both calls to it wait for that, six minutes in all.
+    const budget = newBudget();
+    const about = { environment: options.environment, account: state.azure?.accountName, project: String(foundryEndpoint).replace(/\/$/, '').split('/').at(-1) };
+    const sleeping = deps.sleep ?? sleep;
     await attempt('agent', 'Advisor agent', async () => {
       if (!PROJECT_ENDPOINT.test(foundryEndpoint)) return check('agent', 'Advisor agent', 'fail', 'the recorded Foundry address is not a project address');
       const token = (deps.token ?? azureToken)('https://ai.azure.com');
-      const answer = await askAgain(() => (deps.fetch ?? fetch)(`${foundryEndpoint.replace(/\/$/, '')}/agents/${agentName()}?api-version=v1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }), deps.sleep ?? sleep, 'the Foundry project');
+      const answer = await waitUntilConsistent(
+        () => askAgain(() => (deps.fetch ?? fetch)(`${foundryEndpoint.replace(/\/$/, '')}/agents/${agentName()}?api-version=v1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }), sleeping, 'the Foundry project'),
+        { wait: sleeping, say: deps.say ?? log, budget },
+      );
+      const said = await answer.text();
+      if (isNotConsistent(`${answer.status} ${said}`)) return check('agent', 'Advisor agent', 'fail', staleProjectMessage(about, `HTTP ${answer.status} ${said}`));
       if (answer.status === 404) return check('agent', 'Advisor agent', 'fail', `the project has no agent called ${agentName()}`, 'Run node scripts/deploy-agents.mjs.');
       if (answer.status !== 200) return check('agent', 'Advisor agent', 'fail', `the project answered HTTP ${answer.status}`, answer.status === 403 || answer.status === 401 ? 'The signed-in person needs the Azure AI User role on the Foundry account.' : undefined);
       const published = await answer.json();
@@ -209,9 +219,10 @@ export async function runSmoke(options, deps = {}) {
     // The harness takes an agent on a model it cannot run and refuses it only at the first message, so the definition above is not enough.
     if (checks.at(-1)?.id === 'agent' && checks.at(-1).status === 'ok') {
       await attempt('agent-answers', 'Advisor answers', async () => {
-        const answer = await (deps.agentAnswers ?? agentAnswers)({ projectEndpoint: foundryEndpoint, agentName: agentName(), token: () => (deps.token ?? azureToken)('https://ai.azure.com'), attempts: 3, ...(deps.fetch ? { request: deps.fetch } : {}) });
+        const answer = await (deps.agentAnswers ?? agentAnswers)({ projectEndpoint: foundryEndpoint, agentName: agentName(), token: () => (deps.token ?? azureToken)('https://ai.azure.com'), attempts: 3, budget, ...(deps.fetch ? { request: deps.fetch } : {}) });
         if (answer.ok) return check('agent-answers', 'Advisor answers', 'ok', `a message to ${agentName()} was answered in ${answer.seconds.toFixed(0)} s`);
         if (answer.kind === 'model') return check('agent-answers', 'Advisor answers', 'fail', `the harness could not run the model: ${answer.detail}`, harnessAdvice());
+        if (answer.kind === 'stale') return check('agent-answers', 'Advisor answers', 'fail', staleProjectMessage(about, answer.detail));
         return check('agent-answers', 'Advisor answers', 'warn', `no answer to a message yet (${answer.detail})`, 'A role assignment or a publication of a moment ago can take a few minutes: run this again.');
       });
     }

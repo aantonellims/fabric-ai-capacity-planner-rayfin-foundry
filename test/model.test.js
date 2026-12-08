@@ -11,8 +11,7 @@ const row = (model, limit, used) => ({ name: { value: `OpenAI.GlobalStandard.${m
 test('the models a deployment can use are listed with their version, whether they are validated and when they retire; the default is a validated one', () => {
   assert.deepEqual(Object.keys(MODELS), ['gpt-6.1-terra', 'gpt-6.1-sol']);
   assert.deepEqual(MODELS['gpt-6.1-terra'], { version: '2026-10-26', validated: true, retires: '2027-10-26' });
-  assert.equal(MODELS['gpt-6.1-sol'].validated, false, 'its validation is pending until the evals have been run on it');
-  assert.equal(MODELS['gpt-6.1-sol'].version, '2026-09-29');
+  assert.deepEqual(MODELS['gpt-6.1-sol'], { version: '2026-09-29', validated: true, retires: '2028-03-11' }, 'both models passed the 33 evals on 8 December 2026');
   assert.equal(MODELS[DEFAULT_MODEL].validated, true);
   assert.deepEqual(MODEL_VERSIONS, { 'gpt-6.1-terra': '2026-10-26', 'gpt-6.1-sol': '2026-09-29' });
   assert.equal(versionOf('gpt-5.5'), undefined);
@@ -22,9 +21,16 @@ test('the models a deployment can use are listed with their version, whether the
 
 test('a model that is not in the list is refused with the list, with what each model is, and with the way to run another one', () => {
   assert.equal(describeModel('gpt-6.1-terra'), 'gpt-6.1-terra (validated, retires 2027-10-26)');
-  assert.equal(describeModel('gpt-6.1-sol'), 'gpt-6.1-sol (validation pending)');
-  assert.equal(modelList(), 'gpt-6.1-terra (validated, retires 2027-10-26), gpt-6.1-sol (validation pending)');
-  assert.match(unlistedModelProblem('gpt-5.5'), /^--model "gpt-5\.5" is not a model this project deploys\. The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)\. .*--foundry-endpoint <url>\.$/);
+  assert.equal(describeModel('gpt-6.1-sol'), 'gpt-6.1-sol (validated, retires 2028-03-11)');
+  assert.equal(modelList(), 'gpt-6.1-terra (validated, retires 2027-10-26), gpt-6.1-sol (validated, retires 2028-03-11)');
+  assert.match(unlistedModelProblem('gpt-5.5'), /^--model "gpt-5\.5" is not a model this project deploys\. The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validated, retires 2028-03-11\)\. .*--foundry-endpoint <url>\.$/);
+  // A listed model whose evals have not been run says so.
+  MODELS['gpt-6.1-sol'].validated = false;
+  try {
+    assert.equal(describeModel('gpt-6.1-sol'), 'gpt-6.1-sol (validation pending, retires 2028-03-11)');
+  } finally {
+    MODELS['gpt-6.1-sol'].validated = true;
+  }
 });
 
 test('the retirement of a model is told in days, before it and after', () => {
@@ -33,14 +39,14 @@ test('the retirement of a model is told in days, before it and after', () => {
   assert.equal(terra('2027-10-26').daysLeft, 0);
   assert.equal(terra('2027-10-27').daysLeft, -1);
   assert.equal(terra('2026-12-08').daysLeft, 322);
-  assert.equal(retirementOf('gpt-6.1-sol'), undefined, 'a model whose date is not known has none');
-  assert.equal(retirementOf('nope'), undefined);
+  assert.deepEqual(retirementOf('gpt-6.1-sol', Date.parse('2028-03-11T00:00:00Z')), { date: '2028-03-11', daysLeft: 0 });
+  assert.equal(retirementOf('nope'), undefined, 'a model that is not in the list has no date');
   assert.equal(RETIREMENT_WARNING_DAYS, 90);
 });
 
-test('the other models of the list that have quota in a region are found from the same listing, the validated one first', () => {
+test('the other models of the list that have quota in a region are found from the same listing, the validated ones first', () => {
   const both = [row('gpt-6.1-terra', 1000, 1000), row('gpt-6.1-sol', 1000, 400), row('gpt-5.5', 1000, 0)];
-  assert.deepEqual(modelsWithQuota(both, { except: 'gpt-6.1-terra' }), [{ model: 'gpt-6.1-sol', free: 600, validated: false }]);
+  assert.deepEqual(modelsWithQuota(both, { except: 'gpt-6.1-terra' }), [{ model: 'gpt-6.1-sol', free: 600, validated: true }]);
   assert.deepEqual(modelsWithQuota([row('gpt-6.1-terra', 1000, 200), row('gpt-6.1-sol', 1000, 900)], { except: 'gpt-6.1-sol' }), [{ model: 'gpt-6.1-terra', free: 800, validated: true }]);
   assert.deepEqual(modelsWithQuota([row('gpt-6.1-sol', 1000, 900)], { except: 'gpt-6.1-terra' }), [], `${100} is below the ${MIN_CAPACITY} that one conversation needs`);
   assert.deepEqual(modelsWithQuota([row('gpt-6.1-sol', 1000, 800)], { except: 'gpt-6.1-terra' }).map((entry) => entry.free), [200], 'exactly the least is enough');

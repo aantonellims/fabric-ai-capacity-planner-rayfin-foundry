@@ -88,14 +88,14 @@ A Skill can hold a paragraph marked `PLACEHOLDER` until the facts it needs are f
 # The scripts find the agent through FOUNDRY_PROJECT_ENDPOINT (https://<account>.services.ai.azure.com/api/projects/<project>), or AGENT_BASE,
 # or the project that a deployment from this repository recorded (CU_ENVIRONMENT, default cuplanner).
 $env:FOUNDRY_PROJECT_ENDPOINT = 'https://<account>.services.ai.azure.com/api/projects/<project>'
-node scripts/eval.mjs                      # all 33 scenarios, four at a time by default (needs quota: --concurrency 1 runs them one at a time; that took about 16 minutes on gpt-6.1-terra with 200 of quota for the 27 scenarios of 23 November 2026, to be measured again for all 33)
+node scripts/eval.mjs                      # all 33 scenarios, four at a time by default (needs quota: on a deployment of 200 run them with --concurrency 1, one at a time, which took 24 minutes for the 33 scenarios on gpt-6.1-sol with 200 of quota; two at a time on gpt-6.1-terra with 200 turned 2 of 33 conversations away)
 node scripts/eval.mjs --list               # the scenarios, without an agent
 node scripts/eval.mjs --only probe-consent --repeat 3
 node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a day?" --baseline ok
 node scripts/turn.mjs --q "Assess the model with the id fab1c00d-0000-4000-8000-00000000000d" --allow-list not-allowed     # what the Advisor says when the owner's list refuses a model (the id is the mock model's; or not-configured)
 ```
 
-The 27 evals of 23 November 2026 were run on `gpt-6.1-terra`, the default model of the deployment; the 33-scenario suite and the text of this release have not been run on any agent yet. Another model counts as validated only when the whole suite has passed on an agent deployed on it (`gpt-6.1-sol` is known by name, and is not validated until then; [docs/deployment.md](../docs/deployment.md#model-and-quota)).
+The 33 scenarios passed on `gpt-6.1-terra`, the default model of the deployment, and on `gpt-6.1-sol` (8 December 2026; the first runs and the runs that were repeated are in [docs/deployment.md](../docs/deployment.md#model-and-quota)). Another model counts as validated only when the whole suite has passed on an agent deployed on it.
 
 The evals check behavior, not wording: the right tools in the right order, no plan change without a patch, no probe
 before the admin agrees, no probe cost read in the same turn as the run, honest handling of unavailable or stale data,
