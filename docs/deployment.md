@@ -104,8 +104,8 @@ Every option is checked before anything is created; a wrong value or a combinati
 | `--subscription <id>` | 1 (and `deploy.mjs`) | The Azure subscription that will hold the Foundry resources. Step 2 reads it from the state |
 | `--environment <name>` | both | Resource name prefix, 3 to 20 lowercase letters or digits (default `cuplanner`). One environment per Fabric workspace; it selects the state |
 | `--location <region>` | 1 | Azure region (default `swedencentral`) |
-| `--model <name>` | 1 | The model to deploy (default `gpt-6.1-terra`, the one the evals were run on). A model that is not `gpt-6.1-terra`, `gpt-6.1-sol` or `gpt-5.5` needs `--model-version <version>`; none but the default is validated, and the preview harness refuses some models (`gpt-6.2-sol`, `gpt-6.2-astra`): see [Change the model](#change-the-model-region-or-capacity) |
-| `--model-version <version>` | 1 | The version of the model; known for `gpt-6.1-terra` (`2026-10-26`), `gpt-6.1-sol` (`2026-09-29`) and `gpt-5.5` (`2026-04-24`) |
+| `--model <name>` | 1 | The model to deploy: `gpt-6.1-terra` (the default: **validated**, the evals were run on it; retires 26 Oct 2027) or `gpt-6.1-sol` (**validation pending**). Any other model is refused with this list: to run one, deploy it in your own Foundry project, publish the agent there and use `--foundry-endpoint`. [Model retirement](#model-retirement) says what to do when a model retires. The preview harness refuses some models, see [Change the model](#change-the-model-region-or-capacity) |
+| `--model-version <version>` | 1 | The version of the model. Without it the version this project deploys for the model: `2026-10-26` for `gpt-6.1-terra`, `2026-09-29` for `gpt-6.1-sol`. Set it only to deploy another version of a listed model |
 | `--model-capacity <n>` | 1 | Quota of the deployment in thousand tokens per minute. Default 600, **lowered to what is free** when that is less (200 at least); a number you give is never lowered ([Model and quota](#model-and-quota)) |
 | `--model-deployment <name>` | 1 | The name of the model deployment the agent uses (default: the name of the model) |
 | `--resource-group <name>` | 1 | The resource group to create (default `rg-<environment>-foundry`). Teardown deletes all of it, so it must be one only this deployment uses: an existing group that is not tagged as this deployment's is refused |
@@ -319,10 +319,26 @@ It expires 90 days after it was made. Run step 2 again with the same options, in
 
 ### Change the model, region or capacity
 
-`--model-capacity <n>` on step 1 changes the quota of the deployment in place; give the same number on later runs of step 1, or the recorded capacity is kept. A different `--model` (with `--model-version`) adds a new deployment beside the old one and moves the agent to it; the old one keeps its quota until you delete it.
-The agent's behavior is evaluated on `gpt-6.1-terra` (the default); another model has not been validated. **The preview Microsoft Copilot harness refuses some models, and only when it runs them**: an agent on `gpt-6.2-sol` or `gpt-6.2-astra` is published without a word, and its first message ends with `400 Unsupported parameter: 'reasoning.effort' is not supported with this model` (both models accept that parameter when called directly, the harness is what fails). A minimal agent on each of `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-terra` and `gpt-5.5` answered on 23 November 2026. Step 1 now sends the agent one short message after it publishes it, and says so when the harness refuses the model. A different `--location` for an existing environment would build a second set of resources: use another `--environment`.
+`--model-capacity <n>` on step 1 changes the quota of the deployment in place; give the same number on later runs of step 1, or the recorded capacity is kept. A different `--model` (`gpt-6.1-terra` or `gpt-6.1-sol`) adds a new deployment beside the old one and moves the agent to it; the old one keeps its quota until you delete it.
+In the notebook the parameters are `model`, `model_version` and `model_capacity`. Another model than the two is refused: the Advisor was evaluated on the validated one, and the scripts do not take what they cannot vouch for. To run another model, deploy it in your own Foundry project, publish the agent there ([agent/README.md](../agent/README.md)) and use `--foundry-endpoint` (the notebook: `foundry_endpoint`).
+**The preview Microsoft Copilot harness refuses some models, and only when it runs them**: an agent on `gpt-6.2-sol` or `gpt-6.2-astra` is published without a word, and its first message ends with `400 Unsupported parameter: 'reasoning.effort' is not supported with this model` (both models accept that parameter when called directly, the harness is what fails). A minimal agent on each of `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-terra` and `gpt-5.5` answered on 23 November 2026. Step 1 now sends the agent one short message after it publishes it, and says so when the harness refuses the model. A different `--location` for an existing environment would build a second set of resources: use another `--environment`.
+
+### Model retirement
+
+A model version is served for a limited time. **`gpt-6.1-terra` (version `2026-10-26`) retires on 26 October 2027** (the date this project holds for it; Microsoft's own schedule is [Model retirement schedule](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule) and [Foundry Models lifecycle and support policy](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirements)): after that date every call to its deployment answers `410 Gone` and the Advisor stops answering. `gpt-6.1-sol` has no date recorded here. The preflight warns from 90 days before the date, and after it.
+What to do before then:
+
+1. Read Microsoft's schedule for the replacement the model is given, and which models your region offers (`az cognitiveservices model list --location <region> -o table`).
+2. Run the evals of the repository on the new model (`node agent/scripts/eval.mjs`, [agent/README.md](../agent/README.md)) before you rely on it: a model that is not validated here is a model whose answers have not been measured.
+3. If the replacement is in the list of the scripts, run step 1 again with `--model <name>`: it deploys the model beside the old one and moves the agent to it, and the old deployment can then be deleted. If it is not, either deploy it in your own Foundry project and use `--foundry-endpoint`, or wait for a release of this project that lists it.
+4. `node scripts/smoke.mjs` then asks the agent one question and says whether the harness could run the model.
 
 ### Model and quota
+
+| Model | Version | Validated | Retires |
+|---|---|---|---|
+| `gpt-6.1-terra` (the default) | `2026-10-26` | **Yes**: the 27 evals of [agent/scripts/eval.mjs](../agent/scripts/eval.mjs) were run on it, and every figure below was measured on it | 26 October 2027 ([Model retirement](#model-retirement)) |
+| `gpt-6.1-sol` | `2026-09-29` | **No: validation pending.** The preview harness runs it (a minimal agent answered), but the evals have not been run on it, so the Advisor's behavior on it is not shown. The preflight says so | No date recorded here |
 
 The advisor runs on **`gpt-6.1-terra`** (GlobalStandard). The Microsoft Copilot harness sends the whole conversation (instructions, three Skills, nine tool schemas and everything said so far) on every round. Measured on this model with the 27 evals of [agent/scripts/eval.mjs](../agent/scripts/eval.mjs) (142 rounds, 23 November 2026, two conversations at a time): a round carries about 25,000 input tokens (11,000 to 35,000; a few hundred come back) and lasts 5 seconds at the median (2 to 11 for eight in ten),
 so a conversation that is running uses about **280,000 tokens a minute** (61,000 to 417,000). A conversation takes 1 to 9 rounds, 133,000 tokens at the median (11,000 to 252,000); a long one in the portal that profiled a model and planned and ran test queries took 365,000.
@@ -336,7 +352,8 @@ so a conversation that is running uses about **280,000 tokens a minute** (61,000
 (the fifth ended on a network error of the test machine before it started), while two at the same moment were; on 600, four at the same moment were turned away too (four conversations ask for about 960,000 tokens a minute). The deployments of other models answer in more or less time per round, so their need differs: a slow model, such as `gpt-5.5` (about 45 seconds a round), uses far fewer tokens a minute.
 
 Quota costs nothing to hold: tokens are billed as they are used. Check what is free with
-`az cognitiveservices usage list --location swedencentral -o table`; the preflight reports it, and says what to do when there is less (another `--location`, or more quota in the Azure portal, *Quotas*).
+`az cognitiveservices usage list --location swedencentral -o table`; the preflight reports it. **When there is not enough**, it says what else can be done, from what it finds: the other model of the list when that one has quota in the region (with `--model`, or `model` in the notebook, and whether it is validated), another region **only when the model has quota there** (it looks at up to four other regions, and says which), and, always, more quota in the Azure portal (*Quotas*).
+When the model is exhausted in every region that was looked at, it says that another region does not help, instead of suggesting one.
 
 ### Keep FUAM recent
 
@@ -408,7 +425,7 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The preflight says more than one workspace (or model) has the name | It lists their ids: give the id of the one you mean |
 | The preflight says a resource group exists and is not this deployment's | Choose another `--resource-group`: the deployment tags the group it uses, and teardown deletes that whole group |
 | The preflight says the Foundry name cannot be used | A Foundry account name must be unique across Azure, and a deleted account holds its name until it is purged: `az cognitiveservices account list-deleted`, then `az cognitiveservices account purge ...`, or choose another `--foundry-name` |
-| The preflight says the model quota is too low | The line says what is free. Use `--model-capacity <free>`, another `--location`, or ask for more quota in the Azure portal (*Quotas*) |
+| The preflight says the model quota is too low | The line says what is free, and what else can be done: the other model if it has quota here, another region only if the model has quota there, or more quota in the Azure portal (*Quotas*). Use `--model-capacity <free>` for what is free, `--model gpt-6.1-sol` (notebook: `model`; validation pending) or `--location <region>` as it says |
 | The Azure deployment fails with an authorization error on the role assignment | Your account lacks the right to assign roles on the subscription: you need Owner, or Contributor with User Access Administrator |
 | Step 1 waits, then stops at the Foundry calls with 401 or 403 | The Azure AI User role assigned a moment ago has not reached Foundry yet (the script waits for up to about eight minutes), or the account that signs in is not the one that was given the role. Run step 1 again |
 | `azd` is not found or is older than 1.37 | Install or upgrade it (the preflight prints the command), or pass `--azd-path <executable>` |

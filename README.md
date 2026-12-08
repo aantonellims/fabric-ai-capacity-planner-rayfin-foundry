@@ -89,7 +89,7 @@ You deploy with a notebook, and need nothing on your computer. **[The detailed g
    | `fuam_workspace` | The name (or id) of the workspace that holds FUAM's core semantic model `FUAM_Core_SM`. **Needed to deploy**: leave it blank and `mode = "check"` tells you where your account can read it; or set `skip_fuam = True` to deploy without FUAM |
    | `allowed_model_ids` | **Needed to deploy** (or `allow_all_models = True`): the id of each semantic model the app may read, separated by commas. Open the model in Fabric: its id is the GUID after `/semanticmodels/` (or `/datasets/`) in the address. `allow_all_models = True` lets every user of the app run inspection, value look-ups and test queries on every model you can read ([what that means](docs/deployment.md#which-models-the-app-may-read)) |
    | `source_zip` | `"builtin/<the name of your zip>"` for a private repository; blank downloads a public one from GitHub |
-   | more | `environment`, `location`, `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
+   | more | `environment`, `location`, `model` (`gpt-6.1-terra`, validated, or `gpt-6.1-sol`, validation pending), `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
 
 4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate: one run took 11 minutes in its deploy cell, and the installs before it were not timed), and keep the tab open.
 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core model. The first message to the Advisor can take up to a minute: the agent loads its Skills.
@@ -98,7 +98,7 @@ To update, upload the new zip (or set `ref`) and run the notebook again with the
 
 ### Or deploy from a terminal
 
-Use a terminal when you have Node.js, the Azure CLI and azd (or can install them) and you deploy often, run several environments, want your own names for the Azure resources, an existing workspace, an existing Foundry project or another model, or will want to update only the agent or remove the deployment later:
+Use a terminal when you have Node.js, the Azure CLI and azd (or can install them) and you deploy often, run several environments, want your own names for the Azure resources, an existing workspace, an existing Foundry project (with a model of your own), or will want to update only the agent or remove the deployment later:
 the scripts keep the state of each environment in your clone, and a notebook session does not.
 
 ```powershell
@@ -119,7 +119,7 @@ node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-
 `npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 ends with a check of the deployment ([Check a deployment](docs/deployment.md#check-a-deployment)); a problem it finds is the script's exit code.
 
-- **Step 1** takes `--location`, `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`).
+- **Step 1** takes `--location`, `--model <gpt-6.1-terra or gpt-6.1-sol>` (the first is validated and the default; the second is pending validation: [Model and quota](docs/deployment.md#model-and-quota)), `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`).
 - **Step 2** reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1. If your Fabric account can use more than one active capacity, the script asks which one when you run it in a terminal; to choose without being asked,
   add `--capacity-name <name>` or `--capacity-id <guid>`. To use a workspace you already have, add `--workspace-id <guid>`. **FUAM must be named**: `--fuam-workspace <name or id>` is the workspace that holds its core model, which is `FUAM_Core_SM` unless you give `--fuam-model <name or id>`;
   the deployment does not look for FUAM by itself, and stops before anything is created if you give neither that nor `--skip-fuam`.

@@ -20,7 +20,7 @@ import { activeTenant, az, azJson, azTsv, azureToken, ensureTenant, exec, explai
 import { shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, allowListProblems, allowListRecord, allowListValue, applyRecordedAllowList, describeAllowList } from './lib/allowlist.mjs';
 import { buildEnvironment, buildInfoLine, readBuildInfo } from './lib/build-info.mjs';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from './lib/model.mjs';
+import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, isListedModel, modelList, movesToAnotherDeployment, unlistedModelProblem, versionOf } from './lib/model.mjs';
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
 import { FUAM_MODEL_NAME, FUAM_NOT_GIVEN, describeSemanticModel, findFuam, findRefreshPipeline, frontendEnvText } from './lib/fuam.mjs';
@@ -69,7 +69,8 @@ const OPTION_HELP = {
   'foundry-endpoint': ['--foundry-endpoint <url>', 'Use this Microsoft Foundry project (https://<account>.services.ai.azure.com/api/projects/<project>) instead of the one step 1 recorded. The agent must already be\ndeployed there (agent/README.md), and the person who deploys needs the Azure AI User role on it. Step 1 is then not needed.'],
   environment: ['--environment <name>', `Resource name prefix, 3-20 lowercase letters/digits (default "${DEFAULT_ENVIRONMENT}"). One environment per Fabric workspace.`],
   location: ['--location <region>', 'Azure region (default "swedencentral").'],
-  model: ['--model <name>', `Model to deploy (default "${DEFAULT_MODEL}", the one the evals were run on). A model that is not one of ${Object.keys(MODEL_VERSIONS).join(', ')} needs --model-version <version>, and none but the default is validated.\n--model-capacity sets the quota of the deployment in thousand tokens per minute (default ${DEFAULT_CAPACITY}, or what is free when that is less, ${MIN_CAPACITY} at least).`],
+  model: ['--model <name>', `The model to deploy: ${modelList()} (default "${DEFAULT_MODEL}"). A model outside this list is refused: the Advisor was only evaluated on the validated one.\n--model-capacity sets the quota of the deployment in thousand tokens per minute (default ${DEFAULT_CAPACITY}, or what is free when that is less, ${MIN_CAPACITY} at least).`],
+  'model-version': ['--model-version <version>', 'The version of the model to deploy. Without it the version this project deploys for the model (see --model). Set it only to deploy another version of a listed model.'],
   'model-deployment': ['--model-deployment <name>', 'Name of the model deployment the agent uses (default: the name of the model, for example "gpt-6.1-terra").'],
   'resource-group': ['--resource-group <name>', 'Azure resource group to create (default "rg-<environment>-foundry"). Teardown deletes all of it, so it must be one only this deployment uses.'],
   'foundry-name': ['--foundry-name <name>', 'Microsoft Foundry account (default "aif-<environment>-<suffix>"). It starts the endpoint address, so it must be unique across Azure.'],
@@ -94,7 +95,7 @@ const HELP_LAYOUT = {
       ['Which models the app may read (give exactly one)', ['allowed-models', 'allow-all-models']],
       ['Fabric target (one of; with none, the only active Fabric capacity you can use is picked, and with several a terminal asks which)', ['capacity-id', 'capacity-name', 'workspace-id']],
       ['Options', ['workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'capacity-events-uri', 'capacity-events-database',
-        'service-principal', 'environment', 'location', 'model', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-rayfin', 'skip-smoke', 'rayfin-login', 'skip-preflight', 'what-if']],
+        'service-principal', 'environment', 'location', 'model', 'model-version', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-rayfin', 'skip-smoke', 'rayfin-login', 'skip-preflight', 'what-if']],
     ],
   },
   provision: {
@@ -102,7 +103,7 @@ const HELP_LAYOUT = {
     about: 'Step 1 of 2. Provisions everything outside Fabric: the Azure resource group with the Microsoft Foundry account, project and model deployment, and the Foundry Skills and\nthe advisor agent on the Microsoft Copilot harness. It records what step 2 needs in infra/.deployment/<environment>/state.json.\nStep 2 (scripts/deploy-rayfin.mjs) then creates and deploys the Fabric app.',
     sections: [
       ['Required', ['subscription']],
-      ['Options', ['environment', 'location', 'model', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-preflight', 'what-if']],
+      ['Options', ['environment', 'location', 'model', 'model-version', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-preflight', 'what-if']],
     ],
   },
   rayfin: {
@@ -193,6 +194,8 @@ export function optionProblems(options, phase = 'all') {
     if (value !== undefined && !GUID.test(value)) problems.push(`${flag} "${value}" is not a GUID.`);
   }
   problems.push(...allowListProblems(options, { required: deploysApp(options, phase) }));
+  // Step 1 deploys the model (a run that names a Foundry project of its own does not): one that is not in the list is refused here, with the list, before anything is created.
+  if (phase !== 'rayfin' && options.foundryEndpoint === undefined && !isListedModel(options.model)) problems.push(unlistedModelProblem(options.model));
   if (options.foundryEndpoint !== undefined && !PROJECT_ENDPOINT.test(options.foundryEndpoint)) problems.push(`--foundry-endpoint "${options.foundryEndpoint}" is not the address of a Foundry project (https://<account>.services.ai.azure.com/api/projects/<project>).`);
   if (options.foundryEndpoint !== undefined && phase === 'all') {
     if (options.whatIf) problems.push('--what-if previews the Azure part, which --foundry-endpoint leaves out: there is nothing to preview.');
@@ -570,10 +573,6 @@ export async function runDeployment(argv, phase = 'all') {
   const problems = optionProblems(options, phase);
   if (problems.length) throw new Error(problems.join('\n'));
   for (const line of openingLines(options, phase, { reused })) log(line);
-  // A model the scripts do not know by name needs its version: Azure would refuse it only after the run began.
-  if (phase !== 'rayfin' && !options.modelVersion) {
-    throw new Error(`--model ${options.model} needs --model-version <version>: only ${Object.keys(MODEL_VERSIONS).join(', ')} are known by name. The versions Azure offers: az cognitiveservices model list --location ${options.location} -o table`);
-  }
   applyPhase(options, phase);
   if (phase === 'all' && options.foundryEndpoint !== undefined) log('--foundry-endpoint names a project that already has the agent, so step 1 (the Azure resources and the agent) is left out.');
   if (options.whatIf && options.skipAzure) throw new Error('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
+import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS } from '../scripts/lib/model.mjs';
 import { ACCEPTED } from '../scripts/lib/validate.mjs';
 import { helpText } from '../scripts/deploy.mjs';
 import { SOURCE } from '../scripts/build-deploy-notebook.mjs';
@@ -137,4 +137,22 @@ test('the npm packages come from registry.npmjs.org: the guides and the notebook
     assert.match(text, /npm config set registry <url>/, `${guide} says how a registry or mirror is configured`);
   }
   for (const [name, text] of [...Object.entries(sources), ...DOCS.map((doc) => [doc, read(doc)])]) assert.doesNotMatch(text, /ms-feed|vsblob|vsassets|pkgs\.visualstudio/i, name);
+});
+
+test('the guides say which models the scripts deploy, which of them is validated and when each retires, as the list of the scripts does', () => {
+  const guides = { 'docs/deployment.md': read('docs/deployment.md'), 'docs/deploy-from-notebook.md': read('docs/deploy-from-notebook.md') };
+  const longDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  for (const [guide, text] of Object.entries(guides)) {
+    for (const [name, { version, validated, retires }] of Object.entries(MODELS)) {
+      assert.ok(text.includes(`\`${name}\``), `${guide} names ${name}`);
+      assert.ok(text.includes(`\`${version}\``), `${guide} gives the version of ${name}`);
+      assert.ok(text.includes(validated ? '**validated**' : '**validation pending**') || text.includes(validated ? '**Yes**' : '**No: validation pending.**'), `${guide} says whether ${name} is validated`);
+      if (retires) assert.ok(text.includes(longDate(retires)), `${guide} says when ${name} retires (${longDate(retires)})`);
+    }
+  }
+  const deployment = guides['docs/deployment.md'];
+  assert.match(deployment, /^### Model retirement$/m);
+  assert.match(deployment, /410 Gone/, 'and what Azure answers after the date');
+  assert.match(deployment, /run step 1 again with `--model <name>`/, 'and what to do before it');
+  for (const model of Object.keys(MODELS)) assert.ok(read('README.md').includes(`\`${model}\``), `the README names ${model}`);
 });

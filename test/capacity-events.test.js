@@ -230,7 +230,8 @@ test('the default model, its version and its quota are the ones the template car
   assert.equal(parameter('environmentName'), 'cuplanner');
   assert.equal(parameter('location'), 'swedencentral');
   assert.ok(MIN_CAPACITY < DEFAULT_CAPACITY);
-  assert.equal(versionOf('gpt-5.5'), '2026-04-24');
+  assert.equal(versionOf('gpt-6.1-sol'), '2026-09-29');
+  assert.equal(versionOf('gpt-5.5'), undefined, 'a model that is not in the list has no version of ours');
   assert.equal(versionOf('nope'), undefined);
   assert.equal(deploymentNameFor({ model: 'gpt-5.5' }), 'gpt-5.5');
   assert.equal(deploymentNameFor({ model: 'gpt-5.5', modelDeployment: 'mine' }), 'mine');

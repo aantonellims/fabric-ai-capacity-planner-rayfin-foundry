@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
 import {
-  atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, nodeNewer, nodeSupported,
+  atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes, nodeNewer, nodeSupported,
   ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
 } from '../scripts/preflight.mjs';
 
@@ -86,8 +86,9 @@ test('quota: enough is ok, a default that does not fit is lowered when the app s
   assert.equal(lowered.status, 'warn');
   assert.equal(lowered.capacity, 300, 'what is free is what is deployed');
   assert.equal(quota(left(300)).status, 'fail', 'a capacity that was asked for is not lowered');
-  assert.match(quota(left(300)).fix, /--model-capacity 300/);
-  assert.match(quota(left(0)).fix, /another --location/);
+  assert.match(quota(left(300)).fix, /^Use --model-capacity 300 \(or less\)\. /);
+  assert.match(quota(left(0)).fix, /^Quota is held per region: az cognitiveservices usage list --location <region> -o table shows what another region has\. Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+  assert.doesNotMatch(quota(left(0)).fix, /another --location/, 'no other region is suggested when none was looked at');
   const tooLittle = quota(left(150), { adjustable: true });
   assert.equal(tooLittle.status, 'fail');
   assert.match(tooLittle.fix, new RegExp(`at least ${MIN_CAPACITY}.*--model-capacity 150`, 's'));
@@ -349,6 +350,63 @@ test('a what-if checks Azure only, and each step checks what it needs', async ()
   assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
   const noToken = await preflight([], { token: () => { throw new Error('no token'); } });
   assert.match(noToken.checks.find((entry) => entry.id === 'fabric').fix, /az login --tenant/);
+});
+
+test('the model of a run is said when it is not validated or retires soon, and a model outside the list is a failure of its own', () => {
+  const at = (day) => Date.parse(`${day}T00:00:00Z`);
+  assert.deepEqual(modelNotes('gpt-6.1-terra', at('2026-12-08')), [], 'the validated default, far from its retirement, has nothing to say');
+  const pending = modelNotes('gpt-6.1-sol', at('2026-12-08'));
+  assert.deepEqual(pending.map((entry) => [entry.id, entry.status]), [['model', 'warn']]);
+  assert.match(pending[0].detail, /^gpt-6\.1-sol: its validation is pending, the evals of this repository were run on gpt-6\.1-terra, not on it$/);
+  assert.match(pending[0].fix, /Use --model gpt-6\.1-terra \(notebook: model = "gpt-6\.1-terra"\) for the behavior that was validated/);
+  const near = modelNotes('gpt-6.1-terra', at('2027-08-01'));
+  assert.deepEqual(near.map((entry) => [entry.id, entry.status]), [['model-retirement', 'warn']]);
+  assert.equal(near[0].detail, 'gpt-6.1-terra retires on 2027-10-26 (in 86 days)');
+  assert.match(near[0].fix, /410 Gone.*docs\/deployment\.md#model-retirement/);
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-07-28')).length, 1, 'from 90 days before');
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-07-27')).length, 0, 'and not before');
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-11-02'))[0].detail, 'gpt-6.1-terra was retired on 2027-10-26: Azure no longer serves it');
+  const outside = modelNotes('gpt-5.5');
+  assert.deepEqual(outside.map((entry) => [entry.id, entry.status]), [['model', 'fail']]);
+  assert.match(outside[0].fix, /The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
+});
+
+test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {
+  const exhausted = (model) => ok([{ name: { value: `OpenAI.GlobalStandard.${model}` }, limit: 1000, currentValue: 1000 }]);
+  const listings = (byLocation) => [
+    ...Object.entries(byLocation).map(([location, answer]) => [new RegExp(`^az cognitiveservices usage list --location ${location}\\b`), answer]),
+    ...baseTable(),
+  ];
+  const asked = [];
+  const progress = (line) => asked.push(line);
+  // Exhausted in the region of the run and in every other region that was looked at: another region is not suggested.
+  const everywhere = await preflight([], { progress, table: listings({ swedencentral: exhausted(DEFAULT_MODEL), eastus2: exhausted(DEFAULT_MODEL), westus3: exhausted(DEFAULT_MODEL), uksouth: exhausted(DEFAULT_MODEL), francecentral: exhausted(DEFAULT_MODEL) }) });
+  const failed = everywhere.checks.find((entry) => entry.id === 'quota');
+  assert.equal(failed.status, 'fail');
+  assert.match(failed.detail, /0 of 1000 \(thousand tokens per minute\) free/);
+  assert.match(failed.fix, /^0 is free and the advisor needs at least 200\. gpt-6\.1-terra has no free quota in the other regions that were looked at \(eastus2, westus3, uksouth, francecentral\), so another region does not help\. Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+  assert.doesNotMatch(failed.fix, /use --location/);
+  assert.ok(asked.includes('  looking at the quota in eastus2 ...') && asked.includes('  looking at the quota in francecentral ...'), 'each region says so when it is looked at');
+  assert.ok(!asked.includes('  looking at the quota in swedencentral ...'), 'the region of the run is not looked at again');
+
+  // The other model has quota here, and another region has quota for this one.
+  const mixed = [{ name: { value: `OpenAI.GlobalStandard.${DEFAULT_MODEL}` }, limit: 1000, currentValue: 1000 }, { name: { value: 'OpenAI.GlobalStandard.gpt-6.1-sol' }, limit: 1000, currentValue: 300 }];
+  const withWays = await preflight([], { table: listings({
+    swedencentral: ok(mixed), eastus2: exhausted(DEFAULT_MODEL), westus3: ok([{ name: { value: `OpenAI.GlobalStandard.${DEFAULT_MODEL}` }, limit: 1000, currentValue: 100 }]),
+    uksouth: exhausted(DEFAULT_MODEL), francecentral: exhausted(DEFAULT_MODEL),
+  }) });
+  const ways = withWays.checks.find((entry) => entry.id === 'quota').fix;
+  assert.match(ways, /gpt-6\.1-sol has 700 free in swedencentral: use --model gpt-6\.1-sol \(notebook: model = "gpt-6\.1-sol"\)\. Its validation is pending/);
+  assert.match(ways, /gpt-6\.1-terra has free quota in westus3 \(900\): use --location <region> \(notebook: location = "<region>"\)/);
+  assert.match(ways, /Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+
+  // Nothing is looked at when the quota is enough, or when the default is only lowered.
+  let regionsLooked = 0;
+  const counting = (answer) => (line) => { if (/^az cognitiveservices usage list --location (?!swedencentral)/.test(line)) regionsLooked += 1; return answer; };
+  assert.equal(statusOf(await preflight([], { table: [[/^az cognitiveservices usage list/, counting(ok(usage(2000, 1000)))], ...baseTable()] })).quota, 'ok');
+  assert.equal(regionsLooked, 0);
+  assert.equal(statusOf(await preflight([], { table: [[/^az cognitiveservices usage list/, counting(ok(usage(2000, 1700)))], ...baseTable()] })).quota, 'warn');
+  assert.equal(regionsLooked, 0, 'a default that is lowered to what is free is not a shortage');
 });
 
 test('every model of --allowed-models is looked up and shown on a line of its own, and an id that cannot be read stops the run with what to do', async () => {

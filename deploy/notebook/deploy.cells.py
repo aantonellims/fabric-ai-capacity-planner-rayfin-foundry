@@ -63,6 +63,11 @@
 #   `/groups/` is its workspace. The check looks up every id (the model's name, its workspace, the name and state of its capacity) and refuses one that your account cannot read.
 # - `allow_all_models = True` instead: the app may read every semantic model that you can read. Use it only when every person who can open the app may see all of them.
 #
+# **Which model the Advisor runs on**
+#
+# `model` is `gpt-6.1-terra` (the default: the evals of this repository were run on it) or `gpt-6.1-sol` (its validation is pending). Any other model is refused: to run one, deploy it in your own Foundry
+# project, publish the agent there and set `foundry_endpoint`. `model_version` stays blank unless you want another version of that model. The guide says when each model retires and what to do then.
+#
 # **Security**
 #
 # - The notebook never prints a token or a secret. The deployment state, which holds the client secret of the optional Capacity Events reader, stays in the
@@ -94,6 +99,8 @@ github_token_secret = ""        # a private repository without a zip: the Azure 
 # ---- What is deployed, and where ----------------------------------------------------------------------------------------------------------
 environment = "cuplanner"       # 3 to 20 lowercase letters or digits; every name the deployment creates starts from it
 location = "swedencentral"      # Azure region of the Foundry resources
+model = "gpt-6.1-terra"         # the model of the Foundry deployment: "gpt-6.1-terra" (validated) or "gpt-6.1-sol" (validation pending); the guide says which and when each retires. Blank: gpt-6.1-terra
+model_version = ""              # blank: the version this project deploys for that model; set it only to deploy another version of it
 model_capacity = ""             # blank: 600 thousand tokens per minute for the model deployment, or what is free when that is less (200 at least); a number sets it exactly
 fabric_capacity_name = ""       # blank: the only active Fabric capacity you can use (with several, the run stops and lists them)
 workspace_name = ""             # blank: the workspace "AI Capacity Planner" (created when it does not exist, used as it is when it does); name another one for a second environment
@@ -489,7 +496,7 @@ REACHABILITY = [
     ("Power BI API (FUAM's data)", "https://api.powerbi.com/"),
     ("Microsoft Foundry", "https://ai.azure.com/"),
 ]
-PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model_capacity",
+PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model", "model_version", "model_capacity",
                    "fabric_capacity_name", "workspace_name", "fuam_workspace", "fuam_model", "capacity_metrics_workspace_id", "capacity_metrics_model_id",
                    "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "allow_all_models", "foundry_endpoint", "source_zip",
                    "sp_client_id_secret", "sp_client_secret_secret")
@@ -498,6 +505,8 @@ VALUE_OPTIONS = [
     ("subscription_id", "--subscription", ("preflight", "provision", "deploy-rayfin")),
     ("environment", "--environment", ("preflight", "provision", "deploy-rayfin", "deploy-agents")),
     ("location", "--location", ("preflight", "provision")),
+    ("model", "--model", ("preflight", "provision")),
+    ("model_version", "--model-version", ("preflight", "provision")),
     ("model_capacity", "--model-capacity", ("preflight", "provision")),
     ("fabric_capacity_name", "--capacity-name", ("preflight", "deploy-rayfin")),
     ("workspace_name", "--workspace-name", ("deploy-rayfin",)),
@@ -516,6 +525,7 @@ FLAG_OPTIONS = [
     ("allow_all_models", "--allow-all-models", ("preflight", "deploy-rayfin")),
 ]
 MAX_ALLOWED_MODELS = 100        # the most ids the scripts accept (scripts/lib/allowlist.mjs)
+MODEL_NAMES = ("gpt-6.1-terra", "gpt-6.1-sol")   # the models the scripts deploy (scripts/lib/model.mjs); the first is the default
 ALLOW_LIST_NOT_GIVEN = ("the app has to be told which semantic models it may read: set allowed_model_ids to the ids of the models, separated by commas, or set allow_all_models = True. "
                         "A model's id is the GUID after /semanticmodels/ (or /datasets/) in the address that the Fabric portal shows when you open the model; the GUID after /groups/ is its workspace. "
                         "allow_all_models = True lets every user of the app run model inspection, value look-ups and test queries on every semantic model that you, the person who deploys, can read: "
@@ -588,6 +598,11 @@ def read_parameters(values):
         problems.append("location must be an Azure region name such as swedencentral")
     if p["model_capacity"] and not re.fullmatch(r"[1-9][0-9]*", p["model_capacity"]):
         problems.append("model_capacity must be blank or a whole number greater than 0")
+    if p["model"] and p["model"] not in MODEL_NAMES and not p["foundry_endpoint"]:
+        problems.append(f'model must be one of {", ".join(MODEL_NAMES)} (it is "{p["model"]}"): the project deploys these models only. To run another one, deploy it in your own '
+                        "Foundry project, publish the agent there and set foundry_endpoint")
+    if p["model_version"] and not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", p["model_version"]):
+        problems.append("model_version must be blank or a model version such as 2026-10-26 (letters, digits, '.', '_' and '-')")
     for name in ("capacity_metrics_workspace_id", "capacity_metrics_model_id"):
         if p[name] and not GUID.match(p[name]):
             problems.append(f"{name} must be a GUID")

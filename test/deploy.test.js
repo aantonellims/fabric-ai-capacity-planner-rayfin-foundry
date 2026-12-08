@@ -34,11 +34,25 @@ test('the defaults are the ones the documentation gives, and a model that is kno
   assert.equal(options.modelCapacityAuto, true, 'the default capacity may be lowered to the quota that is free');
   assert.equal(options.workspaceName, 'AI Capacity Planner');
   assert.equal(parse('--model-capacity', '150').modelCapacityAuto, false, 'a capacity that was asked for is never lowered');
-  assert.equal(parse('--model', 'another-model').modelVersion, undefined, 'a model the scripts do not know needs --model-version');
-  assert.equal(parse('--model', 'another-model', '--model-version', '1').modelVersion, '1');
+  assert.equal(parse('--model', 'another-model').modelVersion, undefined, 'a model the scripts do not list has no version of theirs');
+  assert.equal(parse('--model', 'gpt-6.1-sol').modelVersion, '2026-09-29', 'a listed model has its version');
+  assert.equal(parse('--model', 'gpt-6.1-terra', '--model-version', '2026-10-27').modelVersion, '2026-10-27', 'and another version of it can be asked for');
   assert.deepEqual(optionProblems(parse('--skip-fuam', '--allow-all-models')), []);
+  assert.deepEqual(optionProblems(parse('--skip-fuam', '--allow-all-models', '--model', 'gpt-6.1-sol')), [], 'the second model of the list is accepted');
   assert.deepEqual(optionProblems(parse('--allow-all-models')), [FUAM_NOT_GIVEN], 'FUAM has to be named: nothing is looked for by itself');
   assert.deepEqual(optionProblems(parse('--skip-fuam')), [ALLOW_LIST_NOT_GIVEN], 'and so do the models the app may read');
+});
+
+test('a model that is not in the list is refused with the list before anything is created, unless step 1 is not run', () => {
+  const refused = optionProblems(parse('--skip-fuam', '--allow-all-models', '--model', 'gpt-5.5'));
+  assert.equal(refused.length, 1);
+  assert.match(refused[0], /^--model "gpt-5\.5" is not a model this project deploys\. The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)\. /);
+  assert.match(refused[0], /--foundry-endpoint <url>/, 'and the way to run another model');
+  assert.deepEqual(optionProblems(parse('--skip-fuam', '--allow-all-models', '--model', 'gpt-5.5'), 'rayfin'), [], 'step 2 does not deploy a model');
+  assert.deepEqual(optionProblems(parse('--skip-fuam', '--allow-all-models', '--model', 'gpt-5.5', '--foundry-endpoint', 'https://a.services.ai.azure.com/api/projects/p')), [], 'a run on a project of its own does not deploy one');
+  assert.match(optionProblems(parse('--model', 'constructor', '--skip-fuam', '--allow-all-models'), 'provision')[0], /is not a model this project deploys/);
+  assert.match(helpText('provision'), /--model <name> +The model to deploy: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
+  assert.match(helpText('provision'), /--model-version <version> +The version of the model to deploy/);
 });
 
 test('an unknown option, a missing value and a stray argument are refused with their name', () => {
@@ -420,7 +434,7 @@ test('the scripts refuse bad input before any call to Azure or Fabric, with a me
 
   const model = run('deploy.mjs', '--subscription', SUB, '--skip-fuam', '--allow-all-models', '--model', 'another-model');
   assert.equal(model.status, 1);
-  assert.match(model.stderr, /--model another-model needs --model-version <version>.*gpt-5\.5/s);
+  assert.match(model.stderr, /--model "another-model" is not a model this project deploys\. The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
   const mixed = run('provision.mjs', '--subscription', SUB, '--capacity-name', 'x');
   assert.equal(mixed.status, 1);
   assert.match(mixed.stderr, /belongs to step 2, scripts\/deploy-rayfin\.mjs/);

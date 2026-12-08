@@ -11,7 +11,10 @@ import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAll
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
 import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
+import {
+  DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS, RETIREMENT_WARNING_DAYS, deploymentNameFor, isListedModel, modelsWithQuota, movesToAnotherDeployment, quotaWays, regionsWithQuota, retirementOf,
+  unlistedModelProblem,
+} from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
 export const MIN_AZD = [1, 37, 0];
@@ -108,11 +111,30 @@ export function lookUpResourceGroup(run, name, subscription) {
 }
 
 // ---------- model quota ----------
+// What is worth saying about the model before its quota: that it is not one the project deploys (deploy.mjs refuses it before this runs; the preflight on its own says so), that its
+// validation is pending, and that its retirement is near or past (the date is from lib/model.mjs; Azure serves a retired version with 410 Gone).
+export function modelNotes(model, now = Date.now()) {
+  if (!isListedModel(model)) return [check('model', 'Model', 'fail', `${model} is not a model this project deploys`, unlistedModelProblem(model))];
+  const notes = [];
+  if (!MODELS[model].validated) {
+    notes.push(check('model', 'Model', 'warn', `${model}: its validation is pending, the evals of this repository were run on ${DEFAULT_MODEL}, not on it`,
+      `Use --model ${DEFAULT_MODEL} (notebook: model = "${DEFAULT_MODEL}") for the behavior that was validated, or go on and read the Advisor's answers with that in mind.`));
+  }
+  const retirement = retirementOf(model, now);
+  if (retirement && retirement.daysLeft <= RETIREMENT_WARNING_DAYS) {
+    notes.push(check('model-retirement', 'Model', 'warn',
+      retirement.daysLeft < 0 ? `${model} was retired on ${retirement.date}: Azure no longer serves it` : `${model} retires on ${retirement.date} (in ${retirement.daysLeft} days)`,
+      'After that date the deployment answers 410 Gone and the Advisor stops answering. Plan the move to another model: docs/deployment.md#model-retirement.'));
+  }
+  return notes;
+}
+
+// ---------- model quota ----------
 // A capacity that was not chosen (adjustable) is lowered to the quota that is free, as long as the app still works with it; a capacity that was chosen is never changed,
 // and a refusal says what to do. The result of a lowered one carries the capacity to deploy.
 // `existing` is the capacity of the model deployment that this run updates, when it is already in Azure: the usage counts it, so it is free for this run, and a capacity
 // that was not chosen stays what it is, as a rerun with the local record does.
-export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', location, adjustable = false, existing = 0 }) {
+export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', location, adjustable = false, existing = 0, others }) {
   const row = (usages ?? []).find((usage) => usage?.name?.value === `OpenAI.${sku}.${model}`);
   if (!row) {
     return check('quota', 'Model quota', 'warn', `no ${sku} quota is listed for ${model} in ${location}; the deployment fails if the model is not offered there`,
@@ -141,12 +163,12 @@ export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', lo
       capacity: free,
     };
   }
+  const ways = quotaWays({ model, location, others });
   if (adjustable) {
     return check('quota', 'Model quota', 'fail', detail,
-      `${free} is free and the advisor needs at least ${MIN_CAPACITY}: ask for more quota in the Azure portal (Quotas), or use another --location${free > 0 ? `. Or accept that a busy minute is turned away (the harness does not repeat the call) with --model-capacity ${free}` : ''}.`);
+      `${free} is free and the advisor needs at least ${MIN_CAPACITY}. ${ways}${free > 0 ? ` Or accept that a busy minute is turned away (the harness does not repeat the call) with --model-capacity ${free}.` : ''}`);
   }
-  return check('quota', 'Model quota', 'fail', detail,
-    free > 0 ? `Use --model-capacity ${free} (or less), another --location, or ask for more quota in the Azure portal (Quotas).` : 'Use another --location, or ask for more quota in the Azure portal (Quotas).');
+  return check('quota', 'Model quota', 'fail', detail, `${free > 0 ? `Use --model-capacity ${free} (or less). ` : ''}${ways}`);
 }
 
 // The model deployment of this run in the list that Azure gives for a Foundry account: the one with its name, when it runs the model asked for. Its capacity is in thousand
@@ -295,20 +317,33 @@ export async function runPreflight(options, deps = {}) {
 
   if (phases.azure) {
     const recorded = options.environment ? deps.state?.azure : undefined;
+    // A model that is not validated, or that retires soon, is said first: it is the reason for a choice, not an obstacle, so it is a warning.
+    checks.push(...modelNotes(options.model ?? DEFAULT_MODEL, deps.now ?? Date.now()));
     // An environment that already holds the deployment this run would use has its quota counted in the usage; one that would get another model is a new deployment.
     if (recorded && !movesToAnotherDeployment({ model: options.model ?? DEFAULT_MODEL, modelDeployment: options.modelDeployment }, deps.state)) {
       checks.push(check('quota', 'Model quota', 'ok', 'this environment is already deployed; its model deployment is part of the current usage'));
     } else {
       await attempt('quota', 'Model quota', async () => {
         const location = options.location ?? 'swedencentral';
-        const usages = json('az', ['cognitiveservices', 'usage', 'list', '--location', location, ...(options.subscription ? ['--subscription', options.subscription] : [])]);
+        const usageOf = (region) => json('az', ['cognitiveservices', 'usage', 'list', '--location', region, ...(options.subscription ? ['--subscription', options.subscription] : [])]);
+        const usages = usageOf(location);
         const model = options.model ?? DEFAULT_MODEL;
         // Without the local record (a new notebook session, another machine) the deployment may still be in Azure: its capacity is part of the usage, and a rerun keeps it.
         const held = options.environment ? lookUpModelDeployment(run, {
           subscription: options.subscription, resourceGroup: options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`,
           foundryName: options.foundryName, deployment: deploymentNameFor({ model, modelDeployment: options.modelDeployment }), model,
         }) : undefined;
-        return quotaCheck(usages, { model, capacity: options.modelCapacity ?? String(DEFAULT_CAPACITY), location, adjustable: options.modelCapacityAuto === true, existing: held?.capacity ?? 0 });
+        const asked = { model, capacity: options.modelCapacity ?? String(DEFAULT_CAPACITY), location, adjustable: options.modelCapacityAuto === true, existing: held?.capacity ?? 0 };
+        const result = quotaCheck(usages, asked);
+        if (result.status !== 'fail') return result;
+        // Not enough: what else could be done is looked at from the same listing (the other models of the list), and in a few other regions, so that the advice names a region only
+        // when one has quota, and says so when none does.
+        progress('  the quota falls short: looking at the other models and at a few other regions ...');
+        const others = {
+          models: modelsWithQuota(usages, { except: model }),
+          regions: regionsWithQuota({ model, location, usageOf: (region) => { progress(`  looking at the quota in ${region} ...`); try { return usageOf(region); } catch { return undefined; } } }),
+        };
+        return quotaCheck(usages, { ...asked, others });
       });
     }
   }

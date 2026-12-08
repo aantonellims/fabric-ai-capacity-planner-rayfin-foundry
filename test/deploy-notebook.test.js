@@ -6,6 +6,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { buildInfoLine, readBuildInfo } from '../scripts/lib/build-info.mjs';
+import { DEFAULT_MODEL, MODELS } from '../scripts/lib/model.mjs';
 import { OUTPUT, SOURCE, buildNotebook, notebookText, parseCells } from '../scripts/build-deploy-notebook.mjs';
 import { STEP_ONE_OPTIONS, STEP_TWO_OPTIONS, parseArgs, optionProblems } from '../scripts/deploy.mjs';
 import { parseAgentArgs } from '../scripts/deploy-agents.mjs';
@@ -79,7 +80,7 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.equal(parameters.length, 1, 'exactly one cell is tagged "parameters"');
   assert.equal(parameters[0], notebook.cells.find((cell) => cell.cell_type === 'code'), 'the parameters cell is the first code cell');
   const text = sourceOf(parameters[0]);
-  for (const name of ['mode', 'subscription_id', 'source_zip', 'repo', 'ref', 'github_token_secret', 'environment', 'location', 'model_capacity', 'fabric_capacity_name', 'workspace_name', 'fuam_workspace', 'fuam_model',
+  for (const name of ['mode', 'subscription_id', 'source_zip', 'repo', 'ref', 'github_token_secret', 'environment', 'location', 'model', 'model_version', 'model_capacity', 'fabric_capacity_name', 'workspace_name', 'fuam_workspace', 'fuam_model',
     'skip_fuam', 'capacity_metrics_workspace_id', 'capacity_metrics_model_id', 'capacity_events_uri', 'capacity_events_database', 'allowed_model_ids', 'allow_all_models', 'foundry_endpoint', 'tenant_id', 'sp_client_id_secret', 'sp_client_secret_secret']) {
     assert.match(text, new RegExp(`^${name} = `, 'm'), `${name} is a parameter`);
   }
@@ -88,6 +89,8 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.match(text, /^allow_all_models = False/m, 'and the opt-out is never the default');
   assert.match(text, /^environment = "cuplanner"/m);
   assert.match(text, /^location = "swedencentral"/m);
+  assert.match(text, new RegExp(`^model = "${DEFAULT_MODEL.replace(/\./g, '\\.')}"`, 'm'), 'the model is the default of the scripts: the validated one');
+  assert.match(text, /^model_version = ""/m, 'and its version is left to the scripts');
   assert.match(text, /^repo = "aantonellims\/fabric-ai-capacity-planner-rayfin-foundry"/m);
   assert.match(text, /^ref = "main"/m);
   assert.match(text, /^skip_fuam = False/m);
@@ -172,6 +175,10 @@ const PARAMETER_PROBLEMS = [
   [{ mode: 'deploy', subscription_id: '' }, 'deploy needs subscription_id'],
   [{ tenant_id: 'a b' }, 'tenant_id'],
   [{ location: 'Sweden Central' }, 'location'],
+  [{ model: 'gpt-5.5' }, 'model must be one of gpt-6.1-terra, gpt-6.1-sol'],
+  [{ model: 'gpt-6.1-sol; rm' }, 'model must be one of'],
+  [{ model_version: 'a b' }, 'model_version'],
+  [{ model_version: 'v'.repeat(33) }, 'model_version'],
   [{ model_capacity: '0' }, 'model_capacity'],
   [{ model_capacity: 'lots' }, 'model_capacity'],
   [{ workspace_name: 'x'.repeat(257) }, 'workspace_name'],
@@ -249,7 +256,7 @@ defaults = {name: globals()[name] for name in PARAMETER_NAMES}
 defaults["skip_fuam"] = skip_fuam
 defaults["allow_all_models"] = allow_all_models
 full = read_parameters({**defaults, "mode": "deploy", "subscription_id": "${SUB}", "tenant_id": "contoso.onmicrosoft.com", "environment": "contoso", "location": "westeurope",
-                        "model_capacity": 300, "fabric_capacity_name": "My Capacity", "workspace_name": "My Planner Workspace", "fuam_workspace": "FUAM Monitoring", "fuam_model": "My FUAM Core",
+                        "model": "gpt-6.1-sol", "model_version": "2026-09-30", "model_capacity": 300, "fabric_capacity_name": "My Capacity", "workspace_name": "My Planner Workspace", "fuam_workspace": "FUAM Monitoring", "fuam_model": "My FUAM Core",
                         "capacity_metrics_workspace_id": "${G(4)}", "capacity_metrics_model_id": "${G(5)}", "capacity_events_uri": "https://abc.z1.kusto.fabric.microsoft.com",
                         "capacity_events_database": "Capacity Utilization", "allowed_model_ids": "${G(3)},${G(5)}", "foundry_endpoint": "https://aif-x.services.ai.azure.com/api/projects/x"})
 without_fuam = read_parameters({**defaults, "subscription_id": "${SUB}", "skip_fuam": True, "allowed_model_ids": "${G(3)}"})
@@ -274,6 +281,9 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   assert.deepEqual(optionProblems(preflight), [], 'what the notebook passes is valid for the scripts');
   const provision = parseArgs(argv(full.provision, 'provision'), 'provision');
   assert.deepEqual([provision.subscription, provision.environment, provision.location, provision.modelCapacity, provision.modelCapacityAuto], [SUB, 'contoso', 'westeurope', '300', false]);
+  assert.deepEqual([provision.model, provision.modelVersion, preflight.model, preflight.modelVersion], ['gpt-6.1-sol', '2026-09-30', 'gpt-6.1-sol', '2026-09-30'], 'the model and its version reach the checks and step 1');
+  assert.deepEqual(optionProblems(provision, 'provision'), [], 'a listed model is accepted by the scripts');
+  assert.ok(!argv(full['deploy-rayfin'], 'deploy-rayfin').includes('--model') && !argv(full['deploy-agents'], 'deploy-agents').includes('--model'), 'step 2 and the agent do not take the model');
   const rayfin = parseArgs(argv(full['deploy-rayfin'], 'deploy-rayfin'), 'rayfin');
   assert.deepEqual([rayfin.subscription, rayfin.environment, rayfin.capacityName, rayfin.workspaceName, rayfin.fuamWorkspace, rayfin.fuamModel], [SUB, 'contoso', 'My Capacity', 'My Planner Workspace', 'FUAM Monitoring', 'My FUAM Core']);
   assert.deepEqual([rayfin.capacityMetricsWorkspaceId, rayfin.capacityMetricsModelId, rayfin.capacityEventsUri, rayfin.capacityEventsDatabase, rayfin.allowedModels, rayfin.foundryEndpoint],
@@ -305,9 +315,9 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   for (const option of argv(full['deploy-rayfin'], 'deploy-rayfin').filter((word) => word.startsWith('--'))) assert.ok(!STEP_ONE_OPTIONS.includes(option.slice(2)), option);
 
   // A blank parameter leaves its option out, so the script's own default applies: the recommended capacity, which the prerequisite checks may lower to the quota that is free.
-  assert.deepEqual(argv(blank.provision, 'provision'), ['--environment', 'cuplanner', '--location', 'swedencentral']);
+  assert.deepEqual(argv(blank.provision, 'provision'), ['--environment', 'cuplanner', '--location', 'swedencentral', '--model', 'gpt-6.1-terra']);
   assert.deepEqual(argv(blank['deploy-rayfin'], 'deploy-rayfin'), ['--environment', 'cuplanner', '--allowed-models', G(2)]);
-  assert.deepEqual(argv(blank.preflight, 'preflight'), ['--environment', 'cuplanner', '--location', 'swedencentral', '--allowed-models', G(2)]);
+  assert.deepEqual(argv(blank.preflight, 'preflight'), ['--environment', 'cuplanner', '--location', 'swedencentral', '--model', 'gpt-6.1-terra', '--allowed-models', G(2)]);
   const unset = parseArgs(argv(blank.provision, 'provision'), 'provision');
   assert.deepEqual([unset.modelCapacity, unset.modelCapacityAuto], ['600', true]);
   assert.equal(parseArgs(argv(blank['deploy-rayfin'], 'deploy-rayfin'), 'rayfin').workspaceName, 'AI Capacity Planner', 'a blank workspace_name leaves the default workspace of the script');
@@ -319,6 +329,12 @@ result = {"full": {name: script_command(name, full) for name in scripts}, "witho
   const [node, script, ...rest] = commands.teardown.split(' ');
   assert.deepEqual([node, script], ['node', 'scripts/teardown.mjs']);
   assert.deepEqual(parseTeardownArgs(rest), { environment: 'contoso', yes: true });
+});
+
+test('the models the notebook accepts are the models the scripts deploy, and the first of them is the default', withPython, () => {
+  const names = inNotebook('result = list(MODEL_NAMES)');
+  assert.deepEqual(names, Object.keys(MODELS), 'a model added to scripts/lib/model.mjs is added to MODEL_NAMES of the notebook');
+  assert.equal(names[0], DEFAULT_MODEL);
 });
 
 test('the scripts that the self-test starts all start', withPython, () => {
