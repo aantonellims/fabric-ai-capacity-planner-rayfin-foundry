@@ -95,7 +95,7 @@ const errorCodeOf = (error) => (isObject(error) && typeof error.code === 'string
 // The model that a tool call names, if its arguments say so: the one id taken from the call, and none of the rest.
 function modelOf(args) {
   try {
-    const id = JSON.parse(typeof args === 'string' ? args : '{}')?.datasource_artifact_id;
+    const id = (typeof args === 'string' ? JSON.parse(args) : args)?.datasource_artifact_id;
     return typeof id === 'string' && GUID.test(id) ? id.toLowerCase() : null;
   } catch {
     return null;
@@ -273,6 +273,10 @@ export function createRoute({ fetch: request = fetch, token, sleep = wait, now =
     if (answer.status !== 200) return unreadable(answer.status, answer.json);
     const parts = answer.json?.definition?.parts;
     if (!Array.isArray(parts)) return { ok: false, reason: 'The definition of the agent has no parts that this tool can read.' };
+    // A definition whose parts are not the ones this tool knows would otherwise read as an agent with no model, and an allow-list would pass it: unknown is not empty.
+    const paths = parts.map((part) => (isObject(part) && typeof part.path === 'string' ? part.path : ''));
+    if (!paths.some((path) => path.startsWith('Files/Config/'))) return { ok: false, reason: 'The definition of the agent is not in the form this tool reads (parts under Files/Config/).' };
+    if (!paths.some((path) => path.startsWith(`Files/Config/${stage}/`))) return { ok: false, reason: `The definition of the agent has no ${stage} stage.` };
 
     const semanticModels = [];
     let otherSources = 0;

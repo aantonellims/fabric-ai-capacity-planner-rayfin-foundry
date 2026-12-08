@@ -140,10 +140,23 @@ test('a definition that cannot be read is not an error of the run but a result: 
   const refusal = service([[at('POST', definitionUrl), () => json({ errorCode: 'InsufficientPrivileges', message: CANARIES.error }, 403)]]);
   const result = await refusal.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
   assert.deepEqual(result, { ok: false, reason: 'Fabric answered HTTP 403 (InsufficientPrivileges) when asked for the definition of the agent.' });
-  const empty = service([[at('POST', definitionUrl), () => json({ definition: { parts: [part('.platform', {})] } })]]);
-  assert.deepEqual(await empty.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' }), { ok: true, semanticModels: [], otherSources: 0 });
   const odd = service([[at('POST', definitionUrl), () => json({ nothing: true })]]);
   assert.equal((await odd.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' })).ok, false);
+});
+
+test('a definition in a form that is not understood is unreadable, never an agent with no models: an allow-list must not be passed because the parts were not recognised', async () => {
+  const oldForm = service([[at('POST', definitionUrl), () => json({ definition: { parts: [part('DataAgentV1.json', { executionState: 'x' }), part('.platform', {})] } })]]);
+  const unknown = await oldForm.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' });
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.reason, /not in the form this tool reads/);
+
+  const noStage = service([[at('POST', definitionUrl), () => json({ definition: { parts: [part('Files/Config/data_agent.json', {}), part('Files/Config/draft/stage_config.json', {})] } })]]);
+  const unpublished = await noStage.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'published' });
+  assert.equal(unpublished.ok, false);
+  assert.match(unpublished.reason, /has no published stage/);
+
+  // An agent that has a stage and no data source is one with no models: that is a result.
+  assert.deepEqual(await noStage.route.dataSources({ workspaceId: WS, agentId: AGENT, stage: 'draft' }), { ok: true, semanticModels: [], otherSources: 0 });
 });
 
 // ---- the route to the agent ----
@@ -193,12 +206,13 @@ test('the DAX queries of an answer are counted by their calls, once each, howeve
 });
 
 test('an answer is read whatever its line endings and however it is chunked, and a call whose arguments cannot be read still counts', async () => {
-  const body = stream([execute(1), { ...call(2, 'askPBI.tool.execute', {}), arguments: '{not json' }]).replace(/\n/g, '\r\n');
+  const body = stream([execute(1), { ...call(2, 'askPBI.tool.execute', {}), arguments: '{not json' }, { ...call(3, 'askPBI.tool.execute', {}), arguments: { datasource_artifact_id: MODEL_B.toUpperCase(), code: CANARIES.dax } }]).replace(/\n/g, '\r\n');
   const chunks = body.match(/[\s\S]{1,37}/g);
   const pieces = new ReadableStream({ start(controller) { chunks.forEach((chunk) => controller.enqueue(new TextEncoder().encode(chunk))); controller.close(); } });
   const { route } = service([[startsWith('POST', `${BASE}/responses`), () => new Response(pieces, { status: 200, headers: { 'content-type': 'text/event-stream' } })]]);
   const summary = await route.ask({ base: BASE, question: 'q', stage: 'draft' });
-  assert.deepEqual([summary.ok, summary.toolCalls, summary.models], [true, 2, [MODEL_A]]);
+  assert.deepEqual([summary.ok, summary.toolCalls, summary.models.sort()], [true, 3, [MODEL_A, MODEL_B]], 'arguments that come as an object are read as well');
+  assert.ok(!JSON.stringify(summary).includes(CANARIES.dax));
 });
 
 test('an answer in one JSON document is read like the stream, and one that is still being made is asked about until it is done, but not for ever', async () => {

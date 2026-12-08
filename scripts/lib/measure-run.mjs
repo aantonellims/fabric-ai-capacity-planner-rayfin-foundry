@@ -141,7 +141,7 @@ async function execute(options, io) {
     const age = held.serverNowMs - entry.newestMs;
     if (!(age <= MAX_EVENT_AGE_MS)) {
       throw refuse(
-        `The newest event of the capacity ${need.id} in the accelerator is ${Math.round(age / 60_000)} minutes old (the limit is ${MAX_EVENT_AGE_MS / 60_000}). The accelerator has stopped receiving events, so the questions would leave no rows to read.`,
+        `The newest event of the capacity ${need.id} in the accelerator is ${Number.isFinite(age) ? `${Math.round(age / 60_000)} minutes old` : 'of an age that cannot be read'} (the limit is ${MAX_EVENT_AGE_MS / 60_000}). The accelerator has stopped receiving events, so the questions would leave no rows to read.`,
         'Open its Eventstream in Fabric and check that the destination is Running, not Failed: an Eventstream whose destination failed ingests nothing, and creating it does not say so.',
         'If the Eventstream is Running, the capacity itself may have had no operation for that long (a quiet capacity reports nothing, and cannot be told from a stopped accelerator): ask the agent a question by hand, wait a minute, and run the command again.',
       );
@@ -194,6 +194,7 @@ async function execute(options, io) {
   for (const question of questions) {
     if (records.length > 0) {
       const delay = nextAllowed(records[records.length - 1].answeredMs) - serverNow();
+      if (delay > 1000) say(`Waiting ${Math.round(delay / 1000)} seconds before ${question.id}: the rows of two questions must not share a minute of the capacity.`);
       if (delay > 0) await io.sleep(delay, io.signal);
     }
     if (io.signal?.aborted) { stops.push(`Stopped by you after ${plural(records.length, 'question', 'questions')}: no more questions were sent.`); break; }
