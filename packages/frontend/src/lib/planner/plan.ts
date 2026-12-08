@@ -262,8 +262,9 @@ export function buildPlan(
   const headroomScale = maxAdoptionScale(full, baseline, focusSku, policy, background);
   const recommendedHeadroom = recommended ? (recommended.sku === focusSku ? headroomScale : maxAdoptionScale(full, baseline, recommended.sku, policy, background)) : null;
 
+  // An agent billed on demand is not on the capacity: moving its cost moves nothing here, so it is not a driver.
   const includeTokens = scenario.workloads.some(
-    (w) => w.mode === 'data-agent' && w.agentOnThisCapacity
+    (w) => w.mode === 'data-agent' && w.agentOnThisCapacity && w.agentOnDemand !== true
   );
 
   const notes: string[] = [];

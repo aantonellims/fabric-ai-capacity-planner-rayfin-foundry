@@ -308,6 +308,8 @@ function patchWorkload(
         `${prefix}Data agent counted on this capacity: ${yesNo(workload.agentOnThisCapacity)} → ${yesNo(agentOnThisCapacity)}`
       );
       workload = { ...workload, agentOnThisCapacity };
+      // An agent that is not counted is billed nowhere: where it was billed goes with it, so counting it again starts on the capacity.
+      if (!agentOnThisCapacity) delete workload.agentOnDemand;
     }
   }
 

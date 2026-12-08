@@ -139,7 +139,6 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
     for (const workload of workloads) {
       if (workload.expected <= 0) continue;
       let workloadQuestions = 0;
-      let workloadAi = 0;
       const sessions = sampler.poisson((workload.expected * volume) / questionsPerSession);
       for (let s = 0; s < sessions; s += 1) {
         const startTimepoint = pickTimepoint(cumulative, sampler.uniform() * total);
@@ -151,7 +150,9 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
           workload.profile.draw(sampler, draw);
           raw[timepoint] += draw.daxCu;
           daxTotal += draw.daxCu;
-          workloadAi += draw.aiCu;
+          // The same draws either way: where the agent is billed moves its CU-s, it does not change what it costs.
+          if (workload.onDemand) demandTotal += draw.aiCu;
+          else aiTotal += draw.aiCu;
           workloadQuestions += 1;
         }
       }
@@ -159,11 +160,10 @@ export function simulate(request: SimulationRequest, scale: number): Simulation 
       if (dailyTokens && workloadQuestions > 0) {
         const mean = workloadQuestions * dailyTokens.mean;
         const spread = Math.sqrt(workloadQuestions) * dailyTokens.sd;
-        workloadAi += Math.max(0, mean + spread * sampler.normal());
+        const tokens = Math.max(0, mean + spread * sampler.normal());
+        if (workload.onDemand) demandTotal += tokens;
+        else aiTotal += tokens;
       }
-      // The same draws either way: where the agent is billed moves its CU-s, it does not change what it costs.
-      if (workload.onDemand) demandTotal += workloadAi;
-      else aiTotal += workloadAi;
       count += workloadQuestions;
     }
 

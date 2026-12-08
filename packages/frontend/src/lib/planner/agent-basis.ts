@@ -4,7 +4,7 @@
  * only while the figure is still the one it gave: whoever types another number, the admin or the advisor, makes the
  * number their own, so the plan never says "measured" of a number nobody measured.
  */
-import { LIMITS } from './constants';
+import { LIMITS, TOKEN_CU_SECONDS_PER_1K } from './constants';
 import { daxMean } from './dax-cost';
 import { formatInt, formatPct, formatQueryCu } from './format';
 import { cleanLabel, measuredDayText, precisionPctOf } from './measurement';
@@ -183,6 +183,8 @@ function rowsBasis(value: Record<string, unknown>, agentCuSeconds: number): Agen
   if (!isNum(rows) || !Number.isInteger(rows) || rows < 1 || rows > 1e9) return undefined;
   if (!isNum(agents) || !Number.isInteger(agents) || agents < 1 || agents > 1e6) return undefined;
   if (!isNum(days) || !Number.isInteger(days) || days < 1 || days > 366) return undefined;
+  // The figure is the rows a question leaves times the cost of a row: a file whose arithmetic is false names no basis.
+  if (Math.abs(Math.max(1, Math.round(rowsPerQuestion * perRowCuSeconds)) - cuSeconds) > 1) return undefined;
   return { kind: 'rows', cuSeconds, rowsPerQuestion, perRowCuSeconds, rows, agents, days };
 }
 
@@ -191,6 +193,10 @@ function tokensBasis(value: Record<string, unknown>, agentCuSeconds: number): Ag
   if (!isNum(cuSeconds) || cuSeconds <= 0 || cuSeconds > 1e7 || !near(cuSeconds, agentCuSeconds)) return undefined;
   if (!isNum(inputTokens) || inputTokens < 0 || inputTokens > 5e6 || !isNum(outputTokens) || outputTokens < 0 || outputTokens > 5e6) return undefined;
   if (!isNum(cachedSharePct) || cachedSharePct < 0 || cachedSharePct > 100) return undefined;
+  // The same sum the planner prices tokens with: a file whose figure is not what its tokens come to names no basis.
+  const cached = (inputTokens * cachedSharePct) / 100;
+  const priced = ((inputTokens - cached) * TOKEN_CU_SECONDS_PER_1K.input + cached * TOKEN_CU_SECONDS_PER_1K.cachedInput + outputTokens * TOKEN_CU_SECONDS_PER_1K.output) / 1000;
+  if (Math.abs(Math.round(priced) - cuSeconds) > 1) return undefined;
   return { kind: 'tokens', cuSeconds, inputTokens, cachedSharePct, outputTokens };
 }
 
@@ -211,7 +217,7 @@ export function normalizeAgentBasis(value: unknown, agentCuSeconds: number, samp
   if (!isNum(questions) || !Number.isInteger(questions) || questions < 1 || questions > MAX_MEASURED_QUESTIONS) return undefined;
   if (!isPlausibleDay(measuredOn)) return undefined;
   if (entry === 'file' && (samples === undefined || samples.length !== questions)) return undefined;
-  const dax = normalizeDax(value.dax);
+  const dax = entry === 'file' ? normalizeDax(value.dax) : undefined;
   const label = typeof agentName === 'string' ? cleanLabel(agentName) : '';
   const precisionPct = entry === 'file' && samples ? precisionPctOf(samples) : null;
   return {

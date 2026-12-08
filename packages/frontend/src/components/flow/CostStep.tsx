@@ -788,11 +788,13 @@ function AgentCostSection({
   const planBasis = agent.basis ?? null;
   const measured = planBasis?.kind === 'measured' ? planBasis : null;
   // Nothing is assumed: the tokens start empty, and a cost that is not set yet blocks the forecast until it is.
-  const [tokens, setTokens] = useState<AgentTokens>(() => tokensOfBasis(planBasis));
+  const [tokensTyped, setTokens] = useState<AgentTokens>(() => tokensOfBasis(planBasis));
   const [rowsTyped, setRowsTyped] = useState(() => (planBasis?.kind === 'rows' ? planBasis.rowsPerQuestion : 0));
   const [questionsTyped, setQuestionsTyped] = useState(0);
   // A choice with nothing to hold yet (no tokens typed, no rows said) leaves no basis in the plan: this remembers it. Tokens come first.
   const [pick, setPick] = useState<'tokens' | 'agents' | null>('tokens');
+  // What the plan holds wins over what was typed before it changed under the fields (a scenario file loaded meanwhile).
+  const tokens = planBasis?.kind === 'tokens' ? tokensOfBasis(planBasis) : tokensTyped;
   const fromTokens = tokensCost(tokens);
   const summary = reference?.summary ?? null;
   const rowsSource = summary !== null && reference ? agentRowsSource(summary, reference.days) : null;
@@ -804,7 +806,14 @@ function AgentCostSection({
   else if (planBasis?.kind === 'tokens') basis = 'tokens';
   else if (planBasis?.kind === 'rows') basis = 'agents';
   else if (pick !== null && (held === null || held <= 0)) basis = pick;
-  const rowsShown = questionsTyped > 0 && rowsSource ? rowsSource.rows / questionsTyped : rowsTyped;
+  // The questions typed count only while they are what the plan's rows came from.
+  const questionsActive =
+    questionsTyped > 0 && rowsSource !== null && (planBasis?.kind !== 'rows' || Math.abs(rowsSource.rows / questionsTyped - planBasis.rowsPerQuestion) < 1e-6) ? questionsTyped : 0;
+  const rowsShown = questionsActive > 0 && rowsSource ? rowsSource.rows / questionsActive : planBasis?.kind === 'rows' ? planBasis.rowsPerQuestion : rowsTyped;
+  // The figure explains itself from the basis the plan holds, whether or not the history of the capacity is read just now.
+  const explainSummary =
+    summary ?? (planBasis?.kind === 'rows' ? { sufficiency: 'enough' as const, cuSeconds: planBasis.perRowCuSeconds, requests: planBasis.rows, agents: planBasis.agents, range: null } : null);
+  const explainDays = reference?.days ?? (planBasis?.kind === 'rows' ? planBasis.days : undefined);
 
   const editTokens = (change: Partial<AgentTokens>) => {
     const next = { ...tokens, ...change };
@@ -895,7 +904,7 @@ function AgentCostSection({
               setPick(null);
               onChange({ cuSeconds });
             }}
-            info={explainAgentCost({ basis, cuSeconds: agent.cuSeconds, tokens, summary, days: reference?.days, measured, rowsPerQuestion: planBasis?.kind === 'rows' ? planBasis.rowsPerQuestion : undefined })}
+            info={explainAgentCost({ basis, cuSeconds: agent.cuSeconds, tokens, summary: explainSummary, days: explainDays, measured, rowsPerQuestion: planBasis?.kind === 'rows' ? planBasis.rowsPerQuestion : undefined })}
           />
           <div data-explains="" className="flex flex-wrap items-center gap-200">
             <Badge tone={tone}>{badge}</Badge>
@@ -978,7 +987,7 @@ function AgentCostSection({
                   placeholder="Not set"
                   min={0}
                   max={1_000_000}
-                  value={questionsTyped}
+                  value={questionsActive}
                   onChange={(questions) => {
                     setQuestionsTyped(questions);
                     applyRows({ questions });

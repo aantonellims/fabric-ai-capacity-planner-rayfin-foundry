@@ -424,6 +424,7 @@ function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
       if (!isRecord(item)) continue;
       const mode: AgentMode = item.mode === 'external-skill' ? 'external-skill' : 'data-agent';
       const requestedProfile = str(item.profileId, profiles[0].id);
+      const agentOnThisCapacity = bool(item.agentOnThisCapacity, true);
       workloads.push({
         id: str(item.id, newId('wl')),
         name: str(item.name, 'AI workload'),
@@ -432,8 +433,9 @@ function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
         questionsPerUserPerDay: num(item.questionsPerUserPerDay, 0, 0, 1000),
         profileId: profiles.some((p) => p.id === requestedProfile) ? requestedProfile : profiles[0].id,
         daxOnThisCapacity: bool(item.daxOnThisCapacity, true),
-        agentOnThisCapacity: bool(item.agentOnThisCapacity, true),
-        ...(item.agentOnDemand === true ? { agentOnDemand: true } : {}),
+        agentOnThisCapacity,
+        // Where the agent is billed means something only for a data agent that is counted.
+        ...(item.agentOnDemand === true && mode === 'data-agent' && agentOnThisCapacity ? { agentOnDemand: true } : {}),
       });
     }
   }

@@ -273,7 +273,9 @@ describe('readCapacityOperations', () => {
   it('leaves out the operations that were billed on demand, which draw no capacity unit: an anti-join with the raw events of the same window and one hour more, and nothing else is read', async () => {
     const csl = operationsQuery(MODEL, WINDOW) ?? '';
     expect(csl).toContain('let onDemand = CapacityEventsRaw');
-    expect(csl).toContain('| where time >= datetime(2026-11-18T13:21:00Z) and time < datetime(2026-11-18T13:24:30.500Z) + 1h');
+    // `time` is a KQL keyword: bracketed, as the accelerator's own queries write it. Left bare, the service refuses the whole query.
+    expect(csl).toContain("| where ['time'] >= datetime(2026-11-18T13:21:00Z) and ['time'] < datetime(2026-11-18T13:24:30.500Z) + 1h");
+    expect(csl).not.toMatch(/\| where time /);
     expect(csl).toContain('| where tostring(data.billingMode) == "OnDemand"');
     expect(csl).toContain('| project id;');
     expect(csl).toContain('| join kind=leftanti onDemand on id');

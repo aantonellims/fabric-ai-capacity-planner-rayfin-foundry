@@ -74,6 +74,13 @@ describe('a data agent billed on demand', () => {
     expect(demand.added.dailyQuestions).toBeCloseTo(capacity.added.dailyQuestions, 6);
   });
 
+  it('leaves the sensitivity without a data agent line when the agent is on demand: moving its cost moves nothing on the capacity', () => {
+    const capacity = buildPlan(planned(false), simulateAll(buildSimulationRequest(planned(false))));
+    const demand = buildPlan(planned(true), simulateAll(buildSimulationRequest(planned(true))));
+    expect(capacity.sensitivity.some((row) => /data agent/i.test(row.label))).toBe(true);
+    expect(demand.sensitivity.some((row) => /data agent/i.test(row.label))).toBe(false);
+  });
+
   it('counts the margin on the on-demand CU-s too, so the line says what the plan holds', () => {
     const scenario = planned(true);
     const padded = { ...scenario, policy: { ...scenario.policy, aiMarginPct: 25 } };
@@ -100,6 +107,9 @@ describe('a data agent billed on demand', () => {
     expect(plain.ok && plain.scenario.workloads[0].agentOnDemand).toBeFalsy();
     const odd = parseScenario(JSON.stringify({ ...planned(true), workloads: [{ ...planned(true).workloads[0], agentOnDemand: 'yes' }] }));
     expect(odd.ok && odd.scenario.workloads[0].agentOnDemand).toBeFalsy();
+    // Where an agent is billed means nothing for one that is not counted: a file that says both keeps neither.
+    const notCounted = parseScenario(JSON.stringify({ ...planned(true), workloads: [{ ...planned(true).workloads[0], agentOnThisCapacity: false }] }));
+    expect(notCounted.ok && notCounted.scenario.workloads[0].agentOnDemand).toBeFalsy();
   });
 
   it('is given to the Advisor as on-demand CU-s apart from the load, with a sentence that says so', () => {
