@@ -94,7 +94,7 @@ export function explainHourlyAverage(days: number, sku: string, selection?: DayS
       days === 1
         ? ' on that day. Nothing is averaged across days. An hour with no readings shows as no use'
         : ', averaged over the days on which the capacity ran that hour. A paused capacity writes no readings, so an hour it did not run is left out of the average, not counted as no use; an hour that has at least half of its readings counts as run and is the mean of the readings it has, and one with fewer is left out as well'
-    }. Readings above ${OUTLIER_PCT}% are left out as pause and resume artifacts.`,
+    }. Readings above ${OUTLIER_PCT}% of the capacity (what a paused capacity is billed for the consumption it still held, booked at one timepoint) are left out of the hours, and counted: see the spikes under the chart.`,
     note: 'A reading taken on another size is converted to the current one.',
   };
 }

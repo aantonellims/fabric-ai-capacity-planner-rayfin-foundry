@@ -44,7 +44,7 @@ describe('a capacity that is paused every night', () => {
 
     // Step 2: the working days hold 10 of the 14 spikes, and most of their consumption.
     const notice = await within(step(2)).findByRole('group', { name: 'Spikes in the days picked' });
-    expect(notice).toHaveTextContent(/^10 spikes left out hold \d+% of the consumption of the days picked\./);
+    expect(notice).toHaveTextContent(/^10 spikes left out hold \d+\.\d% of the consumption of the days picked\./);
     expect(notice).toHaveTextContent('The existing load is understated by about that share.');
     const baselines = within(step(2)).getByRole('group', { name: 'Baseline for the spikes' });
     expect(within(baselines).getByRole('radio', { name: 'Leave them out (as read)' })).toBeChecked();
@@ -75,6 +75,6 @@ describe('a capacity that is paused every night', () => {
     const days = await within(step(2)).findByRole('group', { name: 'Days of the history' });
     fireEvent.click(within(days).getByRole('button', { name: 'Weekend' }));
     const notice = await within(step(2)).findByRole('group', { name: 'Spikes in the days picked' });
-    expect(notice).toHaveTextContent(/^4 spikes left out hold \d+% of the consumption of the days picked\./);
+    expect(notice).toHaveTextContent(/^4 spikes left out hold \d+\.\d% of the consumption of the days picked\./);
   }, scaled(30_000));
 });

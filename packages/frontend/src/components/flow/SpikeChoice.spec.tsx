@@ -23,7 +23,7 @@ describe('the choice of baseline for the spikes of the days picked', () => {
   it('says how many spikes were left out and what share of the consumption of the days picked they hold, and that the load is understated', () => {
     renderChoice(spikes());
     const group = screen.getByRole('group', { name: 'Spikes in the days picked' });
-    expect(group).toHaveTextContent('19 spikes left out hold 70% of the consumption of the days picked.');
+    expect(group).toHaveTextContent('19 spikes left out hold 70.2% of the consumption of the days picked.');
     expect(group).toHaveTextContent('The existing load is understated by about that share.');
   });
 
@@ -54,7 +54,7 @@ describe('the choice of baseline for the spikes of the days picked', () => {
   it('says what the baseline keeps, and by how much it raises an hour, when it keeps their consumption', () => {
     renderChoice(spikes({ mode: 'kept' }), { ...DEFAULT_DAY_CHOICE, spikes: 'kept' });
     const group = screen.getByRole('group', { name: 'Spikes in the days picked' });
-    expect(group).toHaveTextContent('19 spikes hold 70% of the consumption of the days picked: the baseline keeps it, spread over the 24 hours of the day each was read in.');
+    expect(group).toHaveTextContent('19 spikes hold 70.2% of the consumption of the days picked: the baseline keeps it, spread over the 24 hours of the day each was read in.');
     expect(group).toHaveTextContent('Their consumption adds about 14.3 points to an average hour of these days.');
     expect(group).not.toHaveTextContent('understated');
   });

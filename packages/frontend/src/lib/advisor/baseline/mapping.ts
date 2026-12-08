@@ -1,5 +1,5 @@
 import type { BaselineQuality, BaselineToolResult, CapacityBaseline } from '@/lib/advisor/contracts';
-import { formatPrecision } from '@/lib/planner/format';
+import { formatPct } from '@/lib/planner/format';
 import type { Baseline } from '@/lib/planner/types';
 
 import { dateLabel, loadProfile, readingSpikes, type DayChoice, type LoadProfile, type SpikeReport } from './days';
@@ -61,9 +61,9 @@ function spikeClause(quality: BaselineQuality, spikes: SpikeReport | null | unde
     return n > 0 ? `${n} ${noun(n)} in the reading ${n === 1 ? 'was' : 'were'} left out, none of them in the days these figures are of` : null;
   }
   const n = spikes.count;
-  const held = `${n} ${noun(n)}, holding ${formatPrecision(spikes.sharePct)} of the consumption of the days these figures are of,`;
+  const held = `${n} ${noun(n)}, holding ${formatPct(spikes.sharePct, 1)} of the consumption of the days these figures are of,`;
   if (spikes.mode === 'kept') return `${held} ${n === 1 ? 'is' : 'are'} counted: spread over the 24 hours of the day each was read in`;
-  return `${held} ${n === 1 ? 'was' : 'were'} left out${spikes.material ? ', so the existing load is understated (step 2 can keep that consumption)' : ''}`;
+  return `${held} ${n === 1 ? 'was' : 'were'} left out${spikes.material ? ', so the existing load is understated (a baseline that keeps that consumption is offered when the load is read in step 2)' : ''}`;
 }
 
 /**

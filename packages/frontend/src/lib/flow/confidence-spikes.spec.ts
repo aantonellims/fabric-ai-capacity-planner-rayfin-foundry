@@ -31,7 +31,7 @@ describe('the confidence in a load that has spikes', () => {
     expect(clean.state).toBe('good');
     expect(left.state).toBe('fair');
     expect(left.score).toBeLessThan(clean.score);
-    expect(left.text).toBe('Read from FUAM over 14 days, but its 19 spikes (readings above 500% of the capacity) hold 64% of the days’ consumption, which the baseline leaves out.');
+    expect(left.text).toBe('Read from FUAM over 14 days, but its 19 spikes (readings above 500% of the capacity) hold 63.5% of the days’ consumption, which the baseline leaves out.');
   });
 
   it('takes the level of the whole forecast down from high to medium, and the evidence with it', () => {
@@ -57,7 +57,7 @@ describe('the confidence in a load that has spikes', () => {
     expect(kept.state).toBe('good');
     expect(kept.score).toBeGreaterThan(left.score);
     expect(kept.score).toBeLessThan(loadFactor(run(read())).score);
-    expect(kept.text).toBe('Read from FUAM over 14 days. The baseline keeps the consumption of its 19 spikes (64% of the days’ consumption), spread evenly over the 24 hours of the day each was read in: an assumption.');
+    expect(kept.text).toBe('Read from FUAM over 14 days. The baseline keeps the consumption of its 19 spikes (63.5% of the days’ consumption), spread evenly over the 24 hours of the day each was read in: an assumption.');
     expect(run(read({ ...LEFT_OUT, kept: true })).level).toBe('high');
   });
 
@@ -73,19 +73,19 @@ describe('the confidence in a load that has spikes', () => {
   });
 
   it('is said for one spike in the singular', () => {
-    expect(loadFactor(run(read({ ...LEFT_OUT, count: 1 }))).text).toContain('its 1 spike (readings above 500% of the capacity) holds 64%');
+    expect(loadFactor(run(read({ ...LEFT_OUT, count: 1 }))).text).toContain('its 1 spike (readings above 500% of the capacity) holds 63.5%');
   });
 
   it('names keeping their consumption as the step that raises it, when it is the first thing to do', () => {
     const c = confidenceOf({ load: read(LEFT_OUT), agent: AGENT, dax: DAX, source: 'fuam' });
-    expect(c.next).toBe('Keep the consumption of the spikes the baseline leaves out (step 2): they hold 64% of the days’ consumption.');
+    expect(c.next).toBe('Read the load in step 2 and keep the consumption of the spikes the baseline leaves out: they hold 63.5% of the days’ consumption.');
     expect(confidenceOf({ load: read({ ...LEFT_OUT, kept: true }), agent: AGENT, dax: DAX, source: 'fuam' }).next).toBeNull();
   });
 
   it('puts keeping their consumption among the steps that raise the score, with the points it gives', () => {
     const c = run(read(LEFT_OUT));
     const options = raiseOptions(c, FIT);
-    const keep = options.find((option) => option.text.startsWith('Keep the consumption of the spikes'));
+    const keep = options.find((option) => option.text.includes('keep the consumption of the spikes'));
     expect(keep).toBeDefined();
     expect(keep!.gain).toBe(scoreConfidence(run(read({ ...LEFT_OUT, kept: true })), FIT).score - scoreConfidence(c, FIT).score);
     expect(keep!.gain).toBeGreaterThanOrEqual(2);

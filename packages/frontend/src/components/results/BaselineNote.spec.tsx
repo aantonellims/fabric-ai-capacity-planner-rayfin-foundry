@@ -38,9 +38,9 @@ describe('the verdict, on the baseline of the existing load', () => {
     banner(withSpikes(spikes()));
     const note = screen.getByText(/The existing load leaves out 19 pause or resume spikes/);
     expect(note).toHaveTextContent('Existing load.');
-    expect(note).toHaveTextContent('hold 70% of the consumption of the days the existing load was read from');
+    expect(note).toHaveTextContent('hold 70.2% of the consumption of the days the existing load was read from');
     expect(note).toHaveTextContent('understated by about that share');
-    expect(note).toHaveTextContent('Step 2 offers a baseline that keeps that consumption');
+    expect(note).toHaveTextContent('When the load is read in step 2, a baseline that keeps that consumption is offered');
     expect(screen.getByRole('button', { name: 'About the baseline for the spikes' })).toBeInTheDocument();
   });
 
@@ -84,14 +84,14 @@ describe('the card of what the forecast rests on, on the baseline', () => {
 describe('the charts, on the baseline', () => {
   it('say under the day chart which baseline its existing load is', () => {
     render(<DayChart scenario={withSpikes(spikes({ mode: 'kept' }))} plan={plan} onFocus={() => undefined} />);
-    expect(screen.getByText('Existing load: spikes kept (19 hold 70% of the consumption).')).toBeInTheDocument();
+    expect(screen.getByText('Existing load: spikes kept (19 hold 70.2% of the consumption).')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'About the baseline for the spikes' })).toBeInTheDocument();
   });
 
   it('say it under the month chart, after the day the existing load stands for', () => {
     render(<MonthChart scenario={withSpikes(spikes())} plan={plan} loadMode="busy" />);
     const note = screen.getByText(/Your existing load is its busy day, every day of the month\./);
-    expect(note).toHaveTextContent('Existing load: spikes left out (19 hold 70% of the consumption).');
+    expect(note).toHaveTextContent('Existing load: spikes left out (19 hold 70.2% of the consumption).');
   });
 
   it('say nothing without spikes', () => {

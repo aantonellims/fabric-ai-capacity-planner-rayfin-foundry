@@ -2,7 +2,7 @@ import { InfoTip } from '@/components/Explain';
 import { Segmented } from '@/components/ui';
 import type { DayChoice } from '@/lib/advisor/baseline';
 import { explainSpikeChoice } from '@/lib/explain/capacity';
-import { formatPrecision } from '@/lib/planner/format';
+import { formatPct } from '@/lib/planner/format';
 import type { SpikeMode, SpikeReport } from '@/lib/planner/types';
 
 const OPTIONS: { value: SpikeMode; label: string }[] = [
@@ -28,7 +28,7 @@ export function SpikeChoice({
   onChange: (choice: DayChoice) => void;
 }) {
   if (!spikes || spikes.count === 0) return null;
-  const share = formatPrecision(spikes.sharePct);
+  const share = formatPct(spikes.sharePct, 1);
   const kept = spikes.mode === 'kept';
   // A small share asks nothing of the admin, but a choice that is on stays in view so that it can be taken back.
   const offered = spikes.material || kept;

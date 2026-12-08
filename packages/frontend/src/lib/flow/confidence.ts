@@ -11,7 +11,7 @@
 import { THIN_DAYS } from '@/lib/advisor/baseline/days';
 import { DEFAULT_SOURCE, sourceName } from '@/lib/advisor/baseline/sources';
 import type { BaselineSourceId } from '@/lib/advisor/baseline/types';
-import { formatPrecision } from '@/lib/planner/format';
+import { formatPct } from '@/lib/planner/format';
 
 import type { CostBasis } from './history';
 
@@ -129,8 +129,8 @@ const SOURCE_NAME = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The share of the days' consumption that spikes hold, as the app writes it: a tenth below 10%, whole above. */
-const shareOf = (pct: number) => formatPrecision(pct);
+/** The share of the days' consumption that spikes hold, as the app writes it everywhere: to a tenth of a point, the precision "material" is judged at. */
+const shareOf = (pct: number) => formatPct(pct, 1);
 
 function loadFactor(load: LoadEvidence): FactorBase {
   const label = 'Existing load';
@@ -477,7 +477,7 @@ export function confidenceOf(input: ConfidenceInput): Confidence {
         ? 'Refresh FUAM (run its Load_Capacity_Metrics_E2E pipeline) and read the load again.'
         : 'Refresh the Capacity Metrics model and read the load again.';
   } else if (input.load.kind === 'read' && input.load.spikes?.material && !input.load.spikes.kept) {
-    next = `Keep the consumption of the spikes the baseline leaves out (step 2): they hold ${shareOf(input.load.spikes.sharePct)} of the days’ consumption.`;
+    next = `Read the load in step 2 and keep the consumption of the spikes the baseline leaves out: they hold ${shareOf(input.load.spikes.sharePct)} of the days’ consumption.`;
   } else if (input.agent.kind === 'excluded') {
     next = 'If your questions go through a Fabric data agent, count its cost too (step 4): its tokens are billed to the capacity as well.';
   } else if (input.agent.kind === 'none') {
@@ -584,7 +584,7 @@ export function raiseOptions(confidence: Confidence, plan: ScoredPlan): RaiseOpt
   if (input.load.kind === 'manual') add('Read the load from FUAM instead of typing it.', { load: { kind: 'read', source: 'fuam', stale: false, sparse: false, windowDays: 14 } });
   if (input.load.kind === 'read' && input.load.stale) add('Refresh the source and read the load again.', { load: { ...input.load, stale: false } });
   if (input.load.kind === 'read' && input.load.spikes?.material && !input.load.spikes.kept) {
-    add('Keep the consumption of the spikes the baseline leaves out (step 2): a baseline that holds all of what the capacity consumed.', { load: { ...input.load, spikes: { ...input.load.spikes, kept: true } } });
+    add('Read the load in step 2 and keep the consumption of the spikes the baseline leaves out: a baseline that holds all of what the capacity consumed.', { load: { ...input.load, spikes: { ...input.load.spikes, kept: true } } });
   }
   if (input.load.kind === 'read' && input.load.days && input.load.days.used < THIN_DAYS) add('Plan with more days of the history (step 2).', { load: { ...input.load, days: { ...input.load.days, used: THIN_DAYS } } });
 

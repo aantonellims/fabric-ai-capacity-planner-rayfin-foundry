@@ -52,16 +52,16 @@ describe('summarizePlan: the baseline of the forecast', () => {
   it('puts the sentence in the caveats, in full: which baseline, what the spikes hold, and what the admin can do', () => {
     const left = summarizePlan(withSpikes(spikes()), plan, evidence()).caveats.find((c) => c.startsWith('The existing load leaves out'));
     expect(left).toContain('19 pause or resume spikes');
-    expect(left).toContain('hold 70% of the consumption of the days the existing load was read from');
+    expect(left).toContain('hold 70.2% of the consumption of the days the existing load was read from');
     expect(left).toContain('understated');
-    expect(left).toContain('Step 2 offers a baseline that keeps that consumption');
+    expect(left).toContain('When the load is read in step 2, a baseline that keeps that consumption is offered');
     const kept = summarizePlan(withSpikes(spikes({ mode: 'kept' })), plan, evidence()).caveats.find((c) => c.startsWith('The existing load keeps'));
     expect(kept).toContain('spread over the 24 hours of the day each was read in');
   });
 
   it('says it in the headline when a material share is left out, so an answer that quotes the headline says it', () => {
     const headline = summarizePlan(withSpikes(spikes()), plan, evidence()).headline;
-    expect(headline.endsWith('Existing load: spikes left out (19 hold 70% of the consumption).')).toBe(true);
+    expect(headline.endsWith('Existing load: spikes left out (19 hold 70.2% of the consumption).')).toBe(true);
   });
 
   it('leaves the headline alone when the share is small, or when the baseline keeps the consumption', () => {

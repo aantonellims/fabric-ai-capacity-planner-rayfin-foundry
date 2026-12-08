@@ -192,7 +192,7 @@ describe('fetchCapacityBaseline on real FUAM readings', () => {
     const tool = toBaselineToolResult(result);
     expect(BaselineToolResultSchema.safeParse(tool).success).toBe(true);
     expect(tool.ok && tool.caveat).toBe(
-      'Data is 330 days old, only 32% of the period has readings (a paused capacity writes none, and those hours are not counted as load), 4 pause or resume spikes, holding 49% of the consumption of the days these figures are of, were left out, so the existing load is understated (step 2 can keep that consumption) and requests were delayed for about 11 minutes.'
+      'Data is 330 days old, only 32% of the period has readings (a paused capacity writes none, and those hours are not counted as load), 4 pause or resume spikes, holding 49.2% of the consumption of the days these figures are of, were left out, so the existing load is understated (a baseline that keeps that consumption is offered when the load is read in step 2) and requests were delayed for about 11 minutes.'
     );
     expect(tool.ok && tool.busiestHour).toBe(11);
   });

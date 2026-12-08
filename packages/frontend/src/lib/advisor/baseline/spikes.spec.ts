@@ -192,6 +192,16 @@ describe('what is material', () => {
     expect(over.material).toBe(true);
   });
 
+  it('is judged on the share as it is shown, to a tenth of a point: a share that reads 20.0% is never below 20%', () => {
+    // 12,907 CU-seconds are 19.94% of the days' consumption (shown 19.9%), and 12,923 are 19.96% (shown 20.0%).
+    const below = shareFor(12_907);
+    expect(below.sharePct).toBeCloseTo(19.94, 2);
+    expect(below.material).toBe(false);
+    const reads20 = shareFor(12_923);
+    expect(reads20.sharePct).toBeCloseTo(19.96, 2);
+    expect(reads20.material).toBe(true);
+  });
+
   it('is reached by all, and not by none', () => {
     expect(shareFor(1).material).toBe(false);
     expect(shareFor(500_000).material).toBe(true);

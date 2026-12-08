@@ -60,6 +60,9 @@ describe('a saved scenario keeps the facts of its load', () => {
     // Whether it is material is worked out from the share, whatever the file says.
     expect(held).toEqual({ mode: 'left-out', count: 3, sharePct: 100, material: true, addedPct: 0 });
     expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.9, material: true } })).baseline.spikes?.material).toBe(false);
+    // As in the reading, material is judged on the share as it is shown, to a tenth of a point.
+    expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.96, material: false } })).baseline.spikes?.material).toBe(true);
+    expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.94, material: true } })).baseline.spikes?.material).toBe(false);
   });
 
   it('and a file from before they existed loads as it always did', () => {

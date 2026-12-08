@@ -114,11 +114,11 @@ describe('the baseline tool result of a reading that holds spikes', () => {
   it('puts it in the sentence the agent repeats: what they hold, and what the baseline does with them', () => {
     const left = toBaselineToolResult({ ok: true, baseline: reading }, DEFAULT_DAY_CHOICE);
     expect(left.ok && left.caveat).toBe(
-      '10 pause or resume spikes, holding 63% of the consumption of the days these figures are of, were left out, so the existing load is understated (step 2 can keep that consumption).'
+      '10 pause or resume spikes, holding 63.5% of the consumption of the days these figures are of, were left out, so the existing load is understated (a baseline that keeps that consumption is offered when the load is read in step 2).'
     );
     const counted = toBaselineToolResult({ ok: true, baseline: reading }, kept);
     expect(counted.ok && counted.caveat).toBe(
-      '10 pause or resume spikes, holding 63% of the consumption of the days these figures are of, are counted: spread over the 24 hours of the day each was read in.'
+      '10 pause or resume spikes, holding 63.5% of the consumption of the days these figures are of, are counted: spread over the 24 hours of the day each was read in.'
     );
   });
 
@@ -139,22 +139,22 @@ describe('the sentence about the limits of a reading, with spikes', () => {
   it('gives the share when it is small, without calling it a problem', () => {
     expect(baselineCaveat(quality, 'F8', spikes())).toBe('3 pause or resume spikes, holding 4.3% of the consumption of the days these figures are of, were left out.');
     expect(baselineCaveat({ ...quality, outliersExcluded: 1 }, 'F8', spikes({ count: 1, sharePct: 12.4 }))).toBe(
-      '1 pause or resume spike, holding 12% of the consumption of the days these figures are of, was left out.'
+      '1 pause or resume spike, holding 12.4% of the consumption of the days these figures are of, was left out.'
     );
   });
 
   it('says the load is understated when the share is material', () => {
     expect(baselineCaveat(quality, 'F8', spikes({ sharePct: 63.46, material: true }))).toBe(
-      '3 pause or resume spikes, holding 63% of the consumption of the days these figures are of, were left out, so the existing load is understated (step 2 can keep that consumption).'
+      '3 pause or resume spikes, holding 63.5% of the consumption of the days these figures are of, were left out, so the existing load is understated (a baseline that keeps that consumption is offered when the load is read in step 2).'
     );
   });
 
   it('says they are counted when the baseline keeps them', () => {
     expect(baselineCaveat(quality, 'F8', spikes({ mode: 'kept', sharePct: 63.46, material: true }))).toBe(
-      '3 pause or resume spikes, holding 63% of the consumption of the days these figures are of, are counted: spread over the 24 hours of the day each was read in.'
+      '3 pause or resume spikes, holding 63.5% of the consumption of the days these figures are of, are counted: spread over the 24 hours of the day each was read in.'
     );
     expect(baselineCaveat({ ...quality, outliersExcluded: 1 }, 'F8', spikes({ mode: 'kept', count: 1, sharePct: 30, material: true }))).toBe(
-      '1 pause or resume spike, holding 30% of the consumption of the days these figures are of, is counted: spread over the 24 hours of the day each was read in.'
+      '1 pause or resume spike, holding 30.0% of the consumption of the days these figures are of, is counted: spread over the 24 hours of the day each was read in.'
     );
   });
 

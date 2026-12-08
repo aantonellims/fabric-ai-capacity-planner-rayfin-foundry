@@ -36,7 +36,7 @@ export const BaselineQualitySchema = z.object({
   stale: z.boolean(),
   /** Share of the window's 30-second timepoints that exist. A paused capacity writes none: those hours are left out of the averages. */
   coveragePct: z.number().min(0).max(100),
-  /** Timepoints above 500% that were left out of the averages (pause and resume artifacts). */
+  /** Readings above 500% that were left out of the averages: what a paused capacity is billed for the consumption it still held, booked at one timepoint (real consumption, counted separately in `hourlyCells.spikes`). */
   outliersExcluded: z.number().int().min(0),
   /** Minutes in the window with interactive delay or rejection. */
   throttledMinutes: z.number().min(0),
