@@ -1,5 +1,5 @@
 import { presetHourly } from './baseline';
-import { AI_MARGIN, LIMITS, SKUS } from './constants';
+import { AI_MARGIN, LIMITS, MATERIAL_SPIKE_SHARE_PCT, SKUS } from './constants';
 import { DAX_TAIL, MAX_RLS_EXTRA_PCT, daxFromMean } from './dax-cost';
 import { DEFAULT_PRESET, UNMEASURED_NAME, getPreset, matchPreset, presetName, type PresetId } from './presets';
 import { tokenCuSeconds } from './profiles';
@@ -15,6 +15,7 @@ import type {
   Scenario,
   SimulationRequest,
   SimWorkload,
+  SpikeReport,
   UsagePattern,
   Workload,
 } from './types';
@@ -246,6 +247,15 @@ function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+/** The note on the readings above 500% that a load carries: kept only when it can be one, and held to what it may say. */
+function normalizeSpikes(value: unknown): SpikeReport | undefined {
+  if (!isRecord(value) || (value.mode !== 'kept' && value.mode !== 'left-out')) return undefined;
+  const count = Math.round(num(value.count, 0, 0, 1_000_000));
+  if (count < 1) return undefined;
+  const sharePct = num(value.sharePct, 0, 0, 100);
+  return { mode: value.mode, count, sharePct, material: sharePct >= MATERIAL_SPIKE_SHARE_PCT, addedPct: num(value.addedPct, 0, 0, 1000) };
+}
+
 function normalizeProfile(value: unknown): CostProfile | null {
   if (!isRecord(value)) return null;
   const id = str(value.id, newId('pr'));
@@ -292,8 +302,39 @@ export type ScenarioParseResult =
   | { ok: true; scenario: Scenario }
   | { ok: false; error: string };
 
-/** Validates untrusted JSON and returns a safe scenario, clamping out-of-range numbers. */
+const MB = 1_000_000;
+const SCENARIO_TOO_LARGE = `That file is too large to be a scenario: the planner reads files of up to ${LIMITS.maxScenarioFileBytes / MB} MB.`;
+
+/** Why a file is refused before it is read, from its size alone; null when its size is fine. */
+export function checkScenarioFile(file: { size: number }): string | null {
+  return file.size > LIMITS.maxScenarioFileBytes ? SCENARIO_TOO_LARGE : null;
+}
+
+/** Why the cost profiles of a file are more than the planner reads, said before any of them is read; null when they are within the limits. */
+function profileLimitError(profiles: readonly unknown[]): string | null {
+  if (profiles.length > LIMITS.maxProfiles) {
+    return `This file holds more than ${LIMITS.maxProfiles} cost profiles, which is more than the planner reads. A scenario made by this planner holds a few.`;
+  }
+  let measured = 0;
+  for (const item of profiles) {
+    if (!isRecord(item) || !Array.isArray(item.samples)) continue;
+    if (item.samples.length > LIMITS.maxProfileSamples) {
+      return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
+    }
+    measured += item.samples.length;
+    if (measured > LIMITS.maxScenarioSamples) {
+      return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Validates untrusted JSON and returns a safe scenario, clamping out-of-range numbers. A file over a bound of `LIMITS`
+ * (its size, its cost profiles, their measured questions) is refused with a message, and every part is read once.
+ */
 export function parseScenario(text: string): ScenarioParseResult {
+  if (text.length > LIMITS.maxScenarioFileBytes) return { ok: false, error: SCENARIO_TOO_LARGE };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -308,9 +349,15 @@ export function parseScenario(text: string): ScenarioParseResult {
 
   const profiles: CostProfile[] = [];
   if (Array.isArray(raw.profiles)) {
+    const tooMany = profileLimitError(raw.profiles);
+    if (tooMany !== null) return { ok: false, error: tooMany };
+    const taken = new Set<string>();
     for (const item of raw.profiles) {
       const profile = normalizeProfile(item);
-      if (profile && !profiles.some((p) => p.id === profile.id)) profiles.push(profile);
+      if (profile && !taken.has(profile.id)) {
+        taken.add(profile.id);
+        profiles.push(profile);
+      }
     }
   }
   if (profiles.length === 0) profiles.push(starterProfile());
@@ -346,6 +393,9 @@ export function parseScenario(text: string): ScenarioParseResult {
       ? b.hourlyPct.map((v) => num(v, 0, 0, 1000))
       : presetHourly(preset, avgPct, peakPct);
   const requestedSku = str(b.currentSku, defaults.baseline.currentSku);
+  const backgroundSharePct =
+    Array.isArray(b.backgroundSharePct) && b.backgroundSharePct.length === 24 ? b.backgroundSharePct.map((v) => num(v, 0, 0, 100)) : undefined;
+  const spikes = normalizeSpikes(b.spikes);
 
   const u = isRecord(raw.usage) ? raw.usage : {};
   const usage: UsagePattern = {
@@ -378,6 +428,8 @@ export function parseScenario(text: string): ScenarioParseResult {
         avgPct,
         peakPct,
         hourlyPct,
+        ...(backgroundSharePct ? { backgroundSharePct } : {}),
+        ...(spikes ? { spikes } : {}),
         growthPct: num(b.growthPct, 0, -90, 1000),
       },
       profiles,

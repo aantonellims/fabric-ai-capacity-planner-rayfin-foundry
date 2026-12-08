@@ -3,7 +3,15 @@
  * code that makes the figure (`evaluateSku`, `addedLoad`, `buildCurve`, `monthOf`, `maxAdoptionScale`).
  */
 import type { Confidence, ConfidenceLevel, ConfidenceScore, FactorState } from '@/lib/flow/confidence';
-import { THROTTLE_MINUTES, TIMEPOINT_SECONDS, TIMEPOINTS_PER_DAY } from '@/lib/planner/constants';
+import type { Borderline } from '@/lib/planner/borderline';
+import {
+  INTERACTIVE_SMOOTHING_TIMEPOINTS,
+  INTERACTIVE_TAIL_TIMEPOINTS,
+  PEAK_NOISE_PCT_AT_100_DAYS,
+  THROTTLE_MINUTES,
+  TIMEPOINT_SECONDS,
+  TIMEPOINTS_PER_DAY,
+} from '@/lib/planner/constants';
 import { formatCu, formatInt, formatPct } from '@/lib/planner/format';
 import { MONTH_DAYS, type MonthView } from '@/lib/planner/month';
 import type { AddedLoad, Scenario, SkuMetrics, Verdict } from '@/lib/planner/types';
@@ -25,7 +33,26 @@ export function explainRecommendation(input: { scenario: Scenario; currentSku: s
     what: 'Recommended capacity',
     source: `The forecast: ${formatInt(runs)} simulated days of AI questions, built from your estimates of people and questions, the cost of a query and (when counted) the data agent${margin > 0 ? `, with your ${formatPct(margin)} margin on the AI’s CU-seconds` : ''}, added to the existing load of the capacity.`,
     how: `The smallest capacity${dedicated ? '' : ` from ${currentSku} upward`} that is within policy: the P${pctile(scenario)} daily peak at or under your ${ceiling}% ceiling, and at most 1% of simulated days with delayed interactive requests.`,
-    note: 'Tight means up to 5% of days are delayed; beyond that throttling is likely. An estimate, not a guarantee.',
+    note: 'Tight means up to 5% of days are delayed; beyond that throttling is likely. An estimate, not a guarantee. When the peak of the recommended capacity is within twice the forecast’s own error of the ceiling, the recommendation is marked borderline and the next size up is named as the safer choice.',
+  };
+}
+
+/** The mark on a recommendation whose planning peak is within twice the forecast's own error of the ceiling. */
+export function explainBorderline(b: Borderline, runs: number, scenario: Pick<Scenario, 'policy'>): Explanation {
+  const p = pctile(scenario);
+  return {
+    kind: 'calculated',
+    what: 'Borderline recommendation',
+    source: `From the forecast’s own error: ${formatInt(runs)} random days were simulated, so another forecast of the same plan, drawn from other random days, would not give the same peak.`,
+    how: [
+      `The P${p} peak on ${b.sku}, ${formatPct(b.planningPeakPct, 1)}, is ${(b.ceilingPct - b.planningPeakPct).toFixed(1)} points under your ${b.ceilingPct}% ceiling.`,
+      `Two forecasts of the same plan differ by about ${b.errorPts.toFixed(1)} points (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days, less with more days; the existing load adds none of it, since it is the same on every simulated day; the figure of Forecast precision in Fine-tune).`,
+      `Within twice that (${b.withinPts.toFixed(1)} points) of the ceiling, another forecast has more than 1 time in 13 a peak over it, and then the smallest size within policy is the next one up.`,
+      b.saferSku === null
+        ? `There is no larger capacity to name than ${b.sku}.`
+        : `${b.saferSku}, the next size up, is the safer choice${b.saferPeakPct === null ? '' : ` (P${p} peak ${formatPct(b.saferPeakPct, 1)})`}.`,
+    ].join('\n'),
+    note: 'This is the noise of the simulation, not a measure of how wrong your inputs can be: What moves the peak shows those, and they are larger.',
   };
 }
 
@@ -352,7 +379,21 @@ export const explainThrottleStages = (): Explanation => ({
   what: 'Throttling',
   source: 'Microsoft Learn: Understand capacity throttling and smoothing.',
   how: `Usage above 100% of the capacity is consumed from the future. Fabric delays new interactive requests when the capacity of the next ${THROTTLE_MINUTES.interactiveDelay} minutes is used up, rejects them when the next ${THROTTLE_MINUTES.interactiveRejection} minutes are, and rejects every request when the next 24 hours are. What smoothing has already scheduled counts as used.`,
-  note: 'A background operation is spread over 24 hours, so what it uses now is already scheduled into the next hour; an interactive one is spread over at least 5 minutes. The planner counts the background use in full and the interactive use for the tail of its 5 minutes. That is its own reading of the rule, which reproduced the throttling FUAM recorded on the one capacity it was checked against: an estimate, not a guarantee.',
+  note: `A background operation is spread over 24 hours, so its use in a timepoint repeats in each of the next ones: the planner counts the background use of the current timepoint for the whole window (the next 10 minutes, the next 60). An interactive one is spread over at least 5 minutes, and the planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints of its use as still to come. That is its own reading of the rule, which reproduced the throttling FUAM recorded on the one capacity it was checked against: an estimate, not a guarantee.`,
+});
+
+/**
+ * The tail of the interactive smoothing: how much of the interactive use is still to be spread into the next 10 and 60
+ * minutes. Microsoft Learn gives the five minutes, not where the first slice of an operation falls, so the figure is the
+ * planner's reading, and what to check it against is said here.
+ */
+export const explainInteractiveTail = (): Explanation => ({
+  kind: 'assumed',
+  what: 'Interactive tail',
+  source:
+    'Microsoft Learn: Understand capacity throttling and smoothing says Fabric smooths interactive operations over a minimum of five minutes, and that throttling looks at the next 10 and the next 60 minutes. How much of an operation is still to come in those windows is the planner’s own reading.',
+  how: `Five minutes are ${INTERACTIVE_SMOOTHING_TIMEPOINTS} timepoints of 30 seconds. For a steady interactive load, each timepoint’s use smoothed over those ${INTERACTIVE_SMOOTHING_TIMEPOINTS}, (${INTERACTIVE_SMOOTHING_TIMEPOINTS} − 1) ÷ 2 = ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints of use are still to be spread into the next 10 and 60 minutes, when the first tenth of an operation lands in its own timepoint. The planner counts ${INTERACTIVE_TAIL_TIMEPOINTS} timepoints.`,
+  note: `Microsoft Learn says smoothing spreads use over future timepoints but does not say whether the first tenth of an operation lands in its own timepoint or in the next one; if it lands in the next, the tail is (${INTERACTIVE_SMOOTHING_TIMEPOINTS} + 1) ÷ 2 = ${(INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2}. A check against the delay and rejection levels that FUAM records for each 30-second reading (InteractiveDelayPercentage and InteractiveRejectionPercentage, against BackgroundPercentage and InteractivePercentage) fitted ${(INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2} better on the one capacity it was run on, so the planner may count about one timepoint of interactive use too little. It matters only when the next 10 minutes are almost used up. The planner keeps ${INTERACTIVE_TAIL_TIMEPOINTS} until that check has been made on more capacities.`,
 });
 
 /** The greyed-out forecast shown while the plan does not yet rest on the admin's own data. */

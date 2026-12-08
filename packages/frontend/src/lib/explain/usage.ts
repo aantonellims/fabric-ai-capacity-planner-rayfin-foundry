@@ -2,7 +2,7 @@
  * Step 3 and the fine-tune settings: figures the admin gives. They are the admin's own estimates, and the ones
  * that shape the day start from defaults the planner chose, which the explanation says while they are untouched.
  */
-import { LIMITS } from '@/lib/planner/constants';
+import { LIMITS, PEAK_NOISE_PCT_AT_100_DAYS, peakNoisePts } from '@/lib/planner/constants';
 import { formatInt } from '@/lib/planner/format';
 import { defaultPolicy, defaultUsage } from '@/lib/planner/scenario';
 
@@ -98,13 +98,16 @@ export function explainPolicyField(field: PolicyField, value: number): Explanati
         how: `P${Math.round(value * 100)} sizes the capacity for the simulated day of AI questions that is busier than ${Math.round(value * 100)}% of the others: 1 busy day in ${Math.round(1 / (1 - value))}.`,
         note: 'It is not the “Busy day” of step 2, which picks which day of the existing load the plan starts from.',
       };
-    case 'runs':
+    case 'runs': {
+      const points = Math.round(peakNoisePts(value));
       return {
         kind: 'input',
         what: 'Forecast precision',
         source: 'Your choice of how many days the forecast simulates.',
-        how: `${value} simulated days. The planning peak varies by about ±${value >= 300 ? 1 : value >= 100 ? 2 : 3} points from one run to another at this setting (one standard deviation). A very large scenario simulates fewer days to stay responsive.`,
+        how: `${value} simulated days. The planning peak varies by about ±${points} point${points === 1 ? '' : 's'} from one run to another at this setting (one standard deviation: ${PEAK_NOISE_PCT_AT_100_DAYS}% of the AI’s own peak at 100 days and the default P95, which is 2 points for an AI that peaks at half the capacity, more for a larger one, and less with more days; the existing load adds none of it). It is larger for a small group of users. A very large scenario simulates fewer days to stay responsive.`,
+        note: 'A recommendation whose peak is within twice that of your ceiling is marked borderline.',
       };
+    }
     case 'growthPct':
       return {
         kind: value === 0 ? 'assumed' : 'input',

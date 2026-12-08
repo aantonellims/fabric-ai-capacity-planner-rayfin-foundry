@@ -68,6 +68,34 @@ export interface UsagePattern {
 
 export type BaselinePreset = 'business' | 'flat' | 'night' | 'none' | 'custom';
 
+/**
+ * Which baseline the existing load is made as when the reading holds readings above 500% of the capacity: the one that
+ * leaves them out of the hours (as read), or the one that keeps the consumption they stand for, spread over the 24 hours
+ * of the day each was read in.
+ */
+export type SpikeMode = 'left-out' | 'kept';
+
+/**
+ * The readings above 500% of the capacity in the days the existing load is made from, and what they hold. They are what
+ * Microsoft bills when a capacity is paused for the consumption it still held, booked at one timepoint: real consumption,
+ * used earlier, not load that is not there.
+ */
+export interface SpikeReport {
+  /** The baseline the load is made as. */
+  mode: SpikeMode;
+  /** How many readings above 500% the days hold. */
+  count: number;
+  /** The share of the days' consumption (CU-seconds) that those readings hold, in percent. */
+  sharePct: number;
+  /** The share reaches `MATERIAL_SPIKE_SHARE_PCT`: the baseline that leaves them out is too low by a quarter or more. */
+  material: boolean;
+  /**
+   * What their consumption adds to an average hour of the days, in points of the current size. In the load only when
+   * `mode` is 'kept'; said in both so that the choice shows what it would do.
+   */
+  addedPct: number;
+}
+
 export interface Baseline {
   currentSku: string;
   preset: BaselinePreset;
@@ -81,6 +109,12 @@ export interface Baseline {
    * when the load was entered by hand: `DEFAULT_BACKGROUND_SHARE_PCT` is assumed.
    */
   backgroundSharePct?: number[];
+  /**
+   * Set when the days the load was read from hold readings above 500%: which baseline `hourlyPct` is (they are left out of
+   * it, or their consumption is kept in it) and how much of those days' consumption they hold. The forecast, the charts and
+   * the copied summary say it. Absent for a load typed in by hand, and for days without any.
+   */
+  spikes?: SpikeReport;
   /** Growth of existing load over the planning horizon. */
   growthPct: number;
 }
@@ -97,6 +131,11 @@ export interface Policy {
    */
   aiMarginPct: number;
   runs: number;
+  /**
+   * The seed of the random days of the forecast: 2026 to start, and saved with the scenario, so the same scenario file
+   * is the same forecast on any day, on any machine (nothing in the simulation reads the clock or chance). Another
+   * number draws other days, which is how a forecast is checked against the noise of its own random days.
+   */
   seed: number;
 }
 
