@@ -196,10 +196,84 @@ describe('summarizeExecution on what the engine can send', () => {
     ['a document of another shape that holds rows', '{"results":[{"Rows":[["EMEA"]]}]}'],
     ['a document that holds no table', '{"executionResult":{"tables":[]},"rows":[["EMEA"]]}'],
     ['an answer after text on its line', `x ${rows}`],
+    ['text in place of the table that is not a result', '{"executionResult":"EMEA, APAC"}'],
+    ['a result with no header', JSON.stringify({ executionResult: 'Query Results:\r\n' })],
   ])('never passes on a value it cannot reduce: %s', (_name, part) => {
     const out = summarizeExecution(part);
     expect(out).toBe(QUERY_FAILED);
     for (const value of ['EMEA', 'APAC', '"x"']) expect(out).not.toContain(value);
+  });
+
+  describe('a result too big for a table, which the tool sends as CSV text', () => {
+    const NOTE = '[The dataset is also available in the embedded CSV resource (file URI) for data analysis.]';
+    const csv = (body: string, end = '\r\n\r\n') => JSON.stringify({ executionResult: `Query Results:\r\n${body}${end}${NOTE}\r\n`, semanticModel: { Name: 'Model' } });
+
+    it('is a row count and the column names, and no cell', () => {
+      const out = summarizeExecution(csv("'Sales'[Id],'Sales'[Customer]\r\n1,Alpha\r\n2,Beta\r\n3,Gamma"));
+      expect(JSON.parse(out)).toEqual({ rows: 3, columns: ["'Sales'[Id]", "'Sales'[Customer]"] });
+      for (const cell of ['Alpha', 'Beta', 'Gamma']) expect(out).not.toContain(cell);
+    });
+
+    it('counts a record once when a quoted cell holds a comma, a line break or doubled quotes', () => {
+      const body = 'Name,Note\r\n"Smith, J.","line one\r\nline two"\r\n"say ""hi""\r\n",x\r\nplain,"a ""quoted"", cell"';
+      expect(JSON.parse(summarizeExecution(csv(body)))).toEqual({ rows: 3, columns: ['Name', 'Note'] });
+    });
+
+    it('reads the names of a quoted header and leaves out an empty one', () => {
+      expect(JSON.parse(summarizeExecution(csv('"Total, all","say ""hi""",,Last\r\n1,2,3,4')))).toEqual({ rows: 1, columns: ['Total, all', 'say "hi"', 'Last'] });
+    });
+
+    it('counts the last record whether the note about the CSV resource follows a line break or a blank line', () => {
+      for (const end of ['\r\n\r\n', '\r\n', '\n\n', '\n']) {
+        expect(JSON.parse(summarizeExecution(csv('k\r\na\r\nb', end))), JSON.stringify(end)).toEqual({ rows: 2, columns: ['k'] });
+      }
+    });
+
+    it('counts a blank cell of a one-column result as a record, the last one included', () => {
+      expect(JSON.parse(summarizeExecution(csv('k\r\na\r\n\r\nb')))).toEqual({ rows: 3, columns: ['k'] });
+      // The tool ends the records with a line break and then adds a blank line: an empty last value is the record before it.
+      expect(JSON.parse(summarizeExecution(csv('k\r\na\r\n')))).toEqual({ rows: 2, columns: ['k'] });
+    });
+
+    it('is no row for a header alone', () => {
+      expect(JSON.parse(summarizeExecution(csv('k,v')))).toEqual({ rows: 0, columns: ['k', 'v'] });
+    });
+
+    it('takes a quote inside a name as a quote, and a name that never closes its quote is no header, so no cell can become a name', () => {
+      const inside = summarizeExecution(csv('a"b,c\r\nSecret,x'));
+      expect(JSON.parse(inside)).toEqual({ rows: 1, columns: ['a"b', 'c'] });
+      expect(inside).not.toContain('Secret');
+      for (const body of ['"a\r\nSecret,x', '"a,b\r\nSecret\r\nOther', 'k,"unclosed\r\nSecret\r\n']) {
+        const out = summarizeExecution(csv(body));
+        expect(out, body).toBe(QUERY_FAILED);
+        expect(out).not.toContain('Secret');
+      }
+    });
+
+    it('stays fast on a cell that repeats the note ten thousand times (a search for the note from the start took seconds, and minutes at a hundred thousand)', () => {
+      const cell = `"${'\n[The dataset is also available'.repeat(10_000)}]x"`;
+      const started = Date.now();
+      expect(JSON.parse(summarizeExecution(csv(`k\r\n${cell}`)))).toEqual({ rows: 1, columns: ['k'] });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    });
+
+    it('is one answer for each line, next to the answer of a table and the failure of another query', () => {
+      const out = summarizeExecution(`${csv('k\r\na')}\n${rows}\nDAX query syntax error: x`);
+      expect(out.split('\n')).toEqual(['{"rows":1,"columns":["k"]}', SUMMARY, QUERY_FAILED]);
+    });
+  });
+
+  it.each([
+    ['short lines that are no answer', 'Cannot convert value:\n' + 'x\n'.repeat(1_000_000)],
+    ['lines that start like an answer and are none', '{x}\n'.repeat(1_000_000)],
+  ])('stays fast on an error text of a million %s', (_name, part) => {
+    const started = Date.now();
+    expect(summarizeExecution(part)).toBe(QUERY_FAILED);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('summarizes the answers of a call of 4 queries, one line each', () => {
+    expect(summarizeExecution([rows, rows, rows, rows].join('\n')).split('\n')).toEqual([SUMMARY, SUMMARY, SUMMARY, SUMMARY]);
   });
 });
 
@@ -265,6 +339,20 @@ describe('what an ExecuteQuery gives back', () => {
   it('says a query failed in fixed words, next to the summary of the one that ran', async () => {
     const out = await execute(reply('DAX query syntax error: Query (1, 10) failed.', ROWS), [DATA, META]);
     expect(lines(out.text)).toEqual([QUERY_FAILED, JSON.stringify(SUMMARY)]);
+  });
+
+  it('is a row count and the column names for a result that came as CSV text and a resource, not a failed query', async () => {
+    const csv = JSON.stringify({
+      executionResult: 'Query Results:\r\nSales,Region\r\n1,EMEA\r\n2,APAC\r\n\r\n[The dataset is also available in the embedded CSV resource (file URI) for data analysis.]\r\n',
+      semanticModel: { Name: 'Model' },
+    });
+    const body = { result: { content: [{ type: 'text', text: csv }, { type: 'resource', resource: { uri: 'file:///result.csv', mimeType: 'text/csv' } }] } };
+    for (const extra of [{}, { summaryOnly: true }]) {
+      const out = await execute(respond(body), [DATA], extra);
+      expect(out.ok).toBe(true);
+      expect(JSON.parse(out.text)).toEqual(SUMMARY);
+      expect(out.text).not.toContain('EMEA');
+    }
   });
 
   describe('the words of the engine', () => {

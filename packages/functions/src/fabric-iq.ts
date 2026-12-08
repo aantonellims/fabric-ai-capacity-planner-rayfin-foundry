@@ -163,15 +163,85 @@ export function toolArguments(tool: string, args: Record<string, unknown>): Reco
 
 /**
  * What a query that reads data gets back in place of the message of the engine, whenever it fails or answers with
- * something that is not a table. The engine words its errors with the values of the query (a type error quotes the cells
- * that CONCATENATEX packed into one value), so no text of the engine can go back for such a query. It starts the way the
- * engine's own errors do, "DAX query ... failed", which is how the app reads a failed query.
+ * something that is not a table (or the CSV text of one). The engine words its errors with the values of the query (a
+ * type error quotes the cells that CONCATENATEX packed into one value), so no text of the engine can go back for such a
+ * query. It starts the way the engine's own errors do, "DAX query ... failed", which is how the app reads a failed query.
  */
 export const QUERY_FAILED = 'DAX query failed. The app does not return the details of a failed query that reads data.';
 
+/**
+ * A result of more than about 10,000 characters does not come as a table: the tool puts its rows in `executionResult` as
+ * one text, `Query Results:`, a line break, the header and the records as CSV, then a note that the CSV is also a
+ * resource of the answer (a second content item, with no text). The query ran all the same.
+ */
+const CSV_HEADING = 'Query Results:';
+const CSV_NOTE = '[The dataset is also available';
+
+/**
+ * The CSV text without the note about the CSV resource at its end and the one line break before it (the tool ends the
+ * last record with a line break, then adds a blank line, then the note). A search from the end, so a cell cannot make it slow.
+ */
+function withoutCsvNote(csv: string): string {
+  const at = csv.lastIndexOf(CSV_NOTE);
+  if (at < 0 || !/^[^\]]*\]\s*$/.test(csv.slice(at))) return csv;
+  return csv.slice(0, at).replace(/\r?\n$/, '');
+}
+
+/**
+ * `{ rows, columns }` for the CSV text of a result: the names in the header and the records after it. A quoted cell can
+ * hold commas, line breaks and doubled quotes, so records are counted outside quotes; a quote opens a quoted cell only at
+ * the start of a cell. Only the header is kept, never a cell, and a header that holds a line break is not a header (a
+ * quote that is never closed would make the rows that follow one name): null, like any text that is not such a result.
+ */
+function summaryOfCsv(text: string): string | null {
+  if (!text.startsWith(CSV_HEADING)) return null;
+  const csv = withoutCsvNote(text.slice(CSV_HEADING.length)).replace(/^\r?\n/, '');
+  const columns: string[] = [];
+  let field = '';
+  let atStart = true;
+  let quoted = false;
+  let records = 0;
+  let open = false;
+  for (let index = 0; index < csv.length; index++) {
+    const char = csv[index];
+    const inHeader = records === 0;
+    open = true;
+    if (quoted) {
+      if (char !== '"') field += inHeader ? char : '';
+      else if (csv[index + 1] === '"') {
+        field += inHeader ? '"' : '';
+        index++;
+      } else quoted = false;
+    } else if (char === '"' && atStart) {
+      quoted = true;
+      atStart = false;
+    } else if (char === ',' || char === '\n' || char === '\r') {
+      if (inHeader) columns.push(field);
+      field = '';
+      atStart = true;
+      if (char !== ',') {
+        if (char === '\r' && csv[index + 1] === '\n') index++;
+        records++;
+        open = false;
+      }
+    } else {
+      field += inHeader ? char : '';
+      atStart = false;
+    }
+  }
+  if (open) {
+    if (records === 0) columns.push(field);
+    records++;
+  }
+  const names = columns.filter(Boolean);
+  return records === 0 || names.length === 0 || names.some((name) => /[\r\n]/.test(name)) ? null : JSON.stringify({ rows: records - 1, columns: names });
+}
+
 /** `{ rows, columns }` for the first table of one answer document, or null when the document is not an answer in the shape of the tool. */
 function summaryOfAnswer(document: unknown): string | null {
-  const tables = isRecord(document) && isRecord(document.executionResult) ? document.executionResult.tables : undefined;
+  const result = isRecord(document) ? document.executionResult : undefined;
+  if (typeof result === 'string') return summaryOfCsv(result);
+  const tables = isRecord(result) ? result.tables : undefined;
   if (!Array.isArray(tables) || tables.length === 0 || !isRecord(tables[0])) return null;
   const table = tables[0];
   const columns = Array.isArray(table.columns)
@@ -188,6 +258,9 @@ function parseOrNull(text: string): unknown {
   }
 }
 
+/** Most lines of a part that are parsed as an answer: one for each query of a call, and a call has at most 4 (`checkArguments`). */
+const MAX_ANSWER_LINES = 32;
+
 /**
  * What goes back of one part of the answer of a query that reads data: `{ rows, columns }` for the answer in it (the
  * whole part, or each line of it that is one: the engine answers one line for each query), and for anything else the
@@ -199,9 +272,12 @@ export function summarizeExecution(part: string): string {
   const whole = summaryOfAnswer(parseOrNull(part));
   if (whole !== null) return whole;
   const replies: string[] = [];
+  let parsed = 0;
   for (const line of part.split(/\r?\n/)) {
     if (line.trim() === '') continue;
-    const reply = summaryOfAnswer(parseOrNull(line)) ?? QUERY_FAILED;
+    // The engine answers one line for each query and a call has at most 4, so a part with more lines that look like an
+    // answer is not one: they are not parsed (a part of a million `{x}` lines would cost a million failed parses).
+    const reply = (line.trimStart().startsWith('{') && ++parsed <= MAX_ANSWER_LINES ? summaryOfAnswer(parseOrNull(line)) : null) ?? QUERY_FAILED;
     if (reply !== QUERY_FAILED || replies.at(-1) !== QUERY_FAILED) replies.push(reply);
   }
   return replies.length > 0 ? replies.join('\n') : QUERY_FAILED;
