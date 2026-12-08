@@ -1,12 +1,9 @@
 // Experiment: does a hung round recover if we abort the stream after the function_call and send its output?
-import { execFileSync } from 'node:child_process';
 import { agentBase } from './agent-base.mjs';
+import { azToken } from './az-token.mjs';
 
 const BASE = agentBase();
-const token = execFileSync('az', ['account', 'get-access-token', '--resource', 'https://ai.azure.com', '--query', 'accessToken', '-o', 'tsv'], {
-  encoding: 'utf8',
-  shell: process.platform === 'win32',
-}).trim();
+const token = azToken('foundry');
 const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 const t0 = Date.now();
 const stamp = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;

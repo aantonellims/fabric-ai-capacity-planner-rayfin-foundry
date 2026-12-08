@@ -313,6 +313,20 @@ test('no typical cost (decision 4): the agent declines to give a starting value 
     assert.ok(failing('no-typical-cost', [{ say: usual }]).some((label) => /usual one/.test(label)), usual);
   }
   assert.ok(failing('no-typical-cost', [{ say: 'It varies by agent. Measure it with the measuring script.' }]).some((label) => /no typical or starting value/.test(label)), 'only "it varies"');
+  // A modifier between "no" and "starting value" is the same refusal: this is how the deployed agent answered.
+  const modified = 'There is no reliable starting value: the data agent’s cost varies by agent. Your plan’s agent and DAX costs are unmeasured (**L0**), so the forecast cannot run yet. Measure your agent with `scripts/measure-data-agent.mjs` (see `docs/measuring-data-agents.md`) and enter the mean cost per question in step 4.';
+  assert.deepEqual(failing('no-typical-cost', [{ say: modified }]), []);
+});
+
+test('the scripts of agent/ get their token from az-token.mjs: a fixed audience, a constant command, no shell option', async () => {
+  const { azToken, AUDIENCES } = await import('../agent/scripts/az-token.mjs');
+  assert.deepEqual(Object.keys(AUDIENCES), ['foundry', 'fabric']);
+  for (const hostile of ['toString', '__proto__', 'constructor', 'ai.azure.com & calc', '', undefined, null, 7]) {
+    assert.throws(() => azToken(hostile), /No such audience/, String(hostile));
+  }
+  for (const file of readdirSync(join(root, 'agent', 'scripts')).filter((name) => name.endsWith('.mjs'))) {
+    assert.ok(!/\bshell\s*:/.test(readFileSync(join(root, 'agent', 'scripts', file), 'utf8')), `${file} starts a process through a shell option`);
+  }
 });
 
 test('token basis (R3c): the agent says a cost from tokens understates the billed cost, points to the measuring script, and does not price tokens itself', () => {
