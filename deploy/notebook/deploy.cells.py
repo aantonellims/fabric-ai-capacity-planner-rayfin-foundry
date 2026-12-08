@@ -1003,14 +1003,42 @@ def teardown_command(environment):
     return f"node scripts/teardown.mjs --environment {environment} --yes"
 
 
-def summary_lines(p, facts, deploy_output):
-    """The closing text for the mode that ran. It builds the lines; the cell prints them."""
+BUILD_INFO_COMMIT = re.compile(r"""\bcommit\s*:\s*(['"`])([^'"`\r\n]*)\1""")
+
+
+def read_build_info(folder):
+    """The version of the project (its root package.json) and the commit that packages/shared/src/build-info.ts holds: `git archive` writes the commit into it, so the zip that
+    GitHub makes carries it, while a placeholder that is still there means nobody knows. The same reading as scripts/lib/build-info.mjs, without git (this folder is not a clone)."""
+    try:
+        version = str(json.loads((folder / "package.json").read_text(encoding="utf-8")).get("version") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        version = ""
+    commit = ""
+    try:
+        found = BUILD_INFO_COMMIT.search((folder / "packages" / "shared" / "src" / "build-info.ts").read_text(encoding="utf-8"))
+        value = found.group(2).strip().lower() if found else ""
+        commit = value if re.fullmatch(r"[0-9a-f]{7,40}", value) else ""
+    except OSError:
+        pass
+    return {"version": version, "commit": commit}
+
+
+def build_info_line(info):
+    """`AI Capacity Planner v1.0.0 (abc1234)`, the line that the scripts print first, and the one the summary opens with."""
+    if not info["version"]:
+        return "AI Capacity Planner (its version could not be read)"
+    return f"AI Capacity Planner v{info['version']}" + (f" ({info['commit']})" if info["commit"] else "")
+
+
+def summary_lines(p, facts, deploy_output, build=None):
+    """The closing text for the mode that ran. It builds the lines; the cell prints them. `build` is the line of build_info_line, which opens it."""
     environment = p["environment"]
+    opening = [build, ""] if build else []
     if p["mode"] == "check":
-        return ["The check found no problem and nothing was created.", 'To deploy, set mode = "deploy" in the parameters cell and select Run all again.']
+        return opening + ["The check found no problem and nothing was created.", 'To deploy, set mode = "deploy" in the parameters cell and select Run all again.']
     if p["mode"] == "update-agents":
-        return [f"The Foundry Skills and agent of the environment {environment} are up to date.", 'To update the app as well, run again with mode = "deploy".']
-    lines = [f"The environment {environment} is deployed (or brought up to date)."]
+        return opening + [f"The Foundry Skills and agent of the environment {environment} are up to date.", 'To update the app as well, run again with mode = "deploy".']
+    lines = opening + [f"The environment {environment} is deployed (or brought up to date)."]
     if facts.get("app"):
         lines.append(f"  App address:          {facts['app']}")
     if facts.get("workspace_id"):
@@ -1162,5 +1190,5 @@ elif p["mode"] == "update-agents":
 
 # %%
 heading("Summary")
-for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output):
+for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output, build=build_info_line(read_build_info(REPO_DIR))):
     say(line)

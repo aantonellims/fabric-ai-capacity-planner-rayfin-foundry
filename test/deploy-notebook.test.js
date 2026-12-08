@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { delimiter, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { buildInfoLine, readBuildInfo } from '../scripts/lib/build-info.mjs';
 import { OUTPUT, SOURCE, buildNotebook, notebookText, parseCells } from '../scripts/build-deploy-notebook.mjs';
 import { STEP_ONE_OPTIONS, STEP_TWO_OPTIONS, parseArgs, optionProblems } from '../scripts/deploy.mjs';
 import { parseAgentArgs } from '../scripts/deploy-agents.mjs';
@@ -436,4 +438,42 @@ result = {"check": lines("check", {}), "update": lines("update-agents", {}), "de
   assert.doesNotMatch(JSON.stringify([outcome.facts, outcome.deploy, outcome.skipped]), /THE-CLIENT-SECRET/, 'the secret in the state file is never read into a message');
   assert.deepEqual(outcome.none, {});
   assert.equal(outcome.teardown, 'node scripts/teardown.mjs --environment cuplanner --yes');
+});
+
+test('the summary opens with the line the scripts print, read from the project the way scripts/lib/build-info.mjs reads it', withPython, () => {
+  const cases = [
+    { version: '1.0.0', file: "export const BUILD_INFO = { version: '1.0.0', commit: 'ABC1234' } as const;" },
+    { version: '1.0.0', file: "export const BUILD_INFO = { version: '1.0.0', commit: '$Format:%h$' } as const;" },
+    { version: '2.1.0-rc.1', file: "export const BUILD_INFO = { version: '2.1.0-rc.1', commit: 'main' } as const;" },
+    { version: '1.0.0', file: 'export const BUILD_INFO = { version: "1.0.0", commit: "0123456789abcdef0123456789abcdef01234567" };' },
+    { version: '1.0.0' },
+  ];
+  const folders = cases.map(({ version, file }) => {
+    const folder = mkdtempSync(join(tmpdir(), 'cu-build-'));
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'x', version }));
+    if (file) {
+      mkdirSync(join(folder, 'packages', 'shared', 'src'), { recursive: true });
+      writeFileSync(join(folder, 'packages', 'shared', 'src', 'build-info.ts'), file);
+    }
+    return folder;
+  });
+  const bare = mkdtempSync(join(tmpdir(), 'cu-build-'));
+  try {
+    const outcome = inNotebook(`
+from pathlib import Path
+base = {name: globals()[name] for name in PARAMETER_NAMES}
+line = "AI Capacity Planner v1.0.0 (abc1234)"
+result = {"lines": [build_info_line(read_build_info(Path(folder))) for folder in ${JSON.stringify(folders)}], "bare": build_info_line(read_build_info(Path(${JSON.stringify(bare)}))),
+          "check": summary_lines({**base, "mode": "check"}, {}, [], build=line), "update": summary_lines({**base, "mode": "update-agents"}, {}, [], build=line),
+          "deploy": summary_lines({**base, "mode": "deploy"}, {}, [], build=line), "plain": summary_lines({**base, "mode": "check"}, {}, [])}
+`);
+    const sameAsScripts = folders.map((folder) => buildInfoLine(readBuildInfo(folder, { git: () => undefined })));
+    assert.deepEqual(outcome.lines, sameAsScripts, 'the notebook and the scripts say the same thing about the same project');
+    assert.deepEqual(outcome.lines, ['AI Capacity Planner v1.0.0 (abc1234)', 'AI Capacity Planner v1.0.0', 'AI Capacity Planner v2.1.0-rc.1', 'AI Capacity Planner v1.0.0 (0123456789abcdef0123456789abcdef01234567)', 'AI Capacity Planner v1.0.0']);
+    assert.equal(outcome.bare, 'AI Capacity Planner (its version could not be read)', 'a project with no package.json is not given a version');
+    for (const mode of ['check', 'update', 'deploy']) assert.deepEqual(outcome[mode].slice(0, 2), ['AI Capacity Planner v1.0.0 (abc1234)', ''], mode);
+    assert.doesNotMatch(outcome.plain[0], /AI Capacity Planner/, 'without a line there is none');
+  } finally {
+    for (const folder of [...folders, bare]) rmSync(folder, { recursive: true, force: true });
+  }
 });

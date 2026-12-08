@@ -19,7 +19,7 @@ import path from 'node:path';
 import { activeTenant, az, azJson, azTsv, azureToken, ensureTenant, exec, explainFailure, fabric, GUID, isMain, loadState, log, recordedEnvironments, root, saveState, step } from './lib/cli.mjs';
 import { shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, allowListProblems, allowListRecord, allowListValue, applyRecordedAllowList, describeAllowList } from './lib/allowlist.mjs';
-import { buildInfoLine, readBuildInfo } from './lib/build-info.mjs';
+import { buildEnvironment, buildInfoLine, readBuildInfo } from './lib/build-info.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from './lib/model.mjs';
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
@@ -418,6 +418,9 @@ export function agentSecrets(foundryEndpoint, name, allowedModels) {
   };
 }
 
+// The environment of the Rayfin CLI, whose `up` builds the web site: its sign-in, and the commit when only git knows it (APP_COMMIT, see lib/build-info.mjs).
+export const rayfinUpEnv = (options, { tenant, token, build = readBuildInfo(root) } = {}) => ({ ...rayfinEnv(options, { tenant, ...(token ? { token } : {}) }), ...buildEnvironment(build) });
+
 async function deployRayfin(options, state, assertTenant = () => {}) {
   const foundryEndpoint = options.foundryEndpoint ?? state.azure?.projectEndpoint;
   if (!foundryEndpoint) throw new Error('No Foundry project is recorded for this environment. Run step 1 first (node scripts/provision.mjs), or give --foundry-endpoint <url> to use a project that already has the agent.');
@@ -427,7 +430,7 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   const cli = rayfinCli();
   // Installing the dependencies of a fresh clone takes minutes, which is time for another terminal to sign in elsewhere: the token below must be the right tenant's.
   assertTenant();
-  const env = rayfinEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });
+  const env = rayfinUpEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });
 
   // The service principal that reads the accelerator is made first: the KQL database must not be asked for a new principal during its first minutes (SETTLE_SECONDS in
   // lib/capacity-events.mjs), and the deployment below takes longer than that. It is recorded at once, so that teardown finds it even if a later step fails.

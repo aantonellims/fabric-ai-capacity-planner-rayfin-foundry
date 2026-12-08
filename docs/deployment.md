@@ -287,6 +287,9 @@ Run the same command again to update. What a rerun does:
 A run on a **new machine, or in a new notebook session**, has no state: step 1 finds the resource group and the Foundry account by their names (the preflight looks for the model deployment in Azure and keeps its capacity), and step 2 finds the workspace by its name and updates the same app item.
 A different subscription for an existing environment is refused: use another `--environment`.
 
+**Which version is deployed.** Every script starts with the line `AI Capacity Planner v1.0.0 (abc1234)`, and so does the summary of the notebook: the version of the project (the `version` of the root `package.json`) and the commit it was made from. The commit is the one that `git archive` wrote into `packages/shared/src/build-info.ts` (the zip of **Code**, **Download ZIP** and the release zip carry it) or, in a clone, the one git reports; when neither knows it, the line has no commit rather than a guess.
+Step 2 hands a commit that only git knows to the build of the web site as `APP_COMMIT`. [Check a deployment](#check-a-deployment) asks the deployed app for its version and compares it with this one.
+
 ### Where state lives
 
 `infra/.deployment/<environment>/state.json` records what the steps need to find each other: the Azure outputs and the tenant, the Skill versions and the agent that were published, the workspace (and whether the deployment created it), the app item and its address, FUAM's ids,

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
   PHASES, agentName, agentSecrets, applyPhase, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
-  nextStepAfterProvision, openingLines, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv, deploysApp,
+  nextStepAfterProvision, openingLines, optionProblems, parseArgs, rayfinUpEnv, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv, deploysApp,
 } from '../scripts/deploy.mjs';
 import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
 import { FUAM_NOT_GIVEN } from '../scripts/lib/fuam.mjs';
@@ -469,4 +469,11 @@ test('a run opens by saying which code it deploys, which allow-list it keeps and
   assert.deepEqual(openingLines(parse('--allow-all-models', '--skip-rayfin'), 'all', { build }), ['AI Capacity Planner v1.0.0 (abc1234)'], 'a run that does not deploy the app says nothing about its models');
   assert.deepEqual(openingLines(parse('--allowed-models', MODEL), 'all', { build: { version: '1.0.0', commit: '', commitKnown: false }, reused: 'Reusing the allow-list recorded for this environment: 1 semantic model.' }),
     ['AI Capacity Planner v1.0.0', 'Reusing the allow-list recorded for this environment: 1 semantic model.']);
+});
+
+test('rayfin up, which builds the web site, is given the Rayfin sign-in and, when only git knows the commit, APP_COMMIT', () => {
+  const fromGit = { version: '1.0.0', commit: 'abc1234', commitKnown: true, commitFromGit: true };
+  assert.deepEqual(rayfinUpEnv({}, { tenant: 'tenant-1', token: () => 'tok', build: fromGit }), { RAYFIN_TOKEN: 'tok', RAYFIN_TENANT_ID: 'tenant-1', APP_COMMIT: 'abc1234' });
+  assert.deepEqual(rayfinUpEnv({}, { tenant: 'tenant-1', token: () => 'tok', build: { ...fromGit, commitFromGit: false } }), { RAYFIN_TOKEN: 'tok', RAYFIN_TENANT_ID: 'tenant-1' });
+  assert.deepEqual(rayfinUpEnv({ rayfinLogin: true }, { build: fromGit }), { APP_COMMIT: 'abc1234' }, 'the sign-in of the Rayfin CLI itself is used, and the commit is still handed over');
 });

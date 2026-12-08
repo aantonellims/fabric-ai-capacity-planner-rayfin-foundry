@@ -49,6 +49,10 @@ export function readBuildInfo(root, { git = gitOf } = {}) {
 // "AI Capacity Planner v1.0.0 (abc1234)", the first line of a deployment and of the notebook's summary.
 export const buildInfoLine = (info) => `${PRODUCT} v${info.version}${info.commitKnown && info.commit ? ` (${info.commit})` : ''}`;
 
+// The environment that the processes building the app are given. A commit that only git knows (a clone: the placeholder of build-info.ts is not replaced) is handed over as APP_COMMIT,
+// which the build of the web site reads; a project that was downloaded already holds its commit in build-info.ts, so nothing is added for it.
+export const buildEnvironment = (info) => (info.commitFromGit && info.commitKnown && info.commit ? { APP_COMMIT: info.commit } : {});
+
 // Abbreviations of a commit have different lengths (git lengthens them as a repository grows), so one that starts the other is the same commit. One that is too short to tell, or unknown, is nothing.
 export function commitsMatch(left, right) {
   const a = String(left ?? '').trim().toLowerCase();

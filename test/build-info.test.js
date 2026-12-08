@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PRODUCT, buildInfoLine, commitsMatch, readBuildInfo } from '../scripts/lib/build-info.mjs';
+import { PRODUCT, buildEnvironment, buildInfoLine, commitsMatch, readBuildInfo } from '../scripts/lib/build-info.mjs';
 
 const BUILD_INFO_FILE = ['packages', 'shared', 'src', 'build-info.ts'];
 
@@ -99,6 +99,12 @@ test('two commits are the same when one is the start of the other, as abbreviati
   assert.equal(commitsMatch('abc12', 'abc1234'), false, 'too short to tell');
   assert.equal(commitsMatch('', 'abc1234'), false);
   assert.equal(commitsMatch(undefined, undefined), false);
+});
+
+test('a commit that only git knows is handed to the build of the app as APP_COMMIT, and one the project already holds is not', () => {
+  assert.deepEqual(buildEnvironment({ version: '1.0.0', commit: 'abc1234', commitKnown: true, commitFromGit: true }), { APP_COMMIT: 'abc1234' });
+  assert.deepEqual(buildEnvironment({ version: '1.0.0', commit: 'abc1234', commitKnown: true, commitFromGit: false }), {}, 'a download of the project holds its commit in build-info.ts');
+  assert.deepEqual(buildEnvironment({ version: '1.0.0', commit: '', commitKnown: false, commitFromGit: false }), {}, 'a commit nobody knows is not made up');
 });
 
 const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
