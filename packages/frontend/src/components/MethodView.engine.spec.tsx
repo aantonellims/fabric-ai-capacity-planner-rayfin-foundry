@@ -47,6 +47,8 @@ describe('the Method tab, on the readings above 500% of the capacity', () => {
     expect(method).toContain('what Microsoft bills when a capacity is paused');
     expect(method).toContain('real consumption, used earlier');
     expect(method).toContain(`${MATERIAL_SPIKE_SHARE_PCT}% or more is called material`);
+    expect(method).toContain('When they are material, step 2 offers a baseline that keeps that consumption');
+    expect(method).not.toContain('Step 2 then offers a baseline');
   });
 
   it('says how the baseline that keeps them is made, and that the choice is the admin’s', () => {

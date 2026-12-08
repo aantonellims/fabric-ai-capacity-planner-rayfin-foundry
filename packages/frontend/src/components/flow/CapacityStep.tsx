@@ -184,8 +184,9 @@ export function CapacityStep({
               days={behind}
               selection={selection}
               single={single}
+              spikes={flow.profile?.spikes}
             />
-            <ChartLegend days={behind} sku={load.baseline.currentSku} selection={selection} single={single} />
+            <ChartLegend days={behind} sku={load.baseline.currentSku} selection={selection} single={single} spikes={flow.profile?.spikes} />
           </div>
 
           {flow.patterns ? (

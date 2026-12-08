@@ -21,21 +21,36 @@ import { FUAM_PIPELINE } from '@/lib/flow/fuam';
 import { formatLocalTime, formatOffset } from '@/lib/flow/time';
 import { SKUS } from '@/lib/planner/constants';
 import { formatHour, formatPct } from '@/lib/planner/format';
+import type { SpikeReport } from '@/lib/planner/types';
 
 /** What the bars and the line of `HourlyChart` stand for, and where each comes from. */
-export function ChartLegend({ days, sku, selection, single = false }: { days: number; sku: string; selection?: DaySelection; /** One day as it was: there are bars and no line. */ single?: boolean }) {
+export function ChartLegend({
+  days,
+  sku,
+  selection,
+  single = false,
+  spikes,
+}: {
+  days: number;
+  sku: string;
+  selection?: DaySelection;
+  /** One day as it was: there are bars and no line. */
+  single?: boolean;
+  /** The spikes of the days the chart is made from, with the baseline it is made as: the bars hold their spread when the baseline keeps their consumption. */
+  spikes?: SpikeReport | null;
+}) {
   return (
     <ul className="mt-100 flex flex-wrap gap-x-400 gap-y-100 text-200 leading-200 text-muted-foreground">
       <li className="flex items-center gap-100">
         <span aria-hidden="true" className="size-200 rounded-sm bg-series-baseline" />
         {single ? 'Utilization by hour' : 'Average by hour'}
-        <InfoTip tip={explainHourlyAverage(single ? 1 : days, sku, selection)} />
+        <InfoTip tip={explainHourlyAverage(single ? 1 : days, sku, selection, spikes)} />
       </li>
       {single ? null : (
         <li className="flex items-center gap-100">
           <span aria-hidden="true" className="h-100-nudge w-400 rounded-sm bg-ceiling" />
           Busy day (P95)
-          <InfoTip tip={explainHourlyBusyDay(days, sku, selection)} />
+          <InfoTip tip={explainHourlyBusyDay(days, sku, selection, spikes)} />
         </li>
       )}
     </ul>
@@ -58,6 +73,7 @@ export function HourlyChart({
   days,
   selection,
   single = false,
+  spikes,
 }: {
   avg: number[];
   p95: number[];
@@ -66,6 +82,8 @@ export function HourlyChart({
   selection?: DaySelection;
   /** One day as it was: the bars are its hours, and there is no busy-day line. */
   single?: boolean;
+  /** As for `ChartLegend`. */
+  spikes?: SpikeReport | null;
 }) {
   const plotWidth = CHART.width - CHART.left - CHART.right;
   const plotHeight = CHART.height - CHART.top - CHART.bottom;
@@ -86,7 +104,7 @@ export function HourlyChart({
             key={hour}
             tabbable={false}
             plain
-            tip={explainHour({ hour, avgPct: value, busyPct: single ? null : (p95[hour] ?? 0), sku, days, selection })}
+            tip={explainHour({ hour, avgPct: value, busyPct: single ? null : (p95[hour] ?? 0), sku, days, selection, spikes })}
             className="absolute inset-y-0 hover:bg-foreground/5"
             style={{ left: `${((CHART.left + hour * step) / CHART.width) * 100}%`, width: `${(step / CHART.width) * 100}%` }}
           >

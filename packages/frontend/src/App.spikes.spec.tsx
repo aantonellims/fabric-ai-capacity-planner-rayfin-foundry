@@ -60,6 +60,11 @@ describe('a capacity that is paused every night', () => {
     // The admin keeps their consumption: step 2 says so, and so does the forecast, which is made again.
     fireEvent.click(within(baselines).getByRole('radio', { name: 'Keep their consumption' }));
     expect(within(step(2)).getByRole('group', { name: 'Spikes in the days picked' })).toHaveTextContent('the baseline keeps it, spread over the 24 hours of the day each was read in.');
+    // The chart of step 2 is of that baseline, and its legend says so rather than that the spikes are left out of the hours.
+    const legend = within(step(2)).getByRole('button', { name: 'About Average utilization by hour' });
+    fireEvent.mouseEnter(legend);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('You chose to keep the consumption of the spikes');
+    fireEvent.mouseLeave(legend);
     await waitFor(() => expect(screen.queryAllByText(/The existing load leaves out 10 pause or resume spikes/)).toHaveLength(0), SLOW);
     expect((await screen.findAllByText(/The existing load keeps the consumption of 10 pause or resume spikes/, undefined, SLOW)).length).toBeGreaterThan(0);
 
