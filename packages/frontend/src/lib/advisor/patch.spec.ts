@@ -1,20 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
 import { averagePct, presetHourly } from '@/lib/planner/baseline';
-import { daxMean } from '@/lib/planner/dax-cost';
-import {
-  defaultWorkload,
-  parseScenario,
-  serializeScenario,
-} from '@/lib/planner/scenario';
+import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
+import { defaultWorkload, parseScenario, serializeScenario } from '@/lib/planner/scenario';
 import type { Baseline, EmpiricalProfile, Scenario } from '@/lib/planner/types';
 // The app starts with no cost per question, so these specs start from a plan that has one (see test/costed.ts).
-import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
+import { costedScenario as defaultScenario } from '@/test/costed';
 
 import type { ScenarioPatch } from './contracts';
 import { applyScenarioPatch } from './patch';
 
-const base = (): Scenario => defaultScenario();
+/** A plan whose cost per question is set here (invented figures), so these tests say nothing about what the planner starts with. */
+const base = (): Scenario => {
+  const scenario = defaultScenario();
+  scenario.profiles = scenario.profiles.map((p) =>
+    p.kind === 'parametric' ? { ...p, name: 'Finance questions', queriesPerQuestion: 3, ...daxFromMean(4), agentCuSeconds: 1_200 } : p
+  );
+  return scenario;
+};
 
 function patchOf(partial: Partial<ScenarioPatch>): ScenarioPatch {
   return { title: 'Test change', rationale: 'Because.', evidenceLevel: 'L0', ...partial };
@@ -26,12 +29,20 @@ function apply(scenario: Scenario, partial: Partial<ScenarioPatch>, importedLoad
 
 function ok(result: ReturnType<typeof apply>) {
   if (!result.ok) throw new Error(`expected ok, got: ${result.reason}`);
+  if (result.unchanged) throw new Error('expected a change, got a patch that changes nothing');
   return result;
 }
 
 function reason(result: ReturnType<typeof apply>): string {
   if (result.ok) throw new Error('expected a refusal');
   return result.reason;
+}
+
+/** A patch that changes nothing is not a refusal: the plan already has what it asks for, and it comes back as it was. */
+function unchanged(scenario: Scenario, result: ReturnType<typeof apply>) {
+  if (!result.ok) throw new Error(`expected a patch that changes nothing, got a refusal: ${result.reason}`);
+  expect(result).toEqual({ ok: true, unchanged: true, scenario, changes: [] });
+  expect(result.scenario).toBe(scenario);
 }
 
 const imported: Baseline = {
@@ -109,7 +120,7 @@ describe('applyScenarioPatch: existing load', () => {
   it('does not claim a change when a flat load only gets a peak above its average', () => {
     const flat = base();
     flat.baseline = { ...flat.baseline, preset: 'flat', hourlyPct: presetHourly('flat', 35, 60) };
-    expect(reason(apply(flat, { baseline: { peakPct: 90 } }))).toBe('The patch changes nothing.');
+    unchanged(flat, apply(flat, { baseline: { peakPct: 90 } }));
   });
 
   it('changes the capacity size and the growth', () => {
@@ -143,7 +154,13 @@ describe('applyScenarioPatch: existing load', () => {
   });
 
   it('ignores useImportedLoad: false', () => {
-    expect(reason(apply(base(), { baseline: { useImportedLoad: false } }, imported))).toBe('The patch changes nothing.');
+    const scenario = base();
+    unchanged(scenario, apply(scenario, { baseline: { useImportedLoad: false } }, imported));
+  });
+
+  it('has nothing to change when the load that was read is the load the plan already holds', () => {
+    const scenario = { ...base(), baseline: { ...imported } };
+    unchanged(scenario, apply(scenario, { baseline: { useImportedLoad: true } }, imported));
   });
 });
 
@@ -208,7 +225,7 @@ describe('applyScenarioPatch: workload', () => {
 });
 
 describe('applyScenarioPatch: cost per question', () => {
-  /** What a query costs on average in the starter profile (median 2, 95th percentile 30). */
+  /** What a query costs on average in the plan the tests start from. */
   const startingMean = (scenario: Scenario) => {
     const profile = scenario.profiles[0];
     return profile.kind === 'parametric' ? daxMean(profile.daxCuMedian, profile.daxCuP95) : Number.NaN;
@@ -221,28 +238,28 @@ describe('applyScenarioPatch: cost per question', () => {
     expect(profile).toMatchObject({ kind: 'parametric', id: scenario.profiles[0].id, queriesPerQuestion: 3 });
     expect(profile.kind === 'parametric' && daxMean(profile.daxCuMedian, profile.daxCuP95)).toBeCloseTo(0.4, 5);
     expect(profile.kind === 'parametric' && profile.daxCuP95).toBeCloseTo((profile.kind === 'parametric' ? profile.daxCuMedian : 0) * 10, 5);
-    expect(result.changes).toEqual(['Cost of a query: 7.76 → 0.4 CU-s']);
+    expect(result.changes).toEqual(['Cost of a query: 4 → 0.4 CU-s']);
   });
 
   it('sets the average and the queries a question runs together', () => {
     const result = ok(apply(base(), { cost: { daxCuAverage: 2, queriesPerQuestion: 4, agentCuSeconds: 900 } }));
     expect(result.changes).toEqual([
-      'Cost of a query: 7.76 → 2 CU-s',
+      'Cost of a query: 4 → 2 CU-s',
       'DAX queries per question: 3 → 4',
-      'Data agent per question: 3,550 CU-s → 900 CU-s',
+      'Data agent per question: 1,200 CU-s → 900 CU-s',
     ]);
   });
 
   it('shows a cheap query with enough digits not to read as zero', () => {
     const result = ok(apply(base(), { cost: { daxCuAverage: 0.0123 } }));
-    expect(result.changes).toEqual(['Cost of a query: 7.76 → 0.0123 CU-s']);
+    expect(result.changes).toEqual(['Cost of a query: 4 → 0.0123 CU-s']);
   });
 
   it('keeps a name the admin typed', () => {
     const scenario = base();
-    scenario.profiles = [{ ...costedProfile(), name: 'Finance questions' }];
+    scenario.profiles = [{ ...scenario.profiles[0], name: 'Sales questions' }];
     const result = ok(apply(scenario, { cost: { daxCuAverage: 3 } }));
-    expect(result.scenario.profiles[0].name).toBe('Finance questions');
+    expect(result.scenario.profiles[0].name).toBe('Sales questions');
   });
 
   it('gives the workload its own copy when its profile is shared', () => {
@@ -258,7 +275,7 @@ describe('applyScenarioPatch: cost per question', () => {
     expect(copy.kind === 'parametric' && daxMean(copy.daxCuMedian, copy.daxCuP95)).toBeCloseTo(3, 5);
     expect(result.scenario.workloads[0].profileId).toBe(scenario.profiles[0].id);
     expect(result.scenario.workloads[1].profileId).toBe(copy.id);
-    expect(result.changes[0]).toBe('Sales agent: Cost of a query: 7.76 → 3 CU-s');
+    expect(result.changes[0]).toBe('Sales agent: Cost of a query: 4 → 3 CU-s');
   });
 
   it('does not touch measured pilot data', () => {
@@ -280,8 +297,8 @@ describe('applyScenarioPatch: cost per question', () => {
     const scenario = base();
     const second = { ...defaultWorkload(scenario.profiles[0].id) };
     scenario.workloads = [...scenario.workloads, second];
-    expect(startingMean(scenario)).toBeCloseTo(7.76, 1);
-    expect(reason(apply(scenario, { workload: { id: second.id }, cost: { daxCuAverage: 7.76 } }))).toBe('The patch changes nothing.');
+    expect(startingMean(scenario)).toBeCloseTo(4, 4);
+    unchanged(scenario, apply(scenario, { workload: { id: second.id }, cost: { daxCuAverage: 4 } }));
   });
 });
 
@@ -333,19 +350,25 @@ describe('applyScenarioPatch: usage and policy', () => {
     expect(ok(apply(base(), { policy: { aiMarginPct: 12.6 } })).scenario.policy.aiMarginPct).toBe(13);
     expect(ok(apply(base(), { policy: { aiMarginPct: 0 } })).scenario.policy.aiMarginPct).toBe(0);
     expect(ok(apply(base(), { policy: { aiMarginPct: 200 } })).scenario.policy.aiMarginPct).toBe(200);
-    expect(reason(apply(base(), { policy: { aiMarginPct: 25 } }))).toBe('The patch changes nothing.');
+    const scenario = base();
+    unchanged(scenario, apply(scenario, { policy: { aiMarginPct: 25 } }));
   });
 });
 
 describe('applyScenarioPatch: whole patches', () => {
-  it('refuses a patch that changes nothing', () => {
-    expect(reason(apply(base(), {}))).toBe('The patch changes nothing.');
-    expect(reason(apply(base(), { workload: {}, cost: {}, usage: {}, policy: {}, baseline: {} }))).toBe(
-      'The patch changes nothing.'
-    );
-    expect(reason(apply(base(), { workload: { dailyActiveUsers: 200 }, policy: { ceilingPct: 80 } }))).toBe(
-      'The patch changes nothing.'
-    );
+  it('reports a patch that changes nothing as nothing to do, not as a refusal, and hands the plan back as it was', () => {
+    const scenario = base();
+    unchanged(scenario, apply(scenario, {}));
+    unchanged(scenario, apply(scenario, { workload: {}, cost: {}, usage: {}, policy: {}, baseline: {} }));
+    unchanged(scenario, apply(scenario, { workload: { dailyActiveUsers: 200 }, policy: { ceilingPct: 80 } }));
+    unchanged(scenario, apply(scenario, { policy: { aiMarginPct: 25 } }));
+  });
+
+  it('still refuses what cannot be applied, and a part that changes something makes the whole patch a change', () => {
+    expect(reason(apply(base(), { workload: { id: 'nope', dailyActiveUsers: 5 } }))).toMatch(/No workload with id "nope"/);
+    expect(ok(apply(base(), { workload: { dailyActiveUsers: 200 }, policy: { ceilingPct: 70 } })).changes).toEqual([
+      'Peak utilization ceiling: 80% → 70%',
+    ]);
   });
 
   it('keeps the parts it did not change, so the planner does not simulate again', () => {

@@ -187,7 +187,7 @@ One agent, `cu-planner-advisor`, runs on Foundry's managed **Microsoft Copilot h
 | <img src="docs/img/icons/foundry-agent-service.svg" width="22" alt=""> **`fabric-capacity-insights`** | Understanding and explaining the current load of a capacity: stale or sparse data, throttling, smoothing and CU concepts, and whether there is room for more AI queries |
 | <img src="docs/img/icons/foundry-agent-service.svg" width="22" alt=""> **`semantic-model-complexity`** | Finding and inspecting a semantic model, designing and running admin-approved probe queries to measure real cost, and measuring the admin's own questions from the Calibrate tab |
 
-Rules the agent follows, enforced by the app and checked by an eval suite (27 scenarios, `node agent/scripts/eval.mjs`):
+Rules the agent follows, enforced by the app and checked by an eval suite (33 scenarios, `node agent/scripts/eval.mjs`):
 
 - It never writes a CU number: forecasts, SKUs and percentages come from the engine and are quoted from tool results.
 - It never changes the plan on its own: a change is a *proposal* you apply or skip.

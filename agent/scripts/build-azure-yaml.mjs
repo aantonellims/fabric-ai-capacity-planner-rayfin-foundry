@@ -33,7 +33,7 @@ const functionTools = [
   {
     name: 'get_capacity_baseline',
     description:
-      'Reads the existing utilization of the capacity from the source the admin chose in the app (FUAM by default; the Fabric Capacity Metrics model only when the admin chooses it, which Microsoft does not support) and returns a summary (source, window, average, busy-day peak, busiest hour, data quality). FUAM is only as recent as its last refresh: the data quality says how old the newest reading is. Apply it to the plan with propose_scenario_patch using baseline.useImportedLoad.',
+      'Reads the existing utilization of the capacity from the source the admin chose in the app (FUAM by default; the Fabric Capacity Metrics model only when the admin chooses it, which Microsoft does not support) and returns a summary (source, window, average of the picked days, busy-day peak, busiest hour, data quality). FUAM is only as recent as its last refresh: the data quality says how old the newest reading is. Apply it to the plan with propose_scenario_patch using baseline.useImportedLoad: the plan then holds the busy-day curve (each hour at its 95th percentile), whose average is above the average of the days.',
     parameters: {
       type: 'object',
       properties: {
@@ -65,7 +65,7 @@ const functionTools = [
   {
     name: 'propose_scenario_patch',
     description:
-      'Proposes changes to the planning scenario. The admin sees the changes and approves or skips them; the result says which. Set evidenceLevel honestly (L2 for a cost measured by probes or history, L1 when it rests only on a model profile, L0 for a figure the admin gave you). Never put in a cost that nobody measured or gave you.',
+      'Proposes changes to the planning scenario. The admin sees the changes and approves or skips them; the result says which (applied, rejected, or invalid with the reason). When the plan already has what the patch asks for, the result is "unchanged": nothing was changed and nothing is wrong, so do not retry it. Set evidenceLevel honestly (L2 for a cost measured by probes or history, L1 when it rests only on a model profile, L0 for a figure the admin gave you). Never put in a cost that nobody measured or gave you.',
     parameters: schema(contracts.ScenarioPatchSchema),
   },
   {

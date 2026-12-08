@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { forgetEventsConnection } from '@/hooks/use-events-connection';
 import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
-import { daxMean } from '@/lib/planner/dax-cost';
+import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { withModelWorkloads } from '@/lib/flow/workloads';
 import { getEventsConnection } from '@/lib/flow/events-connection';
 import { fetchEventsConnection } from '@/lib/flow/events-source';
@@ -274,6 +274,25 @@ describe('useAdvisor', () => {
       act(() => t.advisor().decide(pendingCard(t.advisor()).id, true));
       await waitFor(() => expect(t.advisor().busy).toBe(false));
       expect(t.applied[0].skuChanged).toBe(true);
+    });
+
+    it('shows a proposal that changes nothing as a neutral "no change needed" card, without a failure in the trace, the cards or the answer to the agent', async () => {
+      const same = { title: 'Same users', rationale: 'The plan already says 200.', evidenceLevel: 'L0', workload: { dailyActiveUsers: 200 } };
+      const t = setup([{ events: [fn('c1', 'propose_scenario_patch', same)] }, { events: [say('The plan already has that.')] }]);
+      t.send('Set 200 users');
+      await waitFor(() => expect(t.advisor().busy).toBe(false));
+
+      // Nothing waited for the admin, and nothing was applied.
+      expect(t.advisor().pending).toBeNull();
+      expect(t.applied).toEqual([]);
+      const { messages } = t.advisor();
+      expect(messages.find((m) => m.kind === 'patch')).toMatchObject({
+        card: { title: 'Same users', rationale: 'The plan already says 200.', status: 'unchanged', changes: [] },
+      });
+      expect(messages.find((m) => m.kind === 'trace')).toMatchObject({ entry: { name: 'propose_scenario_patch', status: 'done' } });
+      // No failed row, no failed card, no notice, anywhere in the list.
+      expect(messages.filter((m) => (m.kind === 'trace' && m.entry.status === 'failed') || (m.kind === 'patch' && m.card.status === 'failed') || m.kind === 'notice')).toEqual([]);
+      expect(JSON.parse(t.requests[1].items[0].output ?? '')).toMatchObject({ decision: 'unchanged' });
     });
   });
 
@@ -778,7 +797,26 @@ describe('useAdvisor', () => {
           act(() => {
             outcome = t.advisor().applyProbeCosts(costs);
           });
-          expect(outcome).toEqual({ ok: false, message: 'The patch changes nothing.' });
+          expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
+          expect(t.applied).toHaveLength(1);
+        });
+
+        it('leaves the plan and its evidence alone when the plan holds the average only to the precision it shows, a hair apart: the weaker label is the safe one', async () => {
+          const base = defaultScenario();
+          const hairApart = { ...base, profiles: base.profiles.map((p) => (p.kind === 'parametric' ? { ...p, ...daxFromMean(4.004) } : p)) };
+          const t = setupRun({}, hairApart);
+          const costs = await readyCosts(t);
+          expect(t.advisor().holdsProbeCosts(costs)).toBe(false);
+
+          let outcome: ReturnType<AdvisorApi['applyProbeCosts']> | null = null;
+          act(() => {
+            outcome = t.advisor().applyProbeCosts(costs);
+          });
+          expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
+          expect(t.applied).toEqual([]);
+          t.syncScenario();
+          // No change was made, so nothing claims a measurement: the evidence would otherwise be scored without the quality of the measurement.
+          expect(t.advisor().evidenceLevel).toBe('L0');
         });
       });
     });
