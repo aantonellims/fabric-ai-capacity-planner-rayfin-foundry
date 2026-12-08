@@ -302,6 +302,8 @@ describe('readCapacityOperations', () => {
       expect(result, JSON.stringify(request)).toMatchObject({ ok: false, code: 'bad-request', operations: [] });
     }
     expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(['00000000-0000-0000-0000-000000000000']), doFetch)).toMatchObject({ ok: false, code: 'not-allowed' });
+    // A list that holds no id (a malformed secret) allows no model: the same refusal, never a free read.
+    expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(), doFetch)).toMatchObject({ ok: false, code: 'not-allowed', operations: [] });
     expect(doFetch).not.toHaveBeenCalled();
   });
 

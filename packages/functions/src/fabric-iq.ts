@@ -31,7 +31,7 @@ export interface FabricIqResult {
   truncated: boolean;
 }
 
-/** Which semantic models the app may read. `null` means every model the app owner can read. */
+/** Which semantic models the app may read. `null` means every model the app owner can read; an empty set means none. */
 export interface FabricIqPolicy {
   allowedArtifactIds: ReadonlySet<string> | null;
 }
@@ -61,14 +61,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Model ids from a comma, semicolon or white space separated list. Null when the list holds none. */
+/**
+ * What a shell or an editor can leave around an id: white space (a byte order mark counts as white space here),
+ * straight quotes and apostrophes, and the curly and low quotes (U+2018 to U+201F). `echo "<id>,<id>"` in cmd.exe stores
+ * its quotes, so the first and the last id of a list arrive as `"<id>` and `<id>"`.
+ */
+const AROUND_AN_ID = /^[\s"'\u2018-\u201f]+|[\s"'\u2018-\u201f]+$/g;
+
+/**
+ * Model ids from a comma, semicolon or white space separated list, in lower case.
+ *
+ * Null (no list, so every model) only when the value is missing, empty or white space. A value that holds anything
+ * else is a list, and the list never gets wider than what it says: a token that is not a model id (a typo, a stray
+ * word) allows nothing and is left out, and a value with no model id at all is an empty list, which allows no model.
+ * The way to lift the limit is to delete the secret.
+ */
 export function parseAllowList(text: string | null | undefined): ReadonlySet<string> | null {
-  if (typeof text !== 'string') return null;
+  if (typeof text !== 'string' || text.trim() === '') return null;
   const ids = text
     .split(/[\s,;]+/)
+    .map((part) => part.replace(AROUND_AN_ID, ''))
     .filter((part) => GUID.test(part))
     .map((part) => part.toLowerCase());
-  return ids.length > 0 ? new Set(ids) : null;
+  return new Set(ids);
 }
 
 const NOT_ALLOWED = 'This semantic model is not on the list of models the app may read.';

@@ -9,9 +9,62 @@ describe('allow-list', () => {
   it('parses guids from any separator, in lower case', () => {
     const list = parseAllowList(`${GUID.toUpperCase()}, ${OTHER};nonsense\n`);
     expect([...(list ?? [])].sort()).toEqual([OTHER, GUID].sort());
-    expect(parseAllowList('')).toBeNull();
-    expect(parseAllowList('not a guid')).toBeNull();
-    expect(parseAllowList(undefined)).toBeNull();
+  });
+
+  it('is no list only when the value is missing, empty or white space', () => {
+    for (const value of [undefined, null, '', '   ', '\r\n', '\ufeff', ' \ufeff\t\n']) {
+      expect(parseAllowList(value), JSON.stringify(value)).toBeNull();
+    }
+  });
+
+  it('reads the quotes that cmd.exe stores with `echo "<id>,<id>"`, so no id is lost', () => {
+    const third = 'fab1c015-0000-4000-8000-000000000015';
+    // Two ids used to leave none (so no list at all), three used to leave only the middle one.
+    expect([...(parseAllowList(`"${GUID},${OTHER}" \r\n`) ?? [])].sort()).toEqual([OTHER, GUID].sort());
+    expect([...(parseAllowList(`"${GUID},${OTHER},${third}" \r\n`) ?? [])].sort()).toEqual([OTHER, GUID, third].sort());
+  });
+
+  it('strips straight and curly quotes, apostrophes, a byte order mark and white space around each id', () => {
+    const wrapped = [`\ufeff"${GUID}"`, `‘${OTHER.toUpperCase()}’;`, ` “${GUID}” `, `'${OTHER}'`];
+    for (const value of [wrapped.join(','), wrapped.join('\n'), `\ufeff${wrapped.join(' ; ')}\r\n`]) {
+      expect([...(parseAllowList(value) ?? [])].sort()).toEqual([OTHER, GUID].sort());
+    }
+  });
+
+  it('keeps the ids of a list that has a typo in it, and never allows more than it says', () => {
+    const typo = `${OTHER.slice(0, -1)}g`;
+    expect([...(parseAllowList(`${GUID}, ${typo}`) ?? [])]).toEqual([GUID]);
+    expect([...(parseAllowList(`"${GUID}", "${OTHER.slice(1)}"`) ?? [])]).toEqual([GUID]);
+  });
+
+  it('is an empty list, which allows no model, when the value holds no id: a typo or a stray word never lifts the limit', () => {
+    const typo = `${GUID.slice(0, -1)}g`;
+    for (const value of ['not a guid', 'nonsense', '""', "''", '[]', '","', typo, GUID.slice(1), `${GUID}0`, `x${GUID}`, GUID.replaceAll('-', '')]) {
+      const list = parseAllowList(value);
+      expect(list, value).not.toBeNull();
+      expect(list?.size, value).toBe(0);
+    }
+  });
+
+  it('refuses every model, and lists none, when the list is empty', async () => {
+    const policy = { allowedArtifactIds: parseAllowList('not a guid') };
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['ResolveFabricItem', { fabricItemId: GUID }],
+      ['GetSemanticModelSchema', { artifactId: GUID }],
+      ['ValueSearch', { artifactId: GUID, searchTerms: ['a'] }],
+      ['ExecuteQuery', { artifactId: GUID, daxQueries: ['EVALUATE ROW("a", 1)'], maxRows: 5 }],
+      ['DatasetProperties', { artifactId: GUID, workspaceId: OTHER }],
+    ];
+    for (const [tool, args] of calls) expect(checkArguments(tool, args, policy), tool).toContain('not on the list');
+
+    const answer = JSON.stringify({ artifacts: [{ Name: 'Any', ArtifactId: GUID }], totalResults: 1 });
+    const doFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(rpcResponse({ result: { content: [{ type: 'text', text: answer }] } }));
+    const found = await callFabricIq({ tool: 'DiscoverArtifacts', argsJson: '{"searchQuery":"x"}' }, 't', doFetch, policy);
+    expect(JSON.parse(found.text)).toMatchObject({ totalResults: 0, artifacts: [] });
   });
 
   it('refuses models that are not listed, whatever the letter case', () => {
