@@ -27,13 +27,26 @@ import { formatOffset } from '@/lib/flow/time';
 import { TOKEN_CU_SECONDS_PER_1K } from '@/lib/planner/constants';
 import { DAX_TAIL, DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, rlsFactor } from '@/lib/planner/dax-cost';
 import { formatInt, formatQueryCu } from '@/lib/planner/format';
-import { DEFAULT_PRESET, getPreset } from '@/lib/planner/presets';
+import { DEFAULT_QUERIES_PER_QUESTION } from '@/lib/planner/scenario';
 import { tokenCuSeconds } from '@/lib/planner/profiles';
 
 import { countText, cuText, dayText, momentText, percent, plural, totalText, utcDayText } from './text';
 import type { Explanation } from './types';
 
-const DEFAULT_QUERIES_PER_QUESTION = getPreset(DEFAULT_PRESET).values.queriesPerQuestion;
+/** The script that measures what a data agent costs: documented in docs/measuring-data-agents.md. */
+export const MEASURE_SCRIPT = 'scripts/measure-data-agent.mjs';
+export const MEASURE_DOC = 'docs/measuring-data-agents.md';
+
+/**
+ * Why the tokens of a run are not enough to size a data agent. A run reports the tokens of the calls it shows; the
+ * calls it does not show are billed all the same. Measured in a lab, the reported tokens came to about a tenth of what
+ * the capacity billed for the same questions, so a cost worked out from them understates the real one.
+ */
+export const TOKEN_BASIS_WARNING =
+  'The tokens a run reports leave out most of the billed calls (measured in a lab: about a tenth of the billed CU-s), so this basis understates the cost.';
+
+/** What to do instead of relying on the tokens. */
+export const MEASURE_ADVICE = `Measure the agent itself with ${MEASURE_SCRIPT} (see ${MEASURE_DOC}): that is the way to size it.`;
 
 /** The days a FUAM figure is limited to (the days picked in step 2), when it is. */
 type Scope = NonNullable<Calibration['dax']['scope']>;
@@ -512,10 +525,10 @@ export function explainQueriesPerQuestion(value: number): Explanation {
     kind: untouched ? 'assumed' : 'input',
     what: 'Queries per question',
     source: untouched
-      ? `A starting assumption of ${DEFAULT_QUERIES_PER_QUESTION}. Nothing in {source} says how many queries one question causes. One reference, from the capacity this was checked on: a Fabric data agent’s 144 requests of one day came with 1,251 Query operations on its model, 5 to 9 for each request (the model had 532 on a day without the agent). That is one agent on one day, an indication and not a rule: it suggests ${DEFAULT_QUERIES_PER_QUESTION} may be low for a data agent.`
+      ? `A starting assumption of ${DEFAULT_QUERIES_PER_QUESTION}. Nothing in {source} says how many queries one question causes. Checked on one data agent: a question made one call to its tool, and that call ran a few DAX queries. How many varies from agent to agent, so this figure is yours to set for your own agent.`
       : `You set it (the planner starts from ${DEFAULT_QUERIES_PER_QUESTION}).`,
     how: 'The forecast draws it at random for each question: 1 query plus a random number of extra ones that averages one less than this.',
-    note: 'Your own questions measure it on a model (Calibrate tab); how many queries a data agent sends for a question is not measured by the app.',
+    note: `Your own questions measure it on a model (Calibrate tab), and ${MEASURE_SCRIPT} measures it for one data agent (${MEASURE_DOC}).`,
   };
 }
 
@@ -602,7 +615,7 @@ export function explainAgentCost(input: {
       what: 'Data agent cost per question',
       source: `Not set, and the planner does not guess it. Type the tokens a question uses (the three numbers below): they are priced at Microsoft’s published rates for a Fabric data agent, ${RATES}.`,
       how: 'Until it is set the forecast stays a preview. Choose this capacity’s agents instead to use what they cost, or type the tokens a question uses (a pilot with real users shows them).',
-      note: 'Microsoft publishes the rates, not the tokens a question uses. For a sense of scale: on one capacity, 294 requests from 6 data agents averaged 3,504 CU-s (median 2,815, from 95 to 29,559), which is tens of thousands of input tokens a question.',
+      note: `Microsoft publishes the rates, not the tokens a question uses. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
   if (basis === 'tokens') {
@@ -612,7 +625,7 @@ export function explainAgentCost(input: {
       what: 'Data agent cost per question',
       source: `The tokens a question uses (the three numbers below, which you typed) at Microsoft’s published rates for a Fabric data agent: ${RATES}.`,
       how: `${formatInt(Math.round(sum.uncached))} × ${TOKEN_CU_SECONDS_PER_1K.input} ÷ 1,000 + ${formatInt(Math.round(sum.cached))} × ${TOKEN_CU_SECONDS_PER_1K.cachedInput} ÷ 1,000 + ${formatInt(tokens.output)} × ${TOKEN_CU_SECONDS_PER_1K.output} ÷ 1,000 = ${formatInt(sum.fresh)} + ${formatInt(sum.cachedCost)} + ${formatInt(sum.outputCost)} = about ${formatInt(sum.total)} CU-s.`,
-      note: 'Microsoft publishes the rates, not the tokens a question uses: the token counts are yours, and a pilot measures them.',
+      note: `Microsoft publishes the rates, not the tokens a question uses: the token counts are yours. ${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
     };
   }
   if (basis === 'agents' && summary) {
@@ -635,7 +648,7 @@ export function explainAgentCost(input: {
 const TOKEN_FIELD = {
   input: {
     what: 'Input tokens',
-    source: 'What the agent reads for one question: its instructions, the model’s schema, example queries and the conversation so far, with the question itself, a few dozen tokens.',
+    source: 'What the agent reads for one question: the question, its instructions, the instructions of the data source, example queries and the conversation so far (Microsoft’s page for the data agent counts all of them as input tokens).',
   },
   cached: {
     what: 'Cached share of the input',
@@ -654,7 +667,7 @@ export function explainAgentToken(field: keyof typeof TOKEN_FIELD, tokens: Agent
     value > 0
       ? 'You typed it.'
       : field === 'cached'
-        ? 'Left empty, none of the input counts as cached: every input token is priced in full, a cautious figure.'
+        ? 'Left empty, none of the input counts as cached: every input token is priced in full.'
         : 'Not set: the planner does not guess it.';
   return {
     kind: 'input',
@@ -664,6 +677,7 @@ export function explainAgentToken(field: keyof typeof TOKEN_FIELD, tokens: Agent
       field === 'cached'
         ? `Cached input tokens are billed at ${TOKEN_CU_SECONDS_PER_1K.cachedInput} CU-s per 1,000 instead of ${TOKEN_CU_SECONDS_PER_1K.input}.`
         : `Billed at ${formatInt(rate)} CU-s per 1,000 ${field === 'input' ? 'fresh input' : 'output'} tokens (Microsoft’s published rate).`,
+    note: `${TOKEN_BASIS_WARNING} ${MEASURE_ADVICE}`,
   };
 }
 
@@ -675,14 +689,14 @@ export function explainAgentBasis(input: { tokensCuSeconds: number; summary: Cal
     what: 'Estimate with',
     source: 'Your choice of how to estimate the cost of a data agent question.',
     how: [
-      `Tokens: the tokens below at the published rates = ${formatInt(tokensCuSeconds)} CU-s.`,
+      `Tokens: the tokens below at the published rates = ${formatInt(tokensCuSeconds)} CU-s. ${TOKEN_BASIS_WARNING}`,
       summary && summary.cuSeconds !== null
         ? `This capacity’s agents: ${plural(summary.requests, 'request', 'requests')} to ${plural(summary.agents, 'data agent', 'data agents')} over the last ${plural(days, 'day', 'days')}, ${formatInt(Math.round(summary.cuSeconds))} CU-s on average.`
         : null,
     ]
       .filter((line): line is string => line !== null)
       .join('\n'),
-    note: 'A choice you make, not a recommendation: the capacity’s agents are not necessarily the ones you plan.',
+    note: `A choice you make, not a recommendation: the capacity’s agents are not necessarily the ones you plan. ${MEASURE_ADVICE}`,
   };
 }
 

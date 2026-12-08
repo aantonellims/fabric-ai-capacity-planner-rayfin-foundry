@@ -53,6 +53,12 @@ const SIX_OPS = [op(0.2, 8.256), op(1.3, 0.256), op(3.4, 0.496), op(6.2, 0.256),
 const SETTLED = T0 + 16_500 + EVENTS_SETTLED_MS + 1_000;
 const SOON = T0 + 16_500 + 25_000;
 
+// Six probes that return many rows, ten seconds apart. In a test a result of 5,000 rows made two operations in every run:
+// a small one as the call started and a bigger one about three seconds later. The first run also takes the model's load.
+const LARGE = [run('agg', 0, 7), run('agg', 10, 7), run('year', 20, 7), run('year', 30, 7), run('share', 40, 7), run('share', 50, 7)];
+const LARGE_OPS = [op(0.2, 8.256), op(1.3, 0.256), ...[10, 20, 30, 40, 50].flatMap((start) => [op(start - 0.4, 0.256), op(start + 2.9, 1.248)])];
+const LARGE_SETTLED = T0 + 57_000 + EVENTS_SETTLED_MS + 1_000;
+
 function success(result: unknown) {
   const parsed = ProbeCostResultSchema.parse(result);
   if (!parsed.ok) throw new Error(`expected a cost, got ${parsed.code}: ${parsed.message}`);
@@ -93,6 +99,22 @@ describe('matchEventOperations', () => {
     expect(match.cus).toEqual([0.256, 0.496, 0.256, 0.752, 0.256, 0.496]);
     expect(match.loads.map((load) => load.cuSeconds)).toEqual([8.256]);
     expect(match.others).toBe(0);
+    expect(match.multiple).toBe(0);
+  });
+
+  it('keeps every operation of a run after the first, because only the first can follow an idle spell: a query that returns many rows makes two', () => {
+    const match = matchEventOperations(usableRuns(PLAN, LARGE), LARGE_OPS);
+    expect(match.cus).toEqual([0.256, 1.504, 1.504, 1.504, 1.504, 1.504]);
+    expect(match.loads.map((load) => load.cuSeconds)).toEqual([8.256]);
+    expect(match.multiple).toBe(5);
+    expect(match.others).toBe(0);
+  });
+
+  it('takes the runs in the order they started, whatever the order they are given in, for the one that can follow the load', () => {
+    const shuffled = [...LARGE].reverse();
+    const match = matchEventOperations(usableRuns(PLAN, shuffled), LARGE_OPS);
+    expect(match.loads.map((load) => load.cuSeconds)).toEqual([8.256]);
+    expect([...match.cus].sort()).toEqual([0.256, 1.504, 1.504, 1.504, 1.504, 1.504]);
   });
 
   it('leaves a run with no operation null, and counts the operations of other people', () => {
@@ -131,6 +153,16 @@ describe('computeProbeCostsFromEvents', () => {
     expect(caveats.some((c) => c.includes('loaded the model before the first probe (1 operation, 8.256 CU seconds)'))).toBe(true);
     expect(caveats.some((c) => c.includes('The probes ran as one user'))).toBe(true);
     expect(caveats.join(' ')).not.toContain('Capacity Metrics app lags');
+    expect(caveats.join(' ')).not.toContain('more than one operation');
+  });
+
+  it('adds up the operations of a query that made several, and says how many did, so that a result of many rows is not counted short', () => {
+    const result = success(computeProbeCostsFromEvents(PLAN, LARGE, LARGE_OPS, { now: LARGE_SETTLED }));
+    expect(result.queries).toBe(6);
+    expect(result.tiers.find((t) => t.tier === 'slice')).toMatchObject({ meanCuSeconds: 1.504, lowCuSeconds: 1.504, highCuSeconds: 1.504 });
+    expect(result.tiers.find((t) => t.tier === 'aggregate')).toMatchObject({ meanCuSeconds: 0.88, lowCuSeconds: 0.256, highCuSeconds: 1.504 });
+    expect(result.caveats.some((c) => c.includes('5 probe queries made more than one operation') && c.includes('their CU seconds are added up'))).toBe(true);
+    expect(result.caveats.some((c) => c.includes('loaded the model before the first probe (1 operation, 8.256 CU seconds)'))).toBe(true);
   });
 
   it('is pending while the events have not all arrived, and asks again by itself', () => {

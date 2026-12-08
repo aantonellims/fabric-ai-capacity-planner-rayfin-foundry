@@ -728,7 +728,8 @@ describe('when the schema cannot be read', () => {
 
   it.each([
     ['no-permission', /app owner/],
-    ['not-allowed', /list of models/],
+    ['not-allowed', /list of models this app may read/],
+    ['not-configured', /deployed the app.*deploy it again/],
     ['not-found', /id or the link/],
     ['rate_limited', /few seconds/],
     ['unavailable', /minute/],

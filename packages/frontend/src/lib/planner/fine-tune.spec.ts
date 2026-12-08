@@ -4,7 +4,9 @@ import { scaled } from '@/test/timing';
 
 import { SKUS } from './constants';
 import { buildPlan, type PlanResult } from './plan';
-import { buildSimulationRequest, defaultScenario } from './scenario';
+import { buildSimulationRequest } from './scenario';
+// The app starts with no cost per question, so these specs start from a plan that has one (see test/costed.ts).
+import { costedScenario as defaultScenario } from '@/test/costed';
 import { peakHourApplies, simulateAll } from './simulate';
 import type { Baseline, ParametricProfile, Policy, Scenario, UsagePattern } from './types';
 

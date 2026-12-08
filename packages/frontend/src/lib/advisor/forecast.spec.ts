@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { confidenceOf } from '@/lib/flow/confidence';
 import type { PlanResult } from '@/lib/planner/plan';
-import { defaultScenario } from '@/lib/planner/scenario';
+import { costedScenario as defaultScenario } from '@/test/costed';
 import type { Scenario } from '@/lib/planner/types';
 
 import { EVIDENCE_RANK, computePlan, evidenceSentence, isAbortError, summarizePlan } from './forecast';

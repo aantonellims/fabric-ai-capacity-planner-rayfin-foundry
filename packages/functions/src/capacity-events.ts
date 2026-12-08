@@ -14,7 +14,8 @@
  * The cluster, the database and the principal are fixed here, from five secrets, and never come from the browser:
  * the token the principal gets for the KQL service is good for every Kusto cluster it can read, so it must only go to
  * the one the admin named, and the client secret never leaves this function. Every signed-in user of the app reads
- * what the principal can; the ALLOWED_MODEL_IDS secret (shared with the Fabric IQ bridge) narrows the models.
+ * what the principal can; the allow-list (the ALLOWED_MODEL_IDS secret, shared with the Fabric IQ bridge) says which
+ * models: a list, every model, or none while it is not set.
  */
 import {
   MAX_OPERATIONS_LEAD_MS,
@@ -28,7 +29,13 @@ import {
   type OperationsWindowProblem,
 } from '@rayfin-app/shared';
 
-/** Why a read of the database failed. The codes: not-configured, bad-request, not-allowed, no-token, no-permission, not-found, query-error, busy, timeout, unavailable. */
+import { NOT_ALLOWED_MESSAGE, NOT_CONFIGURED_MESSAGE, allows, type AllowList } from './allow-list.js';
+
+/**
+ * Why a read of the database failed. The codes: not-configured (the app is not connected to an accelerator, or its
+ * allow-list is not set: the message says which), bad-request, not-allowed, no-token, no-permission, not-found,
+ * query-error, busy, timeout, unavailable.
+ */
 interface Failure {
   code: string;
   message: string;
@@ -331,10 +338,11 @@ function windowMessage(problem: OperationsWindowProblem): string {
 /** The query for a request, or why the request is refused. `nowMs` is the clock of the function's host: a window must be a recent one. */
 function checkOperationsRequest(
   request: CapacityEventOperationsRequest,
-  allowed: ReadonlySet<string> | null,
+  allowed: AllowList,
   database: string,
   nowMs: number
 ): { csl: string } | { failure: CapacityEventOperationsResult } {
+  if (allowed.mode === 'not-configured') return { failure: operationsFailure('not-configured', NOT_CONFIGURED_MESSAGE, database) };
   const model = typeof request?.model === 'string' ? request.model : '';
   if (!isModelGuid(model)) return { failure: operationsFailure('bad-request', 'The model id must be a GUID.', database) };
   const window = { fromUtc: request?.fromUtc, toUtc: request?.toUtc };
@@ -343,9 +351,7 @@ function checkOperationsRequest(
     // The model id is fine, so the window is what the query refused.
     return { failure: operationsFailure('bad-request', windowMessage(operationsWindowProblem(window, nowMs) ?? 'invalid'), database) };
   }
-  if (allowed !== null && !allowed.has(model.toLowerCase())) {
-    return { failure: operationsFailure('not-allowed', 'This semantic model is not on the list of models the app may read.', database) };
-  }
+  if (!allows(allowed, model)) return { failure: operationsFailure('not-allowed', NOT_ALLOWED_MESSAGE, database) };
   return { csl };
 }
 
@@ -391,7 +397,7 @@ export async function readCapacityOperations(
   request: CapacityEventOperationsRequest,
   token: string,
   target: CapacityEventsTarget,
-  allowed: ReadonlySet<string> | null,
+  allowed: AllowList,
   doFetch: typeof fetch = fetch,
   nowMs: number = Date.now()
 ): Promise<CapacityEventOperationsResult> {
@@ -414,7 +420,7 @@ export async function readCapacityOperations(
 export async function runCapacityOperations(
   request: CapacityEventOperationsRequest,
   settings: CapacityEventsSettings,
-  allowed: ReadonlySet<string> | null,
+  allowed: AllowList,
   doFetch: typeof fetch = fetch,
   nowMs: number = Date.now()
 ): Promise<CapacityEventOperationsResult> {

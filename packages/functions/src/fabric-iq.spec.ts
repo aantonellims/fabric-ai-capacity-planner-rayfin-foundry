@@ -1,74 +1,100 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { QUERY_FAILED, callFabricIq, checkArguments, filterDiscovered, parseAllowList, summarizeExecution } from './fabric-iq.js';
+import { ALL_MODELS, NOT_CONFIGURED, parseAllowList } from './allow-list.js';
+import {
+  QUERY_FAILED,
+  callFabricIq as callFabricIqWith,
+  checkArguments as checkArgumentsWith,
+  filterDiscovered,
+  summarizeExecution,
+  type FabricIqPolicy,
+} from './fabric-iq.js';
 
 const GUID = 'fab1c00d-0000-4000-8000-00000000000d';
 const OTHER = 'fab1c014-0000-4000-8000-000000000014';
 
+// Most of these tests are about what a call does once the models may be read, so they run with every model allowed.
+// What the app does with no policy, or an allow-list that is not set, is under "allow-list" below.
+const EVERY_MODEL: FabricIqPolicy = { allowList: ALL_MODELS };
+const callFabricIq = (...[request, token, doFetch, policy = EVERY_MODEL]: Parameters<typeof callFabricIqWith>) =>
+  callFabricIqWith(request, token, doFetch, policy);
+const checkArguments = (tool: string, args: Record<string, unknown>, policy: FabricIqPolicy = EVERY_MODEL) => checkArgumentsWith(tool, args, policy);
+
 describe('allow-list', () => {
-  it('parses guids from any separator, in lower case', () => {
-    const list = parseAllowList(`${GUID.toUpperCase()}, ${OTHER};nonsense\n`);
-    expect([...(list ?? [])].sort()).toEqual([OTHER, GUID].sort());
-  });
-
-  it('is no list only when the value is missing, empty or white space', () => {
-    for (const value of [undefined, null, '', '   ', '\r\n', '\ufeff', ' \ufeff\t\n']) {
-      expect(parseAllowList(value), JSON.stringify(value)).toBeNull();
-    }
-  });
-
-  it('reads the quotes that cmd.exe stores with `echo "<id>,<id>"`, so no id is lost', () => {
-    const third = 'fab1c015-0000-4000-8000-000000000015';
-    // Two ids used to leave none (so no list at all), three used to leave only the middle one.
-    expect([...(parseAllowList(`"${GUID},${OTHER}" \r\n`) ?? [])].sort()).toEqual([OTHER, GUID].sort());
-    expect([...(parseAllowList(`"${GUID},${OTHER},${third}" \r\n`) ?? [])].sort()).toEqual([OTHER, GUID, third].sort());
-  });
-
-  it('strips straight and curly quotes, apostrophes, a byte order mark and white space around each id', () => {
-    const wrapped = [`\ufeff"${GUID}"`, `‘${OTHER.toUpperCase()}’;`, ` “${GUID}” `, `'${OTHER}'`];
-    for (const value of [wrapped.join(','), wrapped.join('\n'), `\ufeff${wrapped.join(' ; ')}\r\n`]) {
-      expect([...(parseAllowList(value) ?? [])].sort()).toEqual([OTHER, GUID].sort());
-    }
-  });
-
-  it('keeps the ids of a list that has a typo in it, and never allows more than it says', () => {
-    const typo = `${OTHER.slice(0, -1)}g`;
-    expect([...(parseAllowList(`${GUID}, ${typo}`) ?? [])]).toEqual([GUID]);
-    expect([...(parseAllowList(`"${GUID}", "${OTHER.slice(1)}"`) ?? [])]).toEqual([GUID]);
-  });
-
-  it('is an empty list, which allows no model, when the value holds no id: a typo or a stray word never lifts the limit', () => {
-    const typo = `${GUID.slice(0, -1)}g`;
-    for (const value of ['not a guid', 'nonsense', '""', "''", '[]', '","', typo, GUID.slice(1), `${GUID}0`, `x${GUID}`, GUID.replaceAll('-', '')]) {
-      const list = parseAllowList(value);
-      expect(list, value).not.toBeNull();
-      expect(list?.size, value).toBe(0);
-    }
-  });
-
-  it('refuses every model, and lists none, when the list is empty', async () => {
-    const policy = { allowedArtifactIds: parseAllowList('not a guid') };
-    const calls: Array<[string, Record<string, unknown>]> = [
-      ['ResolveFabricItem', { fabricItemId: GUID }],
-      ['GetSemanticModelSchema', { artifactId: GUID }],
-      ['ValueSearch', { artifactId: GUID, searchTerms: ['a'] }],
-      ['ExecuteQuery', { artifactId: GUID, daxQueries: ['EVALUATE ROW("a", 1)'], maxRows: 5 }],
-      ['DatasetProperties', { artifactId: GUID, workspaceId: OTHER }],
-    ];
-    for (const [tool, args] of calls) expect(checkArguments(tool, args, policy), tool).toContain('not on the list');
-
-    const answer = JSON.stringify({ artifacts: [{ Name: 'Any', ArtifactId: GUID }], totalResults: 1 });
-    const doFetch = vi
+  const rpc = (text: string) =>
+    vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
       .mockResolvedValueOnce(new Response(null, { status: 202 }))
-      .mockResolvedValueOnce(rpcResponse({ result: { content: [{ type: 'text', text: answer }] } }));
-    const found = await callFabricIq({ tool: 'DiscoverArtifacts', argsJson: '{"searchQuery":"x"}' }, 't', doFetch, policy);
-    expect(JSON.parse(found.text)).toMatchObject({ totalResults: 0, artifacts: [] });
+      .mockResolvedValueOnce(rpcResponse({ result: { content: [{ type: 'text', text }] } }));
+  const CALLS: Array<[string, Record<string, unknown>]> = [
+    ['DiscoverArtifacts', { searchQuery: 'sales' }],
+    ['ResolveFabricItem', { fabricItemId: GUID }],
+    ['GetSemanticModelSchema', { artifactId: GUID }],
+    ['ValueSearch', { artifactId: GUID, searchTerms: ['a'] }],
+    ['ExecuteQuery', { artifactId: GUID, daxQueries: ['EVALUATE ROW("a", 1)'], maxRows: 5 }],
+    ['DatasetProperties', { artifactId: GUID, workspaceId: OTHER }],
+  ];
+
+  it('reads no model while it is not set, and says so with a code of its own', async () => {
+    for (const [tool, args] of CALLS) {
+      const doFetch = vi.fn<typeof fetch>();
+      const result = await callFabricIq({ tool, argsJson: JSON.stringify(args) }, 't', doFetch, { allowList: NOT_CONFIGURED });
+      expect(result, tool).toMatchObject({ ok: false, code: 'not-configured', text: '' });
+      expect(result.message, tool).toMatch(/allow-list .* not set/);
+      expect(result.message, tool).toMatch(/deployed the app.*again with the allowed models/);
+      expect(doFetch, tool).not.toHaveBeenCalled();
+      expect(checkArguments(tool, args, { allowList: NOT_CONFIGURED }), tool).toMatch(/allow-list .* not set/);
+    }
+  });
+
+  it('is not set for a caller that gives no policy: the default reads no model', async () => {
+    for (const [tool, args] of CALLS) {
+      const doFetch = vi.fn<typeof fetch>();
+      expect(await callFabricIqWith({ tool, argsJson: JSON.stringify(args) }, 't', doFetch), tool).toMatchObject({ ok: false, code: 'not-configured' });
+      expect(doFetch, tool).not.toHaveBeenCalled();
+      expect(checkArgumentsWith(tool, args), tool).toMatch(/allow-list .* not set/);
+    }
+  });
+
+  it('answers a malformed call the same way while it is not set, and says nothing of the tools', async () => {
+    for (const request of [{ tool: 'nope', argsJson: '{}' }, { tool: 'ExecuteQuery', argsJson: '{' }, { tool: 'ExecuteQuery', argsJson: '[]' }]) {
+      const result = await callFabricIqWith(request, 't', vi.fn<typeof fetch>());
+      expect(result, request.tool).toMatchObject({ ok: false, code: 'not-configured' });
+      expect(result.message).not.toContain('nope');
+    }
+  });
+
+  it('reads every model for the star, whichever model is asked for', async () => {
+    const doFetch = rpc('{"ok":true}');
+    const result = await callFabricIq({ tool: 'GetSemanticModelSchema', argsJson: JSON.stringify({ artifactId: OTHER }) }, 't', doFetch, { allowList: parseAllowList('*') });
+    expect(result).toMatchObject({ ok: true, text: '{"ok":true}' });
+    expect(checkArguments('ResolveFabricItem', { fabricItemId: 'https://app.powerbi.com/x' }, { allowList: ALL_MODELS })).toBeNull();
+  });
+
+  it('refuses a model that is not on the list in words the browser reads as a refusal', async () => {
+    const doFetch = vi.fn<typeof fetch>();
+    const result = await callFabricIq(
+      { tool: 'GetSemanticModelSchema', argsJson: JSON.stringify({ artifactId: OTHER }) },
+      't',
+      doFetch,
+      { allowList: parseAllowList(GUID) }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'bad_request', message: 'This semantic model is not on the list of models this app may read.' });
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses every model, and lists none, when the value of the list holds no id', async () => {
+    const policy = { allowList: parseAllowList('not a guid') };
+    for (const [tool, args] of CALLS) expect(checkArguments(tool, args, policy), tool).toMatch(/allow-list .* not set/);
+
+    const answer = JSON.stringify({ artifacts: [{ Name: 'Any', ArtifactId: GUID }], totalResults: 1 });
+    const found = await callFabricIq({ tool: 'DiscoverArtifacts', argsJson: '{"searchQuery":"x"}' }, 't', rpc(answer), policy);
+    expect(found).toMatchObject({ ok: false, code: 'not-configured' });
   });
 
   it('refuses models that are not listed, whatever the letter case', () => {
-    const policy = { allowedArtifactIds: parseAllowList(GUID) };
+    const policy = { allowList: parseAllowList(GUID) };
     expect(checkArguments('GetSemanticModelSchema', { artifactId: GUID.toUpperCase() }, policy)).toBeNull();
     expect(checkArguments('GetSemanticModelSchema', { artifactId: OTHER }, policy)).toContain('not on the list');
     expect(checkArguments('ValueSearch', { artifactId: OTHER, searchTerms: ['a'] }, policy)).toContain('not on the list');
@@ -78,7 +104,7 @@ describe('allow-list', () => {
   });
 
   it('needs a guid to resolve an item when a list is set', () => {
-    const policy = { allowedArtifactIds: parseAllowList(GUID) };
+    const policy = { allowList: parseAllowList(GUID) };
     expect(checkArguments('ResolveFabricItem', { fabricItemId: GUID }, policy)).toBeNull();
     expect(checkArguments('ResolveFabricItem', { fabricItemId: 'https://app.powerbi.com/x' }, policy)).toContain('GUID');
     expect(checkArguments('ResolveFabricItem', { fabricItemId: OTHER }, policy)).toContain('not on the list');
@@ -107,7 +133,7 @@ describe('allow-list', () => {
         .mockResolvedValueOnce(rpcResponse({ result: {} }, { session: 's' }))
         .mockResolvedValueOnce(new Response(null, { status: 202 }))
         .mockResolvedValueOnce(rpcResponse({ result: { content: [{ type: 'text', text }] } }));
-    const policy = { allowedArtifactIds: parseAllowList(GUID) };
+    const policy = { allowList: parseAllowList(GUID) };
 
     const ok = await callFabricIq({ tool: 'DiscoverArtifacts', argsJson: '{"searchQuery":"x"}' }, 't', make(answer), policy);
     expect(JSON.parse(ok.text).artifacts).toEqual([]);
@@ -497,7 +523,7 @@ describe('checkArguments', () => {
     expect(checkArguments('DatasetProperties', { artifactId: GUID })).toContain('workspaceId');
     expect(checkArguments('DatasetProperties', { artifactId: GUID, workspaceId: 'x' })).toContain('workspaceId');
     expect(checkArguments('DatasetProperties', { artifactId: 'x', workspaceId: OTHER })).toContain('artifactId');
-    const policy = { allowedArtifactIds: parseAllowList(OTHER) };
+    const policy = { allowList: parseAllowList(OTHER) };
     expect(checkArguments('DatasetProperties', { artifactId: GUID, workspaceId: OTHER }, policy)).toContain('not on the list');
   });
 });

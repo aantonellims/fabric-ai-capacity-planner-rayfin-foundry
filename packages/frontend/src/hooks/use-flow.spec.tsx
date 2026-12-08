@@ -8,12 +8,14 @@ import type { LoadSource, ScenarioMarks } from '@/lib/advisor/tools';
 import { EMPTY_MARKS, costSignature, describeLoad, effectiveEvidence } from '@/lib/advisor/tools';
 import { stubCapacityBaseline } from '@/lib/advisor/services';
 import { summarizeAgents, usageOf, type CostHistory } from '@/lib/flow/history';
+import { EVERY_MODEL, type ModelAllowance } from '@/lib/flow/allowance';
 import type { Catalog, FlowServices, SecurityRequest } from '@/lib/flow/services';
 import { modelProfileId, modelWorkloadId, withAgentCost, withHandStarter, withModelWorkloads } from '@/lib/flow/workloads';
 import { DEFAULT_RLS_EXTRA_PCT, daxFromMean, daxMean } from '@/lib/planner/dax-cost';
-import { defaultScenario, starterProfile, withMeasuredProfile } from '@/lib/planner/scenario';
+import { defaultScenario, withMeasuredProfile } from '@/lib/planner/scenario';
 import type { Scenario } from '@/lib/planner/types';
 import { CATALOG, ELSEWHERE, F8, FINANCE, SALES, baselineWithDays, capacity, failure, fakeFlowServices as services, historyFromFuamRows, historyOf, historyWithBurst, historyWithHeavy, hour, model } from '@/test/fake-flow';
+import { costedProfile } from '@/test/costed';
 
 import { useFlow } from './use-flow';
 
@@ -101,6 +103,32 @@ describe('useFlow: the catalog', () => {
     const { result } = renderHook(() => useHarness(services({ loadCatalog: vi.fn().mockRejectedValue(new Error('boom')) })));
     await waitFor(() => expect(result.current.flow.catalog.status).toBe('failed'));
   });
+
+  describe('with an allow-list', () => {
+    const allowing = (allowance: ModelAllowance, over: Partial<FlowServices> = {}) =>
+      services({ loadCatalog: vi.fn(async () => ({ ok: true as const, catalog: { ...CATALOG, allowance } })), ...over });
+
+    it('lists only the models the app may read, whatever the source lists', async () => {
+      const { result } = await ready(allowing({ mode: 'list', ids: new Set([FINANCE.id]) }));
+      expect(result.current.flow.catalog).toMatchObject({ status: 'ready', catalog: { models: [FINANCE], allowance: { mode: 'list' } } });
+    });
+
+    it('lists no model when the app may read none, and keeps the capacities', async () => {
+      const { result } = await ready(allowing({ mode: 'not-configured' }));
+      expect(result.current.flow.catalog).toMatchObject({ status: 'ready', catalog: { models: [], allowance: { mode: 'not-configured' } } });
+      expect(result.current.flow.catalog.status === 'ready' && result.current.flow.catalog.catalog.capacities).toEqual(CATALOG.capacities);
+    });
+
+    it('does not add a model found by link or id that the app may not read, and does not even look for its capacity', async () => {
+      const capacityOfModel = vi.fn(async () => F8);
+      const { result } = await ready(allowing({ mode: 'list', ids: new Set([FINANCE.id]) }, { capacityOfModel }));
+      await act(async () => result.current.flow.addFound({ artifactId: SALES.id.toUpperCase(), name: 'Sales', workspaceName: 'AI CU Planner' }));
+      expect(result.current.flow.selected).toEqual([]);
+      expect(capacityOfModel).not.toHaveBeenCalled();
+      await act(async () => result.current.flow.addFound({ artifactId: FINANCE.id, name: 'Finance', workspaceName: 'AI CU Planner' }));
+      expect(result.current.flow.selected.map((m) => m.name)).toEqual(['Finance']);
+    });
+  });
 });
 
 describe('useFlow: choosing a model', () => {
@@ -137,7 +165,7 @@ describe('useFlow: choosing a model', () => {
   });
 
   it('uses the size the planner models when Fabric cannot say, and asks the admin when nothing fits', async () => {
-    const catalog: Catalog = { models: [SALES], capacities: [capacity({ sku: 'PPU', skuSource: 'metrics' })] };
+    const catalog: Catalog = { models: [SALES], capacities: [capacity({ sku: 'PPU', skuSource: 'metrics' })], allowance: EVERY_MODEL };
     const { result } = await ready(services({ loadCatalog: vi.fn(async () => ({ ok: true as const, catalog })) }));
     act(() => result.current.flow.select(SALES));
     expect(result.current.flow.sku).toBeNull();
@@ -1145,7 +1173,7 @@ describe('useFlow: a pilot’s measured questions', () => {
 describe('useFlow: what the plan can hold', () => {
   it('holds as many models as the plan has room for, and takes one away to make room', async () => {
     const models = Array.from({ length: 13 }, (_, i) => model(`${String(i).padStart(8, '0')}-0000-0000-0000-000000000000`, `Model ${i}`));
-    const catalog: Catalog = { models, capacities: CATALOG.capacities };
+    const catalog: Catalog = { models, capacities: CATALOG.capacities, allowance: EVERY_MODEL };
     const hook = await ready(services({ loadCatalog: vi.fn(async () => ({ ok: true as const, catalog })) }));
 
     for (const m of models) act(() => hook.result.current.flow.select(m));
@@ -1192,7 +1220,7 @@ describe('useFlow: what the plan can hold', () => {
 
 describe('useFlow: a plan loaded from a file', () => {
   const saved = (users: number, questions: number): Scenario => {
-    const plan = withModelWorkloads(defaultScenario(), [FINANCE], starterProfile('typical'));
+    const plan = withModelWorkloads(defaultScenario(), [FINANCE], costedProfile());
     return { ...plan, workloads: plan.workloads.map((w) => ({ ...w, dailyActiveUsers: users, questionsPerUserPerDay: questions })) };
   };
 
