@@ -2,7 +2,8 @@
  * The query that reads what a semantic model's test queries cost from the capacity operation events that the Fabric
  * Platform Monitoring accelerator keeps (its `CapacityOperation` table): one row per operation, with the operation's
  * own CU cost. The app's function runs it itself, so what is validated here is what reaches the database: a model id
- * that is a GUID and moments that are real and close together.
+ * that is a GUID and moments that are real, close together and recent (the cost of the test queries that just ran, not
+ * the history of the model).
  *
  * Browser-safe: no Node.js imports.
  */
@@ -27,6 +28,16 @@ export interface OperationsWindow {
 /** The longest window of operations one read covers: the test queries of one run take minutes, not hours. */
 export const MAX_OPERATIONS_SPAN_MS = 6 * 3_600_000;
 
+/**
+ * How far back a window may start. The planner reads the cost of its test queries within minutes of running them and
+ * the accelerator delivers its events in about an hour at the most; a longer look back would be a way to read the
+ * operations of any model for any past day.
+ */
+export const MAX_OPERATIONS_LOOKBACK_MS = 24 * 3_600_000;
+
+/** How far past the clock of the reader a window may end: the clock of the browser and the clock of the function are never the same, and no window is in the future. */
+export const MAX_OPERATIONS_LEAD_MS = 5 * 60_000;
+
 /** The most operations one read returns: a plan of test queries runs at most 60 queries. */
 export const MAX_OPERATIONS_ROWS = 500;
 
@@ -42,17 +53,34 @@ export function isUtcInstant(value: string): boolean {
   return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19);
 }
 
+/** Why a window cannot be read: see {@link operationsWindowProblem}. */
+export type OperationsWindowProblem = 'invalid' | 'too-old' | 'too-late';
+
+/**
+ * Why a window cannot be read at `nowMs` (milliseconds since 1970, UTC), or null when it can: `invalid` when a moment is
+ * not a moment or the window is empty or longer than {@link MAX_OPERATIONS_SPAN_MS}, `too-old` when it starts more than
+ * {@link MAX_OPERATIONS_LOOKBACK_MS} before `nowMs`, `too-late` when it ends more than {@link MAX_OPERATIONS_LEAD_MS}
+ * after it. The limits themselves are allowed, and a `nowMs` that is not a number refuses every window.
+ */
+export function operationsWindowProblem(window: OperationsWindow, nowMs: number): OperationsWindowProblem | null {
+  const { fromUtc, toUtc } = window ?? ({} as OperationsWindow);
+  if (!isUtcInstant(fromUtc) || !isUtcInstant(toUtc)) return 'invalid';
+  const from = Date.parse(fromUtc);
+  const to = Date.parse(toUtc);
+  if (!(to - from > 0) || to - from > MAX_OPERATIONS_SPAN_MS) return 'invalid';
+  if (!(from >= nowMs - MAX_OPERATIONS_LOOKBACK_MS)) return 'too-old';
+  if (!(to <= nowMs + MAX_OPERATIONS_LEAD_MS)) return 'too-late';
+  return null;
+}
+
 /**
  * The query that lists what each query of a semantic model cost between two moments: one row for each operation that
  * ran, oldest first. The test queries of the planner use it, to match each of their runs to its operation. Null when
- * the model's id is not a GUID, a moment is not a moment, or the window is empty or longer than {@link MAX_OPERATIONS_SPAN_MS}.
+ * the model's id is not a GUID, or the window is not one that {@link operationsWindowProblem} lets through at `nowMs`.
  */
-export function operationsQuery(model: string, window: OperationsWindow): string | null {
-  if (!isModelGuid(model)) return null;
-  const { fromUtc, toUtc } = window ?? ({} as OperationsWindow);
-  if (!isUtcInstant(fromUtc) || !isUtcInstant(toUtc)) return null;
-  const span = Date.parse(toUtc) - Date.parse(fromUtc);
-  if (!(span > 0) || span > MAX_OPERATIONS_SPAN_MS) return null;
+export function operationsQuery(model: string, window: OperationsWindow, nowMs: number): string | null {
+  if (!isModelGuid(model) || operationsWindowProblem(window, nowMs) !== null) return null;
+  const { fromUtc, toUtc } = window;
   return [
     `// The queries of this semantic model that ran between two moments (UTC), one row each, in CU-s.`,
     `let model = guid(${model.toLowerCase()});`,

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { MAX_OPERATIONS_ROWS, operationsQuery } from '@rayfin-app/shared';
+import {
+  MAX_OPERATIONS_ROWS,
+  operationsQuery as operationsQueryAt,
+  operationsWindowProblem,
+} from '@rayfin-app/shared';
 
 import {
   DATABASE_SECRET,
@@ -9,11 +13,12 @@ import {
   SETTING_NAMES,
   capacityEventsStatus,
   operationsNotConfigured,
-  readCapacityOperations,
+  readCapacityOperations as readCapacityOperationsAt,
   readSettings,
   readTarget,
-  runCapacityOperations,
+  runCapacityOperations as runCapacityOperationsAt,
   signIn,
+  type CapacityEventOperationsRequest,
   type CapacityEventsCredential,
   type CapacityEventsSettings,
   type CapacityEventsTarget,
@@ -220,6 +225,13 @@ describe('signIn', () => {
 });
 
 const WINDOW = { fromUtc: '2026-11-18T13:21:00Z', toUtc: '2026-11-18T13:24:30.500Z' };
+// The moment the specs stand at, a minute and a half after the window: the clock of the function is given to it, not read.
+const NOW = Date.parse('2026-11-18T13:26:00Z');
+const readCapacityOperations = (request: CapacityEventOperationsRequest, token: string, target: CapacityEventsTarget, allowed: ReadonlySet<string> | null, doFetch?: typeof fetch) =>
+  readCapacityOperationsAt(request, token, target, allowed, doFetch, NOW);
+const runCapacityOperations = (request: CapacityEventOperationsRequest, settings: CapacityEventsSettings, allowed: ReadonlySet<string> | null, doFetch?: typeof fetch) =>
+  runCapacityOperationsAt(request, settings, allowed, doFetch, NOW);
+const operationsQuery = (model: string, window: { fromUtc: string; toUtc: string }) => operationsQueryAt(model, window, NOW);
 const OPERATION_COLUMNS = [
   { ColumnName: 'startUtc', DataType: 'DateTime' },
   { ColumnName: 'durationMs', DataType: 'Int64' },
@@ -302,6 +314,8 @@ describe('readCapacityOperations', () => {
       expect(result, JSON.stringify(request)).toMatchObject({ ok: false, code: 'bad-request', operations: [] });
     }
     expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(['00000000-0000-0000-0000-000000000000']), doFetch)).toMatchObject({ ok: false, code: 'not-allowed' });
+    // A list that holds no id (a malformed secret) allows no model: the same refusal, never a free read.
+    expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(), doFetch)).toMatchObject({ ok: false, code: 'not-allowed', operations: [] });
     expect(doFetch).not.toHaveBeenCalled();
   });
 
@@ -372,5 +386,122 @@ describe('readCapacityOperations', () => {
     expect(refusedAtOnce).not.toHaveBeenCalled();
     expect(await runCapacityOperations({ model: MODEL, ...WINDOW }, SETTINGS, null, fetchOf(refused(7000222)))).toMatchObject({ ok: false, code: 'no-token' });
     expect(operationsNotConfigured()).toMatchObject({ ok: false, code: 'not-configured', operations: [], database: '' });
+  });
+});
+
+describe('the window the operations are read in', () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** A window of `spanMs` that ends `endsMs` after the moment the specs stand at (before it, when negative). */
+  const windowEnding = (endsMs: number, spanMs = MINUTE) => ({ fromUtc: iso(NOW + endsMs - spanMs), toUtc: iso(NOW + endsMs) });
+  const ask = async (window: { fromUtc: string; toUtc: string }) => {
+    const doFetch = fetchOf(respond(200, operationsAnswer([])));
+    const result = await readCapacityOperations({ model: MODEL, ...window }, TOKEN, TARGET, null, doFetch);
+    return { result, fetched: calls(doFetch).length };
+  };
+
+  it('is read when it starts at most 24 hours ago and ends at most 5 minutes from now, the limits included', async () => {
+    for (const window of [
+      windowEnding(-MINUTE),
+      windowEnding(0),
+      windowEnding(2 * MINUTE),
+      windowEnding(5 * MINUTE),
+      windowEnding(-17 * HOUR, 6 * HOUR),
+      { fromUtc: iso(NOW - 24 * HOUR), toUtc: iso(NOW - 24 * HOUR + MINUTE) },
+    ]) {
+      const { result, fetched } = await ask(window);
+      expect(result, JSON.stringify(window)).toMatchObject({ ok: true, operations: [] });
+      expect(fetched, JSON.stringify(window)).toBe(1);
+    }
+  });
+
+  it('is refused, without a call to the database, when it starts more than 24 hours ago, even when most of it is inside', async () => {
+    for (const window of [
+      { fromUtc: iso(NOW - 24 * HOUR - 1), toUtc: iso(NOW - 24 * HOUR + MINUTE) },
+      { fromUtc: iso(NOW - 24 * HOUR - 1), toUtc: iso(NOW - 19 * HOUR) },
+      windowEnding(-3 * 24 * HOUR),
+      windowEnding(-30 * 24 * HOUR, 6 * HOUR),
+    ]) {
+      const { result, fetched } = await ask(window);
+      expect(result, JSON.stringify(window)).toMatchObject({ ok: false, code: 'bad-request', operations: [] });
+      expect(result.message).toContain('starts more than 24 hours ago');
+      expect(fetched).toBe(0);
+    }
+  });
+
+  it('is refused, without a call to the database, when it ends more than 5 minutes from now', async () => {
+    for (const window of [
+      { fromUtc: iso(NOW + 5 * MINUTE - MINUTE), toUtc: iso(NOW + 5 * MINUTE + 1) },
+      windowEnding(HOUR),
+      windowEnding(3 * 24 * HOUR, 6 * HOUR),
+    ]) {
+      const { result, fetched } = await ask(window);
+      expect(result, JSON.stringify(window)).toMatchObject({ ok: false, code: 'bad-request', operations: [] });
+      expect(result.message).toContain('ends more than 5 minutes after');
+      expect(fetched).toBe(0);
+    }
+  });
+
+  it('is told apart from a window that is not two real moments, which keeps its own message', async () => {
+    const { result } = await ask({ fromUtc: iso(NOW - 3 * 24 * HOUR), toUtc: iso(NOW - 3 * 24 * HOUR + 7 * HOUR) });
+    expect(result).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(result.message).toContain('at most 6 hours apart');
+  });
+
+  it('is refused before the service principal signs in', async () => {
+    const doFetch = fetchOf(tokenAnswer());
+    expect(await runCapacityOperations({ model: MODEL, ...windowEnding(-2 * 24 * HOUR) }, SETTINGS, null, doFetch)).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(await runCapacityOperations({ model: MODEL, ...windowEnding(HOUR) }, SETTINGS, null, doFetch)).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
+  it('is judged by the clock of the host when no moment is given', async () => {
+    const now = Date.now();
+    const doFetch = fetchOf(respond(200, operationsAnswer([])));
+    const recent = { model: MODEL, fromUtc: iso(now - 2 * MINUTE), toUtc: iso(now - MINUTE) };
+    expect(await readCapacityOperationsAt(recent, TOKEN, TARGET, null, doFetch)).toMatchObject({ ok: true });
+    const old = { model: MODEL, fromUtc: iso(now - 25 * HOUR), toUtc: iso(now - 25 * HOUR + MINUTE) };
+    expect(await readCapacityOperationsAt(old, TOKEN, TARGET, null, doFetch)).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(calls(doFetch)).toHaveLength(1);
+  });
+});
+
+describe('operationsWindowProblem', () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  it.each([
+    ['ends now', NOW - MINUTE, NOW, null],
+    ['starts exactly 24 hours ago', NOW - 24 * HOUR, NOW - 24 * HOUR + MINUTE, null],
+    ['starts a millisecond before that', NOW - 24 * HOUR - 1, NOW - 24 * HOUR + MINUTE, 'too-old'],
+    ['starts a millisecond after that', NOW - 24 * HOUR + 1, NOW - 24 * HOUR + MINUTE, null],
+    ['ends exactly 5 minutes from now', NOW + 4 * MINUTE, NOW + 5 * MINUTE, null],
+    ['ends a millisecond after that', NOW + 4 * MINUTE, NOW + 5 * MINUTE + 1, 'too-late'],
+    ['ends a millisecond before that', NOW + 4 * MINUTE, NOW + 5 * MINUTE - 1, null],
+    ['starts in the future and ends in the future', NOW + HOUR, NOW + 2 * HOUR, 'too-late'],
+    ['is empty', NOW - MINUTE, NOW - MINUTE, 'invalid'],
+    ['ends before it starts', NOW, NOW - MINUTE, 'invalid'],
+    ['is 6 hours long', NOW - 6 * HOUR, NOW, null],
+    ['is a millisecond longer', NOW - 6 * HOUR - 1, NOW, 'invalid'],
+    ['is too long and too old: the moments come first', NOW - 3 * 24 * HOUR, NOW - 2 * 24 * HOUR, 'invalid'],
+  ] as const)('a window that %s', (_name, from, to, problem) => {
+    expect(operationsWindowProblem({ fromUtc: iso(from), toUtc: iso(to) }, NOW)).toBe(problem);
+  });
+
+  it('refuses what is not two real moments, and every window when the clock is not a number', () => {
+    for (const window of [
+      { fromUtc: 'yesterday', toUtc: iso(NOW) },
+      { fromUtc: iso(NOW - MINUTE), toUtc: '2026-02-30T13:21:00Z' },
+      { fromUtc: undefined as unknown as string, toUtc: iso(NOW) },
+      undefined as unknown as { fromUtc: string; toUtc: string },
+    ]) {
+      expect(operationsWindowProblem(window, NOW)).toBe('invalid');
+    }
+    const recent = { fromUtc: iso(NOW - MINUTE), toUtc: iso(NOW) };
+    for (const broken of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(operationsWindowProblem(recent, broken), String(broken)).not.toBeNull();
+    }
   });
 });

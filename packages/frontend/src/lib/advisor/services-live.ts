@@ -4,7 +4,8 @@
  * - the capacity load comes from the source the admin chose (FUAM, or the Capacity Metrics model, which Microsoft
  *   does not support for this) through the Rayfin connectors,
  * - semantic models are found and inspected through the `fabricIq` function (Fabric IQ),
- * - probe queries run through the same function in summary-only mode, so no business data reaches the browser,
+ * - probe queries run through the same function in summary-only mode (which the function enforces for every query that
+ *   is not one of the app's own metadata reads), so a probe returns row counts and column names, never rows,
  * - what the probes cost is read back from the capacity events of the Fabric Platform Monitoring accelerator when the app
  *   is connected to it (each query's own cost, seconds after it ran, with FUAM or not), and otherwise from the Capacity
  *   Metrics model, the only other source that keeps hours: with FUAM alone (daily totals) there is nothing to read back,

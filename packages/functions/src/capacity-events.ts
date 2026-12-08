@@ -2,7 +2,8 @@
  * Bridge to the Capacity Utilization KQL database of the Fabric Platform Monitoring accelerator, for the test queries
  * of the planner. After the planner ran its test queries on a model, the browser asks for the operations of that model
  * between two moments (each query's own cost); this function signs in as a service principal, runs the one fixed
- * query (written in the shared package, from a model id that is a GUID and moments that are checked) and returns the
+ * query (written in the shared package, from a model id that is a GUID and moments that are checked: real, at most six
+ * hours apart, and recent, since it is the cost of queries that just ran and not the history of a model) and returns the
  * listed operations.
  *
  * Why a service principal and not the app's own token: Rayfin 2.0.0 documents a custom audience for the KQL service,
@@ -15,7 +16,17 @@
  * the one the admin named, and the client secret never leaves this function. Every signed-in user of the app reads
  * what the principal can; the ALLOWED_MODEL_IDS secret (shared with the Fabric IQ bridge) narrows the models.
  */
-import { MAX_OPERATIONS_ROWS, MAX_OPERATIONS_SPAN_MS, OPERATIONS_COLUMNS, isModelGuid, operationsQuery } from '@rayfin-app/shared';
+import {
+  MAX_OPERATIONS_LEAD_MS,
+  MAX_OPERATIONS_LOOKBACK_MS,
+  MAX_OPERATIONS_ROWS,
+  MAX_OPERATIONS_SPAN_MS,
+  OPERATIONS_COLUMNS,
+  isModelGuid,
+  operationsQuery,
+  operationsWindowProblem,
+  type OperationsWindowProblem,
+} from '@rayfin-app/shared';
 
 /** Why a read of the database failed. The codes: not-configured, bad-request, not-allowed, no-token, no-permission, not-found, query-error, busy, timeout, unavailable. */
 interface Failure {
@@ -29,7 +40,7 @@ interface Failure {
 export interface CapacityEventOperationsRequest {
   /** The semantic model's id (a GUID). */
   model: string;
-  /** The window, as UTC moments like `2026-11-18T13:21:07Z` (at most six hours apart). */
+  /** The window, as UTC moments like `2026-11-18T13:21:07Z`: at most six hours apart, starting at most 24 hours ago and ending at most 5 minutes from now. */
   fromUtc: string;
   toUtc: string;
 }
@@ -304,18 +315,33 @@ function operationsFailure(code: string, message: string, database = ''): Capaci
 
 const asOperationsFailure = (failure: Failure): CapacityEventOperationsResult => operationsFailure(failure.code, failure.message, failure.database);
 
-/** The query for a request, or why the request is refused. */
+/** Why a window is refused, in plain words. The numbers are the limits of the shared package. */
+function windowMessage(problem: OperationsWindowProblem): string {
+  const hours = (ms: number) => ms / 3_600_000;
+  switch (problem) {
+    case 'too-old':
+      return `The window starts more than ${hours(MAX_OPERATIONS_LOOKBACK_MS)} hours ago. Only the last ${hours(MAX_OPERATIONS_LOOKBACK_MS)} hours can be read: run the test queries again and read their cost right after.`;
+    case 'too-late':
+      return `The window ends more than ${MAX_OPERATIONS_LEAD_MS / 60_000} minutes after the time of the app's backend, and an operation that has not run yet cannot be read. If the clock of this computer is wrong, set it right.`;
+    default:
+      return `The window must be two moments in UTC (like 2026-11-18T13:21:07Z), the first before the second and at most ${hours(MAX_OPERATIONS_SPAN_MS)} hours apart.`;
+  }
+}
+
+/** The query for a request, or why the request is refused. `nowMs` is the clock of the function's host: a window must be a recent one. */
 function checkOperationsRequest(
   request: CapacityEventOperationsRequest,
   allowed: ReadonlySet<string> | null,
-  database: string
+  database: string,
+  nowMs: number
 ): { csl: string } | { failure: CapacityEventOperationsResult } {
   const model = typeof request?.model === 'string' ? request.model : '';
   if (!isModelGuid(model)) return { failure: operationsFailure('bad-request', 'The model id must be a GUID.', database) };
-  const csl = operationsQuery(model, { fromUtc: request?.fromUtc, toUtc: request?.toUtc });
+  const window = { fromUtc: request?.fromUtc, toUtc: request?.toUtc };
+  const csl = operationsQuery(model, window, nowMs);
   if (csl === null) {
-    const hours = MAX_OPERATIONS_SPAN_MS / 3_600_000;
-    return { failure: operationsFailure('bad-request', `The window must be two moments in UTC (like 2026-11-18T13:21:07Z), the first before the second and at most ${hours} hours apart.`, database) };
+    // The model id is fine, so the window is what the query refused.
+    return { failure: operationsFailure('bad-request', windowMessage(operationsWindowProblem(window, nowMs) ?? 'invalid'), database) };
   }
   if (allowed !== null && !allowed.has(model.toLowerCase())) {
     return { failure: operationsFailure('not-allowed', 'This semantic model is not on the list of models the app may read.', database) };
@@ -359,16 +385,18 @@ export function operationsOf(body: string): EventOperation[] | null {
 /**
  * Reads the operations of one model between two moments, with a token already in hand. A window with nothing in it
  * is a good answer (the events may not have arrived yet), not a failure. Never throws for an expected failure.
+ * `nowMs` is the clock the window is judged by (the host's, unless a test says otherwise).
  */
 export async function readCapacityOperations(
   request: CapacityEventOperationsRequest,
   token: string,
   target: CapacityEventsTarget,
   allowed: ReadonlySet<string> | null,
-  doFetch: typeof fetch = fetch
+  doFetch: typeof fetch = fetch,
+  nowMs: number = Date.now()
 ): Promise<CapacityEventOperationsResult> {
   const database = target.database;
-  const checked = checkOperationsRequest(request, allowed, database);
+  const checked = checkOperationsRequest(request, allowed, database, nowMs);
   if ('failure' in checked) return checked.failure;
 
   const answer = await askKusto(checked.csl, token, target, 'capacityEventOperations', doFetch);
@@ -387,14 +415,15 @@ export async function runCapacityOperations(
   request: CapacityEventOperationsRequest,
   settings: CapacityEventsSettings,
   allowed: ReadonlySet<string> | null,
-  doFetch: typeof fetch = fetch
+  doFetch: typeof fetch = fetch,
+  nowMs: number = Date.now()
 ): Promise<CapacityEventOperationsResult> {
   const database = settings.target.database;
-  const checked = checkOperationsRequest(request, allowed, database);
+  const checked = checkOperationsRequest(request, allowed, database, nowMs);
   if ('failure' in checked) return checked.failure;
   const token = await signIn(settings.credential, doFetch);
   if (!token.ok) return operationsFailure('no-token', token.message, database);
-  return readCapacityOperations(request, token.token, settings.target, allowed, doFetch);
+  return readCapacityOperations(request, token.token, settings.target, allowed, doFetch, nowMs);
 }
 
 /** The answer when the app has no KQL database to read the operations from. */

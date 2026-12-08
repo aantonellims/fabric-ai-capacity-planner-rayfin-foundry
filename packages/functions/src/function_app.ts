@@ -95,6 +95,8 @@ udf.func(
 
 // What each query of one semantic model cost between two moments, one operation at a time, read from the accelerator's
 // KQL database by a service principal that has only read access to it: the planner matches its test queries to them.
+// The window must be a recent one (the last 24 hours, nothing in the future): the planner asks right after its test
+// queries ran.
 // No custom audience: the platform refuses one unless the app runs as its own identity (see capacity-events.ts). The
 // address, the database and the principal are fixed in the settings.
 udf.func(

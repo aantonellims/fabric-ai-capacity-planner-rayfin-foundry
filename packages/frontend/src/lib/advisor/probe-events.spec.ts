@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { MAX_OPERATIONS_SPAN_MS, operationsWindowProblem } from '@rayfin-app/shared';
+
+import { EVENTS_AUTO_CHECKS_MS } from '@/hooks/use-advisor';
 import type { EventOperation } from '@/lib/flow/events-source';
 
 import { ProbeCostResultSchema, type QueryTier } from './contracts';
@@ -70,6 +73,15 @@ describe('eventsProbeWindow', () => {
 
   it('takes the start as the end of a query that has not answered', () => {
     expect(eventsProbeWindow([{ startedAt: at(0), endedAt: null }])).toEqual({ fromUtc: at(-15), toUtc: new Date(T0 + 15_001).toISOString() });
+  });
+
+  it('is a window the function reads, for the longest run it takes, at the last of the reads the app makes by itself', () => {
+    // The function refuses a window that starts more than 24 hours before its clock or ends more than 5 minutes after it.
+    const longest = MAX_OPERATIONS_SPAN_MS / 1000 - 31;
+    const window = eventsProbeWindow([{ startedAt: at(0), endedAt: at(longest) }]);
+    if (window === null) throw new Error('the longest run the function takes must have a window');
+    const lastRead = T0 + longest * 1000 + Math.max(...EVENTS_AUTO_CHECKS_MS);
+    expect(operationsWindowProblem(window, lastRead)).toBeNull();
   });
 });
 

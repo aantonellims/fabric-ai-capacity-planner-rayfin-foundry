@@ -118,9 +118,11 @@ function toOutcome(result: unknown): FabricIqOutcome {
 
 export interface FabricIqCallerOptions {
   /**
-   * ExecuteQuery answers with `{"rows": n, "columns": [...]}` per query instead of the data, so business data never
-   * reaches the browser. For probe runs, which only need to know that a query ran. Other tools ignore it.
-   * Not for `inspectModel`: its metadata queries need the real rows, so it needs a caller without this option.
+   * ExecuteQuery answers with `{"rows": n, "columns": [...]}` per query instead of the data. For probe runs, which only
+   * need to know that a query ran. Other tools ignore it. The function does this for every query that is not one of the
+   * app's own metadata reads whatever the browser asks for (a probe is such a query), so this option can only narrow an
+   * answer: it also summarizes the metadata reads, which `inspectModel` needs with their rows, so that one needs a
+   * caller without this option.
    */
   summaryOnly?: boolean;
   /**
@@ -203,10 +205,12 @@ export function createFabricIqCaller(options: FabricIqCallerOptions = {}): Fabri
  * Errors that arrive as normal text
  *
  * The function reports `ok: true` for a tool that answered, even when the answer is an error:
- *  - DAX that does not run: plain text starting "DAX query syntax error: ..."
+ *  - DAX that does not run: plain text starting "DAX query syntax error: ..." (the bridge keeps the engine's text for the
+ *    app's own metadata queries; for a query that reads data it is the fixed line "DAX query failed. ...")
  *  - an argument the server refuses: JSON { "Status": "error", "Error": { "Code", "Message", ... } }
- * With `summaryOnly` the bridge replaces each query result by `{"rows": n, "columns": [...]}` (a success), keeps
- * the error text of a failed query, and cuts any answer it cannot summarize at 300 characters, so a JSON error
+ * For a query that reads data (every probe, and any query when `summaryOnly` is set) the bridge replaces each result by
+ * `{"rows": n, "columns": [...]}` (a success) and a failure, or an answer it cannot summarize, by that fixed line, so no
+ * text of the engine arrives for it. The message of a call the bridge refused is cut at 300 characters, so a JSON error
  * can also arrive cut in the middle.
  * ----------------------------------------------------------------------------------------- */
 

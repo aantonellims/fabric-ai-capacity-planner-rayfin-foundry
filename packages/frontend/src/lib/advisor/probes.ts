@@ -11,6 +11,8 @@
  * gate: line comments end at any line terminator, block comments do not nest, and characters that
  * are invisible or that some parsers treat as a line break are refused.
  */
+import { hasForbiddenCharacter } from '@rayfin-app/shared';
+
 import {
   COMPLEXITIES,
   MAX_TEST_QUERIES,
@@ -36,30 +38,6 @@ export const MAX_PROBE_ROWS = 100;
 export const MAX_PROBE_EXECUTIONS = MAX_TEST_QUERIES;
 /** Above this many executions the plan carries a warning. */
 const MANY_EXECUTIONS = 50;
-
-/** Control characters, and characters that are invisible or that some parsers read as a line break. */
-function isForbiddenCharacter(c: number): boolean {
-  if (c < 0x20) return c !== 0x09 && c !== 0x0a && c !== 0x0d;
-  return (
-    (c >= 0x7f && c <= 0x9f) ||
-    c === 0x00ad ||
-    c === 0x061c ||
-    c === 0x180e ||
-    (c >= 0x200b && c <= 0x200f) ||
-    c === 0x2028 ||
-    c === 0x2029 ||
-    (c >= 0x202a && c <= 0x202e) ||
-    (c >= 0x2060 && c <= 0x2064) ||
-    (c >= 0x2066 && c <= 0x2069) ||
-    c === 0xfeff ||
-    (c >= 0xe0000 && c <= 0xe007f)
-  );
-}
-
-function hasForbiddenCharacter(text: string): boolean {
-  for (const ch of text) if (isForbiddenCharacter(ch.codePointAt(0) ?? 0)) return true;
-  return false;
-}
 
 /* ----------------------------------------------------------------------------------------- *
  * Reading a query
