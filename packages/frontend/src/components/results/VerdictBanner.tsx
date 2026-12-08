@@ -57,8 +57,10 @@ function Kpi({
   /** Where the figure comes from and how it is worked out: beside the label, and under the pointer on the figure. */
   tip: Explanation;
 }) {
+  // Each card takes the three rows of its row of cards (label, figure, line under it) from the grid, so that the figures stand on one line
+  // however many lines a label needs.
   return (
-    <div data-explains="" className="flex min-w-0 flex-col gap-100 rounded-xl border border-border bg-card p-400">
+    <div data-explains="" className="row-span-3 grid min-w-0 grid-rows-subgrid gap-y-100 rounded-xl border border-border bg-card p-400">
       <div className="flex items-center gap-100">
         <p className="text-200 leading-200 font-medium text-muted-foreground">{label}</p>
         <InfoTip tip={tip} label={label} />

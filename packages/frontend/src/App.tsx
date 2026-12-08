@@ -16,6 +16,7 @@ import { ChooseModelCard } from '@/components/results/ChooseModelCard';
 import { Button, Collapsible, TabPanel, Tabs } from '@/components/ui';
 import { useAdvisor } from '@/hooks/use-advisor';
 import { useFlow } from '@/hooks/use-flow';
+import { useMediaQuery } from '@/hooks/use-media-query';
 import { DataSourceContext } from '@/hooks/source.context';
 import { useTheme } from '@/hooks/theme.context';
 import { usePlanner } from '@/hooks/use-planner';
@@ -105,6 +106,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   const [tab, setTab] = useState<TabId>('plan');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [advisorOpen, setAdvisorOpen] = useState(false);
+  // The widths at which the open advisor slides over the page, and what is left of it is too narrow for the steps and the forecast side by side.
+  const forecastFirst = useMediaQuery('(min-width: 1024px) and (max-width: 1719.98px)') && advisorOpen;
   const [importOpen, setImportOpen] = useState(false);
   // What the admin typed on the Calibrate tab: kept here, because the tab is left whenever they look at the plan.
   const [calibrateDraft, setCalibrateDraft] = useState<CalibrateDraft>(EMPTY_DRAFT);
@@ -350,7 +353,10 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       className="min-h-full"
       style={headerHeight === null ? undefined : ({ '--app-header-h': `${headerHeight}px` } as CSSProperties)}
     >
-      <header ref={header} className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur">
+      <header
+        ref={header}
+        className={`sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur${advisorOpen ? ' min-[1800px]:pr-[calc(26rem+1.5rem)]' : ''}`}
+      >
         <DisclaimerBar />
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-600 gap-y-200 px-600 pt-300">
           <div className="flex items-center gap-300 pb-300">
@@ -450,14 +456,27 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
         ) : null}
       </div>
 
-      {/* Wide screens dock the advisor beside the planner; narrower ones slide it over the page. */}
+      {/*
+        Wide screens (1800 px and up) dock the advisor beside the planner, and the header keeps the width the page has. Narrower ones slide it over the page:
+        while it is open the page makes room for it, so no forecast is hidden behind it, and stacks its columns when what is left is too narrow for two.
+      */}
       <div className="min-[1800px]:flex min-[1800px]:items-start">
-        <main className="mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1">
+        <main
+          className={`mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1${advisorOpen ? ' min-[1024px]:max-[1799px]:pr-[calc(26rem+1.5rem)]' : ''}`}
+        >
           <TabPanel value="plan" active={tab === 'plan'}>
-            <div className="grid grid-cols-1 gap-600 lg:grid-cols-[460px_minmax(0,1fr)]">
+            <div className={`grid grid-cols-1 gap-600 ${advisorOpen ? 'min-[1720px]:grid-cols-[460px_minmax(0,1fr)]' : 'lg:grid-cols-[460px_minmax(0,1fr)]'}`}>
+              {/* The room around the steps keeps the focus rings of the controls at the edge of the column from being cut by its scrolling. While the advisor is open beside a page too narrow for two columns, the forecast comes first: it is what the advisor's answers change, and the order of the page follows the order on the screen. */}
+              {(forecastFirst ? (['forecast', 'rail'] as const) : (['rail', 'forecast'] as const)).map((part) =>
+                part === 'rail' ? (
               <aside
+                key="rail"
                 aria-label="Scenario inputs"
-                className="flex flex-col gap-300 lg:sticky lg:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] lg:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] lg:self-start lg:overflow-y-auto lg:pr-200"
+                className={`flex flex-col gap-300 ${
+                  advisorOpen
+                    ? 'min-[1720px]:sticky min-[1720px]:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] min-[1720px]:-ml-200 min-[1720px]:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] min-[1720px]:self-start min-[1720px]:overflow-y-auto min-[1720px]:px-200 min-[1720px]:pb-200'
+                    : 'lg:sticky lg:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] lg:-ml-200 lg:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] lg:self-start lg:overflow-y-auto lg:px-200 lg:pb-200'
+                }`}
               >
                 <FlowSteps
                   flow={flow}
@@ -523,8 +542,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
                   />
                 </div>
               </aside>
-
-              <section id="forecast" tabIndex={-1} aria-label="Forecast" className="min-w-0">
+                ) : (
+              <section key="forecast" id="forecast" tabIndex={-1} aria-label="Forecast" className="min-w-0">
                 {chooseModel ? (
                   <ChooseModelCard />
                 ) : (
@@ -543,11 +562,14 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
                   />
                 )}
               </section>
+                )
+              )}
             </div>
           </TabPanel>
 
           <TabPanel value="calibrate" active={tab === 'calibrate'}>
             <CalibrateView
+              squeezed={advisorOpen}
               models={flow.selected}
               available={flow.testQueries}
               advisor={advisor}
@@ -560,7 +582,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
           </TabPanel>
 
           <TabPanel value="method" active={tab === 'method'}>
-            <MethodView />
+            <MethodView squeezed={advisorOpen} />
           </TabPanel>
         </main>
         {advisorOpen ? <AdvisorPanel advisor={advisor} onClose={closeAdvisor} /> : null}

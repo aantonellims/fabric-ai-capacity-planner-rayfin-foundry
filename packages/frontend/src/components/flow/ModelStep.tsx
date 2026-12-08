@@ -300,7 +300,7 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
                 return (
                   <li key={model.id}>
                     <label
-                      className={`flex items-start gap-200 rounded-md px-200 py-100 ${blocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-hover'}`}
+                      className={`flex items-start gap-200 rounded-md px-200 py-100 ${blocked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-hover'}`}
                       title={
                         otherCapacity
                           ? 'This model runs on another capacity. Plan one capacity at a time.'
@@ -317,7 +317,7 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
                         className="icon-size-200 mt-100 shrink-0 accent-primary"
                       />
                       <span className="min-w-0 text-300 leading-300">
-                        <span className="block truncate font-medium text-foreground">{model.name}</span>
+                        <span className={`block truncate font-medium ${blocked ? 'text-muted-foreground' : 'text-foreground'}`}>{model.name}</span>
                         <span className="block truncate text-200 leading-200 text-muted-foreground">
                           {model.workspaceName} · {capacityName(model.capacityId)}
                           {otherCapacity ? ' · another capacity' : ''}
