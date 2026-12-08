@@ -85,7 +85,7 @@ export interface SpikeReport {
   mode: SpikeMode;
   /** How many readings above 500% the days hold. */
   count: number;
-  /** The share of the days' consumption (CU-seconds) that those readings hold, in percent. */
+  /** The share of the days' consumption (CU-seconds) that those readings hold, in percent to a tenth of a point: the figure shown, and the one `material` is judged on. */
   sharePct: number;
   /** The share reaches `MATERIAL_SPIKE_SHARE_PCT`: the baseline that leaves them out is too low by a quarter or more. */
   material: boolean;

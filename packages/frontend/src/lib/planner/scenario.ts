@@ -254,8 +254,8 @@ function normalizeSpikes(value: unknown): SpikeReport | undefined {
   if (!isRecord(value) || (value.mode !== 'kept' && value.mode !== 'left-out')) return undefined;
   const count = Math.round(num(value.count, 0, 0, 1_000_000));
   if (count < 1) return undefined;
-  const sharePct = num(value.sharePct, 0, 0, 100);
-  return { mode: value.mode, count, sharePct, material: Math.round(sharePct * 10) / 10 >= MATERIAL_SPIKE_SHARE_PCT, addedPct: num(value.addedPct, 0, 0, 1000) };
+  const sharePct = Math.round(num(value.sharePct, 0, 0, 100) * 10) / 10;
+  return { mode: value.mode, count, sharePct, material: sharePct >= MATERIAL_SPIKE_SHARE_PCT, addedPct: num(value.addedPct, 0, 0, 1000) };
 }
 
 function normalizeProfile(value: unknown): CostProfile | null {

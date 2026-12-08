@@ -63,6 +63,9 @@ describe('a saved scenario keeps the facts of its load', () => {
     // As in the reading, material is judged on the share as it is shown, to a tenth of a point.
     expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.96, material: false } })).baseline.spikes?.material).toBe(true);
     expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.94, material: true } })).baseline.spikes?.material).toBe(false);
+    // The share is held to a tenth of a point, as it is shown, so that what is shown and what is judged are one figure.
+    expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 19.9476 } })).baseline.spikes).toMatchObject({ sharePct: 19.9, material: false });
+    expect(reload(withBaseline({ spikes: { ...SPIKES, sharePct: 63.46 } })).baseline.spikes?.sharePct).toBe(63.5);
   });
 
   it('and a file from before they existed loads as it always did', () => {

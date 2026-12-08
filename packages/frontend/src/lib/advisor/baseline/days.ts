@@ -251,9 +251,10 @@ const sum = (values: readonly number[]) => values.reduce((total, value) => total
 
 function spikeReport(mode: SpikeMode, count: number, spiked: number, read: number, hours: number): SpikeReport {
   const total = spiked + read;
-  const share = total > 0 ? (spiked / total) * 100 : 0;
-  // Material is judged on the share as it is shown, to a tenth of a point, so that a share that reads 20.0% is never "below 20%".
-  return { mode, count, sharePct: round(share, 2), material: count > 0 && round(share, 1) >= MATERIAL_SPIKE_SHARE_PCT, addedPct: round(hours > 0 ? spiked / hours : 0, 2) };
+  // The share is kept to a tenth of a point, as it is shown everywhere, so that the figure on screen, the one stored and the one
+  // that is judged material are the same: a share that reads 20.0% is never "below 20%".
+  const sharePct = round(total > 0 ? (spiked / total) * 100 : 0, 1);
+  return { mode, count, sharePct, material: count > 0 && sharePct >= MATERIAL_SPIKE_SHARE_PCT, addedPct: round(hours > 0 ? spiked / hours : 0, 2) };
 }
 
 /**

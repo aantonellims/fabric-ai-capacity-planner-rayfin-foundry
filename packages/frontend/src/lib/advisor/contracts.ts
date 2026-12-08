@@ -118,7 +118,7 @@ export const BaselineToolResultSchema = z.discriminatedUnion('ok', [
      * Present when the days the figures above are of hold readings above 500% of the capacity: what a capacity is billed
      * for the consumption it still held when it was paused, booked at one timepoint. The hourly figures leave them out
      * (`baseline: 'left-out'`) unless the admin chose, on step 2, the baseline that keeps their consumption (`'kept'`).
-     * `sharePct` is the share of those days' consumption they hold; when `material`, the load above is understated by
+     * `sharePct` is the share of those days' consumption they hold, to a tenth of a point; when `material`, the load above is understated by
      * about that much while they are left out, and the admin can keep it. `addedPct` is what their consumption adds to
      * an average hour, in points of the current size: counted in `avgPct` and `peakPct` only when `baseline` is `'kept'`.
      */
@@ -386,8 +386,8 @@ export const ForecastSummarySchema = z.object({
    * Present when the existing load holds readings above 500% of the capacity (see `spikes` of get_capacity_baseline):
    * which baseline this forecast was made with (`'left-out'`, as read, or `'kept'`, with their consumption counted),
    * and how much of the consumption of the days it was made from they hold. When `material` and `'left-out'`, the
-   * existing load, and so every peak above, is understated by about `spikeSharePct`: say so, and that step 2 offers
-   * the baseline that keeps it. The `caveats` already carry it in words.
+   * existing load, and so every peak above, is understated by about `spikeSharePct`: say so, and that the baseline that
+   * keeps it is offered when the load is read in step 2. The `caveats` already carry it in words.
    */
   baseline: z
     .object({

@@ -34,7 +34,7 @@ describe('the planner baseline of a reading that holds spikes', () => {
     const planner = toPlannerBaseline(reading, 'busy', DEFAULT_DAY_CHOICE);
     expect(planner.hourlyPct).toEqual(Array<number>(24).fill(8));
     expect(planner.spikes).toMatchObject({ mode: 'left-out', count: WORKING_SPIKES, material: true });
-    expect(planner.spikes?.sharePct).toBeCloseTo(63.46, 1);
+    expect(planner.spikes?.sharePct).toBe(63.5);
     expect(planner.spikes?.addedPct).toBeCloseTo(ADDED, 1);
   });
 
@@ -87,7 +87,7 @@ describe('the baseline tool result of a reading that holds spikes', () => {
     const result = toBaselineToolResult({ ok: true, baseline: reading }, DEFAULT_DAY_CHOICE);
     expect(BaselineToolResultSchema.safeParse(result).success).toBe(true);
     expect(result.ok && result.spikes).toMatchObject({ count: WORKING_SPIKES, material: true, baseline: 'left-out' });
-    expect(result.ok && result.spikes?.sharePct).toBeCloseTo(63.46, 1);
+    expect(result.ok && result.spikes?.sharePct).toBe(63.5);
     expect(result.ok && result.spikes?.addedPct).toBeCloseTo(ADDED, 1);
     expect(result.ok && result.avgPct).toBe(8);
   });

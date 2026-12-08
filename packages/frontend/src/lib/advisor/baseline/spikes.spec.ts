@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CapacityBaselineSchema, type CapacityBaseline } from '@/lib/advisor/contracts';
 import { SENSITIVITY_SWING, getSku } from '@/lib/planner/constants';
+import { formatPct } from '@/lib/planner/format';
 
 import { OUTLIER_PCT, aggregateBaseline, windowAt } from './aggregate';
 import { DEFAULT_DAY_CHOICE, MATERIAL_SPIKE_SHARE_PCT, loadProfile, readDays, readingSpikes, type DayChoice } from './days';
@@ -125,7 +126,7 @@ describe('the share of the days’ consumption that the spikes hold', () => {
     const picked = points.filter((p) => days.includes(dayOf(p)));
     const spikeCu = picked.filter(isSpike).reduce((sum, p) => sum + cuSeconds(p), 0);
     const allCu = picked.reduce((sum, p) => sum + cuSeconds(p), 0);
-    return { share: (spikeCu / allCu) * 100, count: picked.filter(isSpike).length };
+    return { share: Math.round((spikeCu / allCu) * 1000) / 10, count: picked.filter(isSpike).length };
   };
 
   it('is the one an independent calculation from the raw readings gives, for the working days', () => {
@@ -133,14 +134,14 @@ describe('the share of the days’ consumption that the spikes hold', () => {
     const report = loadProfile(reading, DEFAULT_DAY_CHOICE).spikes!;
     expect(report.count).toBe(expected.count);
     expect(report.count).toBe(4);
-    expect(report.sharePct).toBeCloseTo(expected.share, 1);
+    expect(report.sharePct).toBe(expected.share);
   });
 
   it('is the one for every day, which counts the spike of the weekend too', () => {
     const expected = independentShare([...Array(14).keys()]);
     const report = loadProfile(reading, everyDay()).spikes!;
     expect(report.count).toBe(5);
-    expect(report.sharePct).toBeCloseTo(expected.share, 1);
+    expect(report.sharePct).toBe(expected.share);
   });
 
   it('is the one of the day picked, when one day is picked', () => {
@@ -148,7 +149,7 @@ describe('the share of the days’ consumption that the spikes hold', () => {
     const expected = independentShare([8]);
     const report = loadProfile(reading, one).spikes!;
     expect(report.count).toBe(2);
-    expect(report.sharePct).toBeCloseTo(expected.share, 1);
+    expect(report.sharePct).toBe(expected.share);
   });
 
   it('is 0 for days without a spike, and says there are none', () => {
@@ -160,7 +161,7 @@ describe('the share of the days’ consumption that the spikes hold', () => {
     const expected = independentShare([...Array(14).keys()]);
     const report = readingSpikes(reading)!;
     expect(report.count).toBe(5);
-    expect(report.sharePct).toBeCloseTo(expected.share, 1);
+    expect(report.sharePct).toBe(expected.share);
     expect(report.mode).toBe('left-out');
   });
 
@@ -185,21 +186,34 @@ describe('what is material', () => {
 
   it('is not reached just under it, and is reached just over it', () => {
     const under = shareFor(12_900);
-    expect(under.sharePct).toBeCloseTo(19.9, 1);
+    expect(under.sharePct).toBe(19.9);
     expect(under.material).toBe(false);
     const over = shareFor(13_000);
-    expect(over.sharePct).toBeCloseTo(20.05, 1);
+    expect(over.sharePct).toBe(20.1);
     expect(over.material).toBe(true);
   });
 
-  it('is judged on the share as it is shown, to a tenth of a point: a share that reads 20.0% is never below 20%', () => {
+  it('is judged on the share as it is stored and shown, to a tenth of a point: a share that reads 20.0% is never below 20%', () => {
     // 12,907 CU-seconds are 19.94% of the days' consumption (shown 19.9%), and 12,923 are 19.96% (shown 20.0%).
     const below = shareFor(12_907);
-    expect(below.sharePct).toBeCloseTo(19.94, 2);
+    expect(below.sharePct).toBe(19.9);
     expect(below.material).toBe(false);
     const reads20 = shareFor(12_923);
-    expect(reads20.sharePct).toBeCloseTo(19.96, 2);
+    expect(reads20.sharePct).toBe(20);
     expect(reads20.material).toBe(true);
+  });
+
+  it('has one rounding only, so what is shown, what is stored and what is judged cannot disagree: 19.9476% is 19.9%, not 19.95% and so 20.0%', () => {
+    // 12,913 CU-seconds are 19.9476% of the days' consumption: rounded to a hundredth first, it would be shown as 20.0%.
+    const band = shareFor(12_913);
+    expect(band.sharePct).toBe(19.9);
+    expect(formatPct(band.sharePct, 1)).toBe('19.9%');
+    expect(band.material).toBe(false);
+    for (const spikeCuSeconds of [12_900, 12_907, 12_913, 12_916, 12_923, 13_000]) {
+      const report = shareFor(spikeCuSeconds);
+      expect(report.sharePct).toBe(Number(report.sharePct.toFixed(1)));
+      expect(report.material).toBe(Number(formatPct(report.sharePct, 1).replace('%', '')) >= MATERIAL_SPIKE_SHARE_PCT);
+    }
   });
 
   it('is reached by all, and not by none', () => {

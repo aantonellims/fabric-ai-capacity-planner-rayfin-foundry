@@ -69,6 +69,6 @@ describe('the sentence under the import button', () => {
         imported={{ hourlyPct, info: { source: 'fuam', capacityName: 'Capacity', quality } as never }}
       />
     );
-    expect(screen.getByText(/19 pause or resume spikes, holding 70% of the consumption of the days these figures are of, were left out, so the existing load is understated/)).toBeInTheDocument();
+    expect(screen.getByText(/19 pause or resume spikes, holding 70.2% of the consumption of the days these figures are of, were left out, so the existing load is understated/)).toBeInTheDocument();
   });
 });
