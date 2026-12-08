@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  PHASES, agentName, agentSecrets, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
+  PHASES, agentName, agentSecrets, applyPhase, applyRecordedNames, askForCapacity, azureParameters, azureRecord, chosenNames, ensureOwnResourceGroup, ensureWorkspace, fittedCapacity, helpText,
   nextStepAfterProvision, optionProblems, parseArgs, recordWorkspace, rememberedCapacity, resolveSources, resolveWorkspace, summaryLines, writeFrontendEnv,
 } from '../scripts/deploy.mjs';
 import { DEFAULT_MODEL } from '../scripts/lib/model.mjs';
@@ -56,6 +56,23 @@ test('each step refuses the options of the other, and says which script takes th
   assert.doesNotThrow(() => parseArgs(['--foundry-endpoint', 'https://a.services.ai.azure.com/api/projects/p'], 'rayfin'));
 });
 
+test('a run of both steps that names a Foundry project leaves step 1 out, as step 2 on its own does', () => {
+  const project = 'https://acct-1.services.ai.azure.com/api/projects/my_project';
+  const both = applyPhase(parse('--fuam-workspace', 'FUAM', '--foundry-endpoint', project), 'all');
+  assert.equal(both.skipAzure, true, 'no second Foundry account and model deployment that the app would never use');
+  assert.equal(both.skipAgents, true);
+  assert.notEqual(both.skipRayfin, true, 'step 2 still runs');
+  const plain = applyPhase(parse('--fuam-workspace', 'FUAM'), 'all');
+  assert.notEqual(plain.skipAzure, true, 'without the option step 1 runs');
+  assert.notEqual(plain.skipAgents, true);
+  const stepTwo = applyPhase(parseArgs(['--fuam-workspace', 'FUAM'], 'rayfin'), 'rayfin');
+  assert.equal(stepTwo.skipAzure, true);
+  assert.equal(stepTwo.skipAgents, true);
+  const stepOne = applyPhase(parseArgs(['--subscription', SUB], 'provision'), 'provision');
+  assert.equal(stepOne.skipRayfin, true);
+  assert.notEqual(stepOne.skipAzure, true);
+});
+
 test('every option the help shows is accepted by the step it is shown for', () => {
   for (const phase of Object.keys(PHASES)) {
     const text = helpText(phase);
@@ -82,6 +99,8 @@ test('options that cannot work together or are not in the shape Azure and Fabric
   assert.equal(problems('--allowed-models', `${MODEL}, ${WS}`), '');
   assert.match(problems('--foundry-endpoint', 'https://example.com/api/projects/p'), /not the address of a Foundry project/);
   assert.equal(problems('--foundry-endpoint', 'https://acct-1.services.ai.azure.com/api/projects/my_project'), '');
+  assert.match(problems('--foundry-endpoint', 'https://acct-1.services.ai.azure.com/api/projects/my_project', '--what-if'), /--what-if previews the Azure part, which --foundry-endpoint leaves out/);
+  assert.match(problems('--foundry-endpoint', 'https://acct-1.services.ai.azure.com/api/projects/my_project', '--skip-rayfin'), /nothing would be deployed/);
   assert.match(problems('--service-principal', '-bad'), /--service-principal must start/);
   assert.match(problems('--capacity-events-database', 'db'), /needs --capacity-events-uri/);
   assert.match(problems('--capacity-events-uri', 'https://example.com'), /not the query address of a Fabric KQL database/);

@@ -114,6 +114,18 @@ test('with --yes every step runs, the resource group is deleted and the soft-del
   } finally { rmSync(record, { recursive: true, force: true }); }
 });
 
+test('a workspace the deployment created and the run kept is said to be out of reach once the state is gone', async () => {
+  const run = async (options) => {
+    const spoken = [];
+    const made = fakes();
+    await teardown({ environment: 'cuplanner', yes: true, ...options }, { state: fullState(), log: (line) => spoken.push(line), az: made.az, fabric: made.fabricRequest, tenant: () => TENANT, removeState: () => {} });
+    return spoken.join('\n');
+  };
+  assert.match(await run({}), /The Fabric workspace aaaaaaaa-1111-4111-8111-111111111111 was kept\. With the state gone, this script can no longer delete it/);
+  assert.doesNotMatch(await run({ deleteWorkspace: true }), /was kept\. With the state gone/, 'a workspace that was deleted needs no such note');
+  assert.doesNotMatch(await run({ skipFabric: true }), /was kept\. With the state gone/, 'nor does one that was not touched, since the state stays');
+});
+
 test('a resource group that is not tagged as this deployment\'s, or an app registration that was renamed, is not deleted, and the state is kept', async () => {
   const foreign = fakes({ tags: { workload: 'other' } });
   const kept = [];

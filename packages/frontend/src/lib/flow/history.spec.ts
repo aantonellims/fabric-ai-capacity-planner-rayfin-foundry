@@ -238,7 +238,7 @@ describe('usageOf: how the operations ended', () => {
 
 describe('usageOf: a burst', () => {
   const at = (day: number, h: number) => `2026-11-${String(day).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00.000Z`;
-  /** The shape of ManufacturingOps on 2026-11-14: 692 cheap queries in four hours on the 12th, and a few every working hour otherwise. */
+  /** The shape of a test model on 2026-11-14: 692 cheap queries in four hours on the 12th, and a few every working hour otherwise. */
   const rowsWithBurst = (inside = 0.01, outside = 1.2) => [
     ...[80, 234, 232, 146].map((operations, i) => hour({ operation: 'Query', operations, cuSeconds: operations * inside, hourStartUtc: at(12, 20 + i) })),
     ...Array.from({ length: 96 }, (_, i) => hour({ operation: 'Query', operations: 3, cuSeconds: 3 * outside, hourStartUtc: at(1 + Math.floor(i / 8), 9 + (i % 8)) })),
@@ -279,7 +279,7 @@ describe('usageOf: a burst', () => {
 
 describe('usageOf: operations with no user', () => {
   const at = (day: number, h: number) => `2026-11-${String(day).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00.000Z`;
-  /** ManufacturingOps on 2026-11-15: 692 free queries in four hours on the 12th, 288 others of 1.2 CU seconds. */
+  /** A test model on 2026-11-15: 692 free queries in four hours on the 12th, 288 others of 1.2 CU seconds. */
   const rows = () => [
     ...[80, 234, 232, 146].map((operations, i) => hour({ operation: 'Query', operations, cuSeconds: operations * 0.01, hourStartUtc: at(12, 20 + i) })),
     ...Array.from({ length: 96 }, (_, i) => hour({ operation: 'Query', operations: 3, cuSeconds: 3 * 1.2, hourStartUtc: at(1 + Math.floor(i / 8), 9 + (i % 8)) })),
@@ -566,7 +566,7 @@ describe('readCostHistory', () => {
   });
   describe('the operations with no user', () => {
     const at = (day: number, h: number) => `2026-11-${String(day).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00.000Z`;
-    /** The shape of ManufacturingOps on 2026-11-15: 692 free queries in four hours on the 12th, and 3 of 1.2 CU seconds every working hour otherwise. */
+    /** The shape of a test model on 2026-11-15: 692 free queries in four hours on the 12th, and 3 of 1.2 CU seconds every working hour otherwise. */
     const queries = [
       ...[80, 234, 232, 146].map((operations, i) => hour({ itemId: MODEL, operation: 'Query', operations, cuSeconds: operations * 0.01, hourStartUtc: at(12, 20 + i) })),
       ...Array.from({ length: 96 }, (_, i) => hour({ itemId: MODEL, operation: 'Query', operations: 3, cuSeconds: 3.6, hourStartUtc: at(1 + Math.floor(i / 8), 9 + (i % 8)) })),
@@ -649,7 +649,7 @@ describe('readCostHistory', () => {
 });
 
 describe('readCostHistory from FUAM', () => {
-  // Monday 16 November 2026, the day the daily totals of ManufacturingOps were read live: 966 queries, 340.3 CU seconds.
+  // Monday 16 November 2026, the day the daily totals of a test model were read live: 966 queries, 340.3 CU seconds.
   const now = new Date('2026-11-16T12:34:00Z');
   const day = (date: string) => `${date}T00:00:00.000Z`;
 
@@ -675,7 +675,7 @@ describe('readCostHistory from FUAM', () => {
   it('reads the data agents of the capacity and the queries of the models as daily totals, over the days that end with today', async () => {
     const { execute, seen } = fuam([
       hour({ operations: 152, cuSeconds: 495_260, hourStartUtc: day('2026-11-12') }),
-      hour({ itemId: MODEL, itemName: 'ManufacturingOps', operation: 'Query', operations: 966, cuSeconds: 340.3, hourStartUtc: day('2026-11-15') }),
+      hour({ itemId: MODEL, itemName: 'Reference model', operation: 'Query', operations: 966, cuSeconds: 340.3, hourStartUtc: day('2026-11-15') }),
     ]);
     const result = await read(execute);
     expect(result.ok).toBe(true);
@@ -721,7 +721,7 @@ describe('readCostHistory from FUAM', () => {
   });
 
   it('notes a day that holds most of the queries at a very different cost: the burst, read by the day', async () => {
-    // The days of ManufacturingOps read live on 2026-11-16 (3 to 13 November): 12 November alone has 721 of the 838 queries.
+    // The days of a test model read live on 2026-11-16 (3 to 13 November): 12 November alone has 721 of the 838 queries.
     const live: [string, number, number][] = [
       ['2026-11-03', 22, 25.296],
       ['2026-11-04', 6, 9.024],
@@ -753,7 +753,7 @@ describe('readCostHistory from FUAM', () => {
     expect(result.ok && result.history.queries[MODEL].burst).toBeNull();
   });
 
-  // ManufacturingOps on capacity001, 3 to 14 November 2026, read live from FUAM: 838 Query operations, of which 692 were
+  // A test model on a test capacity, 3 to 14 November 2026, read live from FUAM: 838 Query operations, of which 692 were
   // rejected on 12 November while the capacity was throttling. They cost nothing, so the 146 that ran cost 1.55 CU-s each,
   // not the 0.27 the 838 gave.
   const ok = (success: number, over: Partial<NonNullable<HourRow['outcomes']>> = {}) => ({ success, failed: 0, cancelled: 0, rejected: 0, invalid: 0, ...over });
@@ -984,8 +984,8 @@ describe('readCostHistory from FUAM', () => {
     expect(costFor(dax, 'reads')).toBeCloseTo(0.7375, 3);
     // The plan counts the XMLA reads when the admin picks them.
     const starter: ParametricProfile = { kind: 'parametric', id: 'starter', name: 'Typical questions', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 760 };
-    const base = profileFromHistory(starter, calibrationFor(result.history, MODEL), { name: 'ManufacturingOps' });
-    const withXmla = profileFromHistory(starter, calibrationFor(result.history, MODEL), { name: 'ManufacturingOps', basis: 'xmla' });
+    const base = profileFromHistory(starter, calibrationFor(result.history, MODEL), { name: 'Reference model' });
+    const withXmla = profileFromHistory(starter, calibrationFor(result.history, MODEL), { name: 'Reference model', basis: 'xmla' });
     expect(daxMean(base.daxCuMedian, base.daxCuP95)).toBeCloseTo(1.5005, 3);
     expect(daxMean(withXmla.daxCuMedian, withXmla.daxCuP95)).toBeCloseTo(0.6997, 3);
   });
@@ -1109,7 +1109,7 @@ describe('calibrationFor', () => {
   });
 
   it('counts the queries someone ran, and says how many operations with no user were left out', () => {
-    // ManufacturingOps on 2026-11-15: 966 operations and 388 CU seconds, 692 of them with no user.
+    // A test model on 2026-11-15: 966 operations and 388 CU seconds, 692 of them with no user.
     const usage = usageOf([hour({ operation: 'Query', operations: 966, cuSeconds: 388 })], { operations: 692, cuSeconds: 0 });
     const { dax } = calibrationFor(history({ queries: { [MODEL]: usage } }), MODEL);
     expect(dax.queries).toBe(274);
@@ -1318,7 +1318,7 @@ describe('profileFromHistory', () => {
     agentCuSeconds: 760,
   };
   const thinQueries = (queries: number) => history({ queries: { [MODEL]: usageOf([hour({ operation: 'Query', operations: queries, cuSeconds: queries * 0.2 })]) } });
-  /** A model with a few costly queries among many cheap ones, as ManufacturingOps is. */
+  /** A model with a few costly queries among many cheap ones, as the test model is. */
   const costly = () => {
     const usage = usageOf([
       hour({ operation: 'Query', operations: 900, cuSeconds: 100, hourStartUtc: '2026-11-12T20:00:00.000Z' }),

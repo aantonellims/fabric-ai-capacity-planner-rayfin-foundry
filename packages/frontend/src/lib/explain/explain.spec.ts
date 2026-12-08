@@ -495,7 +495,7 @@ describe('the explanations of the cost of a query', () => {
 
   it('says of FUAM where the average comes from, with the days it is added up from, and that its P95 is by day', () => {
     const { dax } = sales();
-    // ManufacturingOps on capacity001, 4 to 17 November 2026: 1,045 Query operations, 692 of them rejected, 358 that ran.
+    // A test model on a test capacity, 4 to 17 November 2026: 1,045 Query operations, 692 of them rejected, 358 that ran.
     const days = [
       { day: '2026-11-04', operations: 6, neverStarted: 0, cuSeconds: 9.02 },
       { day: '2026-11-12', operations: 34, neverStarted: 692, cuSeconds: 63.12 },
@@ -578,7 +578,7 @@ describe('the explanations of the cost of a query', () => {
   });
 
   describe('when the cost of a query is limited to the days picked in step 2', () => {
-    // ManufacturingOps on capacity001, 11 to 16 November 2026, as FUAM keeps them: queries that ran and their CU-s by UTC day.
+    // A test model on a test capacity, 11 to 16 November 2026, as FUAM keeps them: queries that ran and their CU-s by UTC day.
     const rows = [
       ['2026-11-11', 33, 29.808],
       ['2026-11-12', 34, 63.12],
@@ -813,7 +813,7 @@ describe('the explanations of the cost of a query', () => {
   });
 
   it('explains the operations with no user that are left out, with the numbers the note shows', () => {
-    // ManufacturingOps on 2026-11-15: 966 operations and 388 CU seconds, 692 of them with no user.
+    // A test model on 2026-11-15: 966 operations and 388 CU seconds, 692 of them with no user.
     const dax = { ...sales().dax, queries: 274, cuSeconds: 388, mean: 388 / 274, withoutUser: { operations: 692, cuSeconds: 0 } };
     const tip = explainWithoutUser(dax, 14);
     complete(tip);

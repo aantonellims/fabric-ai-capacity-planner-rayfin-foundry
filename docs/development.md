@@ -4,7 +4,7 @@ How to work on the app, the agent and the deployment scripts. To deploy it, see 
 
 ## Run it locally
 
-Requires Node.js 20, 22 or 24 for the Rayfin CLI. Other versions print engine warnings.
+Requires Node.js 20.19 or newer 20.x, 22.12 or newer 22.x, or 24 for the Rayfin CLI and the app's build (Vite 8); on 20, npm prints engine warnings for packages that ask for 22 (a deployment on 20.20 ran to the end). Other versions print engine warnings too. `agent/scripts/build-azure-yaml.mjs` imports TypeScript and needs Node.js 22.18 or newer (it fails on 20).
 
 ```sh
 npm install

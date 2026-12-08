@@ -228,6 +228,9 @@ export async function teardown(options, deps = {}) {
       forgetRayfinRecord(state.rayfin?.itemId, deps.rayfinRecord);
       (deps.removeState ?? removeLocalState)(options.environment);
       say(`\nRemoved the local deployment state of "${options.environment}".`);
+      if (state.rayfin?.workspaceCreated && !options.deleteWorkspace && !options.skipFabric) {
+        say(`The Fabric workspace ${state.rayfin.workspaceId} was kept. With the state gone, this script can no longer delete it: delete it in the Fabric portal (next time, add --delete-workspace to the same run).`);
+      }
     } else {
       say('\nSome parts were kept (--skip-*), so the local deployment state was kept too.');
     }

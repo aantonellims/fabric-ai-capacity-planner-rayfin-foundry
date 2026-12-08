@@ -176,6 +176,10 @@ export function optionProblems(options, phase = 'all') {
   }
   if (options.allowedModels !== undefined && !options.allowedModels.split(',').every((id) => GUID.test(id.trim()))) problems.push('--allowed-models must be semantic model ids (GUIDs) separated by commas.');
   if (options.foundryEndpoint !== undefined && !PROJECT_ENDPOINT.test(options.foundryEndpoint)) problems.push(`--foundry-endpoint "${options.foundryEndpoint}" is not the address of a Foundry project (https://<account>.services.ai.azure.com/api/projects/<project>).`);
+  if (options.foundryEndpoint !== undefined && phase === 'all') {
+    if (options.whatIf) problems.push('--what-if previews the Azure part, which --foundry-endpoint leaves out: there is nothing to preview.');
+    if (options.skipRayfin) problems.push('--skip-rayfin leaves step 2 out and --foundry-endpoint leaves step 1 out: nothing would be deployed.');
+  }
   if (options.workspaceId !== undefined && !GUID.test(options.workspaceId)) problems.push(`--workspace-id "${options.workspaceId}" is not a GUID.`);
   if (options.servicePrincipal !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}$/.test(options.servicePrincipal)) problems.push('--service-principal must start with a letter or digit, use only letters, digits, spaces, ".", "_" and "-", and be at most 120 characters.');
   return problems;
@@ -521,6 +525,14 @@ export function summaryLines(options, result) {
   ];
 }
 
+// What a run does, from its options. --foundry-endpoint names a project that already has the agent, so step 1 would only make a second Foundry account and a model deployment
+// that the app never uses: a run of both steps leaves it out, as step 2 on its own does (the notebook does the same with foundry_endpoint).
+export function applyPhase(options, phase) {
+  if (phase === 'provision') options.skipRayfin = true;
+  if (phase === 'rayfin' || (phase === 'all' && options.foundryEndpoint !== undefined)) Object.assign(options, { skipAzure: true, skipAgents: true });
+  return options;
+}
+
 // phase: "all" (deploy.mjs), "provision" (step 1, provision.mjs) or "rayfin" (step 2, deploy-rayfin.mjs).
 export async function runDeployment(argv, phase = 'all') {
   const options = parseArgs(argv, phase);
@@ -531,8 +543,8 @@ export async function runDeployment(argv, phase = 'all') {
   if (phase !== 'rayfin' && !options.modelVersion) {
     throw new Error(`--model ${options.model} needs --model-version <version>: only ${Object.keys(MODEL_VERSIONS).join(', ')} are known by name. The versions Azure offers: az cognitiveservices model list --location ${options.location} -o table`);
   }
-  if (phase === 'provision') options.skipRayfin = true;
-  if (phase === 'rayfin') Object.assign(options, { skipAzure: true, skipAgents: true });
+  applyPhase(options, phase);
+  if (phase === 'all' && options.foundryEndpoint !== undefined) log('--foundry-endpoint names a project that already has the agent, so step 1 (the Azure resources and the agent) is left out.');
   if (options.whatIf && options.skipAzure) throw new Error('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');
   const state = loadState(options.environment);
   if (phase === 'rayfin') {

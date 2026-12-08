@@ -22,8 +22,11 @@ test('versions are read from the text of the tools, and compared field by field'
   assert.equal(atLeast([1, 36, 9], [1, 37, 0]), false);
   assert.equal(atLeast([2, 0, 0], [1, 99, 99]), true);
   assert.equal(atLeast(undefined, [1, 0, 0]), false);
-  assert.equal(nodeSupported('v20.11.0'), true);
-  assert.equal(nodeSupported('22.1.0'), true);
+  assert.equal(nodeSupported('v20.19.0'), true);
+  assert.equal(nodeSupported('v20.11.0'), false, 'Vite 8, which builds the app, needs 20.19');
+  assert.equal(nodeSupported('22.12.0'), true);
+  assert.equal(nodeSupported('22.1.0'), false, 'and 22.12');
+  assert.equal(nodeSupported('v24.0.0'), true);
   assert.equal(nodeSupported('v18.20.0'), false);
   assert.equal(nodeSupported('v23.0.0'), false);
   assert.equal(nodeNewer('v26.1.0'), true);
@@ -41,6 +44,8 @@ test('only active F, trial and P capacities can host the app, and the one that i
   assert.match(findCapacityByName([capacity(CAP, 'Dup'), capacity(WS, 'dup')], 'DUP').reason, /More than one Fabric capacity is called "DUP"/);
   assert.equal(pickCapacity([all[0]]).capacity.id, CAP);
   assert.match(pickCapacity(all).reason, /More than one Fabric capacity is active/);
+  const unordered = [capacity(WS, 'Zeta'), capacity(CAP, 'alpha'), capacity(MODEL, 'Mid')];
+  assert.deepEqual(pickCapacity(unordered).reason.split('\n').slice(1).map((line) => line.trim().split(' ')[1]), ['alpha', 'Mid', 'Zeta'], 'the same list in the same order whatever order Fabric answered in');
   assert.match(pickCapacity([all[1]]).reason, /paused.*Paused.*Resume one/s);
   assert.match(pickCapacity([]).reason, /No Fabric capacity \(F SKU, trial or P1\+\) is available/);
 });

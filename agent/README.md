@@ -59,7 +59,7 @@ one step before any other tool, once per conversation, and never in the same ste
 
 | You changed | Run (from `agent/`) |
 | --- | --- |
-| `instructions.md`, `skills.lock.json` or tool schemas in `packages/frontend/src/lib/advisor/contracts.ts` | `node scripts/build-azure-yaml.mjs`, then deploy the agent |
+| `instructions.md`, `skills.lock.json` or tool schemas in `packages/frontend/src/lib/advisor/contracts.ts` | `node scripts/build-azure-yaml.mjs` (it imports TypeScript, so it needs Node.js 22.18 or newer), then deploy the agent |
 | a `skills/<name>/SKILL.md` | deploy that skill, then the agent |
 
 Deploying needs these in the shell (azd extensions are in preview):
@@ -86,7 +86,7 @@ values it writes to the azd environment; the agent deploy then fails with "has n
 # The scripts find the agent through FOUNDRY_PROJECT_ENDPOINT (https://<account>.services.ai.azure.com/api/projects/<project>), or AGENT_BASE,
 # or the project that a deployment from this repository recorded (CU_ENVIRONMENT, default cuplanner).
 $env:FOUNDRY_PROJECT_ENDPOINT = 'https://<account>.services.ai.azure.com/api/projects/<project>'
-node scripts/eval.mjs                      # all scenarios, one at a time (about 16 minutes on gpt-6.1-terra); --concurrency 2 and so on is faster and needs more quota
+node scripts/eval.mjs                      # all scenarios, four at a time by default (needs quota: --concurrency 1 runs them one at a time, about 16 minutes on gpt-6.1-terra with 200 of quota)
 node scripts/eval.mjs --only probe-consent --repeat 3
 node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a day?" --baseline ok
 ```
