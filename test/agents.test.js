@@ -6,8 +6,8 @@ import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
-  AZD_EXTENSIONS, WAIT_FOR_PROBES, WAIT_FOR_READS, WAIT_FOR_WRITES, agentDir, asList, azdCommand, definitionHash, ensureAzdProject, hiccupOf, parseAgentArgs, prepareAzd, publishWithRetry,
-  readAgentDefinition, renderAgentProject, retryTransient, validateSkillPackage, verifyPublishedDefinition, warmAzdToken, withAzdOnPath,
+  AZD_EXTENSIONS, WAIT_FOR_PROBES, WAIT_FOR_PUBLISH, WAIT_FOR_READS, WAIT_FOR_WRITES, agentDir, asList, azdCommand, definitionHash, ensureAzdProject, hiccupOf, parseAgentArgs, prepareAzd,
+  publishWithRetry, readAgentDefinition, renderAgentProject, retryTransient, validateSkillPackage, verifyPublishedDefinition, warmAzdToken, withAzdOnPath,
 } from '../scripts/deploy-agents.mjs';
 import { isNotConsistent, waitUntilConsistent } from '../scripts/lib/foundry-wait.mjs';
 import { agentAnswers } from '../scripts/lib/agent-check.mjs';
@@ -224,10 +224,10 @@ test('a project that still holds an earlier one is waited for, on each of the th
   }
   // Without what is known about the deployment the message still says what to do; what is odd in it cannot break the line.
   assert.throws(() => retryTransient(failing(Array(60).fill(STALE.project)), { ...options, staleProject: undefined }), /^Error: The Microsoft Foundry service still holds data of an earlier project with this name: it answers 404\/409.*\(for example <environment>2\)/s);
-  assert.throws(() => retryTransient(failing(Array(60).fill(STALE.project)), { ...options, staleProject: { environment: 'a\nb"c', account: 'x\r\ny', project: '\u0000p' } }), (error) => {
+  assert.throws(() => retryTransient(failing(Array(60).fill(STALE.project)), { ...options, staleProject: { environment: 'a\nb"c', account: 'x\r\ny\u0085z\u009b', project: '\u0000p' } }), (error) => {
     const [first, last, ...rest] = error.message.split('\n');
     assert.deepEqual(rest, []);
-    assert.match(first, /\(environment "a b"c", account x y, project p\)/);
+    assert.match(first, /\(environment "a b"c", account x y z, project p\)/);
     assert.match(last, /^The last answer of the service: /);
     return true;
   });
@@ -266,6 +266,31 @@ test('every other 404 and 409 is reported at once, with no wait, whatever the ca
       assert.deepEqual(slept, [], `no wait for: ${message}`);
     }
   }
+});
+
+test('the six minutes are the time the run spends, not only the waits: a call that fails after a minute uses that minute too, and a clock that is not there counts nothing (D-030 review)', () => {
+  let clock = 0;
+  const now = () => clock;
+  const slept = [];
+  const slow = () => { clock += 70_000; throw new Error(STALE.project); };
+  assert.throws(() => retryTransient(slow, { say: quiet, sleep: (ms) => { slept.push(ms); clock += ms; }, now }), (error) => error.code === 'FOUNDRY_NOT_CONSISTENT');
+  assert.equal(slept.length, 4, 'a call of 70 seconds and a wait of 20 make 90: four of them are 6 minutes');
+  // A call that takes less than a second counts for nothing, so that the number of waits does not depend on how fast the machine is.
+  slept.length = 0;
+  clock = 0;
+  const quick = () => { clock += 900; throw new Error(STALE.identity); };
+  assert.throws(() => retryTransient(quick, { say: quiet, sleep: (ms) => { slept.push(ms); clock += ms; }, now }), (error) => error.code === 'FOUNDRY_NOT_CONSISTENT');
+  assert.equal(slept.length, 18);
+});
+
+test('a persistent refusal is waited for by each call as before, but the publication is not waited for twice over: it is tried once more, as it was before the wait for a project that holds an earlier one existed', () => {
+  assert.deepEqual(WAIT_FOR_PUBLISH, ['inconsistent']);
+  const slept = [];
+  let runs = 0;
+  const publication = () => publishWithRetry(() => retryTransient(() => { runs += 1; throw new Error('azd deploy a failed: RESPONSE 403: 403 Forbidden'); }, { say: quiet, sleep: (ms) => slept.push(ms), waitFor: WAIT_FOR_PUBLISH }), { say: quiet, sleep: (ms) => slept.push(ms) });
+  assert.throws(publication, /403 Forbidden/);
+  assert.equal(runs, 2);
+  assert.deepEqual(slept, [15_000]);
 });
 
 test('an answer of that kind stays that kind when its text also holds a word that marks a hiccup, and a hiccup says which word made it one', () => {
@@ -451,6 +476,13 @@ test('a project that still holds an earlier one is asked again for about six min
   assert.deepEqual(await ask(scripted(...Array(10).fill(0).map(projectNotFound)), { budget: shared, wait: async (ms) => { slept.push(ms); } }), { ok: false, kind: 'stale', detail: 'HTTP 404 (Project not found)' });
   assert.equal(slept.length, 3);
   assert.equal(shared.leftMs, 0);
+  // And what a try takes counts as well as the wait: a try of 70 seconds and a wait of 20 make 90, four of them are 6 minutes.
+  let clock = 0;
+  const slow = [];
+  const answers = scripted(...Array(10).fill(0).map(projectNotFound));
+  const request = async (...parts) => { clock += 70_000; return answers.request(...parts); };
+  assert.deepEqual(await ask({ request }, { now: () => clock, wait: async (ms) => { slow.push(ms); clock += ms; } }), { ok: false, kind: 'stale', detail: 'HTTP 404 (Project not found)' });
+  assert.equal(slow.length, 4);
 });
 
 test('any other refusal keeps the shorter wait, and any other 409 is an answer: a 404 that is not one of the three is asked again five times, as before, and a 409 that is not one is reported at once', async () => {

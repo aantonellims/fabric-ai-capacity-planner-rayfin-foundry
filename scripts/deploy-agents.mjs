@@ -185,7 +185,7 @@ export function skillRootOf(folder) {
 export function findSameSkillVersion({ hash, candidates, download }) {
   for (const version of candidates) {
     let folder;
-    try { folder = download(version); } catch { folder = undefined; }
+    try { folder = download(version); } catch (error) { if (error?.code === NOT_CONSISTENT_CODE) throw error; folder = undefined; }
     if (!folder) continue;
     try { if (hashSkillFiles(folder) === hash) return String(version); } catch { /* a package that cannot be read is not this one */ }
   }
@@ -213,21 +213,27 @@ export const WAIT_FOR_READS = ['inconsistent', 'refused', 'hiccup'];
 export const WAIT_FOR_WRITES = ['inconsistent', 'refused'];
 // A read whose failure is an answer (the agent is not published, the version is not there): only a project that is not consistent is waited for.
 export const WAIT_FOR_PROBES = ['inconsistent'];
+// The publication is repeated by publishWithRetry, which would repeat a wait for a refusal too: it waits only for a project that is not consistent.
+export const WAIT_FOR_PUBLISH = ['inconsistent'];
 
 // The first Foundry calls after the Azure phase can fail for reasons that clear by themselves. Every other error is reported at once. `staleProject` says which deployment the run is about
-// ({ environment, account, project }) for the message that ends the wait.
+// ({ environment, account, project }) for the message that ends the wait. The budget counts the time of the calls that failed (in whole seconds) as well as the waits: it is the time
+// the run spends, and `now` is for the tests.
 export function retryTransient(run, {
-  waitFor = WAIT_FOR_READS, refusedAttempts = 24, transientAttempts = 5, waitMs = INCONSISTENT_WAIT_MS, transientWaitMs = 15_000, budget = newBudget(), staleProject, say = console.log, sleep = blockingSleep,
+  waitFor = WAIT_FOR_READS, refusedAttempts = 24, transientAttempts = 5, waitMs = INCONSISTENT_WAIT_MS, transientWaitMs = 15_000, budget = newBudget(), staleProject, say = console.log,
+  sleep = blockingSleep, now = Date.now,
 } = {}) {
   const waits = new Set(waitFor);
   let refused = 0;
   let transient = 0;
   for (; ;) {
+    const started = now();
     try {
       return run();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (waits.has('inconsistent') && isNotConsistent(message)) {
+        budget.leftMs -= Math.floor((now() - started) / 1000) * 1000;
         if (budget.leftMs < waitMs) throw Object.assign(new Error(staleProjectMessage(staleProject, message)), { code: NOT_CONSISTENT_CODE, cause: error });
         budget.leftMs -= waitMs;
         say(WAITING_FOR_FOUNDRY);
@@ -386,7 +392,7 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     // agent is to be published again whatever it is. An agent that is not there is an answer (nothing is published); a project that is not known yet is waited for, or this would read
     // "nothing is published" from an endpoint that flaps and publish a new version of an agent that is already there.
     if (!options.republish) {
-      try { published = foundry(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment], WAIT_FOR_PROBES); } catch { published = undefined; }
+      try { published = foundry(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment], WAIT_FOR_PROBES); } catch (error) { if (error?.code === NOT_CONSISTENT_CODE) throw error; published = undefined; }
     }
     const downloads = path.join(azdConfigDir, 'skill-check');
     for (const name of agent.skills) {
@@ -456,7 +462,7 @@ export async function deployAgent(args = process.argv.slice(2), { answers = agen
     }
     if (!unchanged) {
       console.log(`Deploying ${agent.name} with the Microsoft Copilot harness and ${rendered.definition.skills.length} Skills...`);
-      publishWithRetry(() => retryTransient(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false), { ...patient, waitFor: WAIT_FOR_WRITES }), sleep ? { sleep } : {});
+      publishWithRetry(() => retryTransient(() => command(['deploy', agent.name, '--environment', azdEnvironment, '--no-prompt'], false), { ...patient, waitFor: WAIT_FOR_PUBLISH }), sleep ? { sleep } : {});
       const now = foundry(['ai', 'agent', 'show', agent.name, '--environment', azdEnvironment], WAIT_FOR_READS);
       verifyPublishedDefinition(now.versions?.latest?.definition, rendered.definition);
       nativeState.agent = { name: agent.name, version: now.versions?.latest?.version, definitionHash: hash };

@@ -27,7 +27,7 @@ export const newBudget = () => ({ leftMs: INCONSISTENT_TOTAL_MS });
 export const WAITING_FOR_FOUNDRY = '  waiting for the Foundry service: it answers 404 or 409 for a while when a project of the same name was deleted and created again (this can take a few minutes)...';
 export const NOT_CONSISTENT_CODE = 'FOUNDRY_NOT_CONSISTENT';
 
-const plain = (value, length = 80) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
+const plain = (value, length = 80) => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
 // The end of what the service said, where its own words are (what comes first is the address that was called).
 const tail = (value, length = 300) => {
   const text = plain(value, Number.MAX_SAFE_INTEGER);
@@ -45,13 +45,16 @@ export function staleProjectMessage({ environment, account, project } = {}, answ
 }
 
 // A call to the project whose answer is read, made again for as long as the answer is one of those and the budget lasts, and given back as it came otherwise (after the wait too).
-// `call` returns what fetch returns; the answer has status, ok, and text() and json() that can be read as often as needed.
-export async function waitUntilConsistent(call, { wait = sleep, say = console.log, budget = newBudget(), waitMs = INCONSISTENT_WAIT_MS } = {}) {
+// `call` returns what fetch returns; the answer has status, ok, and text() and json() that can be read as often as needed. The budget counts the time of the calls as well as the waits.
+export async function waitUntilConsistent(call, { wait = sleep, say = console.log, budget = newBudget(), waitMs = INCONSISTENT_WAIT_MS, now = Date.now } = {}) {
   for (; ;) {
+    const started = now();
     const response = await call();
     const text = await response.text();
     const answer = { status: response.status, ok: response.status >= 200 && response.status < 300, text: async () => text, json: async () => JSON.parse(text) };
-    if (!isNotConsistent(`${response.status} ${text}`) || budget.leftMs < waitMs) return answer;
+    if (!isNotConsistent(`${response.status} ${text}`)) return answer;
+    budget.leftMs -= Math.floor((now() - started) / 1000) * 1000;
+    if (budget.leftMs < waitMs) return answer;
     budget.leftMs -= waitMs;
     say(WAITING_FOR_FOUNDRY);
     await wait(waitMs);

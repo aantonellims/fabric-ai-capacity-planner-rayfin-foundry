@@ -416,6 +416,37 @@ test('every other 404 and 409 stops the run at once, and so does a hiccup of a w
   } finally { read.done(); }
 });
 
+test('the message that ends the wait is not taken for an answer: an agent read or a download that uses up the budget stops the run, instead of reading "no agent" or "no such version" from an endpoint that flaps', async () => {
+  const read = project({ agent: holding('7') });
+  try {
+    const { command } = flapping(read, { 'ai agent show': Array(40).fill(STALE.subdomain) });
+    const { slept, sleep } = sleeping();
+    await assert.rejects(() => run(read, [], { command, sleep }), (error) => error.code === 'FOUNDRY_NOT_CONSISTENT');
+    assert.equal(slept.length, 18);
+    assert.deepEqual(callsTo(read, 'deploy'), [], 'nothing was published');
+    assert.deepEqual([...callsTo(read, 'ai skill update'), ...callsTo(read, 'ai skill create')], [], 'and no Skill was registered');
+  } finally { read.done(); }
+  const download = project({ agent: holding('7') });
+  try {
+    const { command } = flapping(download, { 'ai skill download': Array(40).fill(STALE.project) });
+    const { slept, sleep } = sleeping();
+    await assert.rejects(() => run(download, [], { command, sleep }), (error) => error.code === 'FOUNDRY_NOT_CONSISTENT');
+    assert.equal(slept.length, 18);
+    assert.deepEqual([...callsTo(download, 'ai skill update'), ...callsTo(download, 'ai skill create'), ...callsTo(download, 'deploy')], []);
+  } finally { download.done(); }
+});
+
+test('a refusal at the publication is not waited for at length, as before the wait for a project that holds an earlier one: the publication is tried once more after 15 seconds, and then reported', async () => {
+  const setup = project({ skills: {}, agent: undefined });
+  try {
+    const { command, refused } = flapping(setup, { 'deploy cu-planner-advisor --environment': Array(60).fill('azd deploy cu-planner-advisor failed: ERROR: RESPONSE 403: 403 Forbidden') });
+    const { slept, sleep } = sleeping();
+    await assert.rejects(() => run(setup, [], { command, sleep }), /403 Forbidden/);
+    assert.equal(refused.length, 2);
+    assert.deepEqual(slept, [15_000]);
+  } finally { setup.done(); }
+});
+
 test('when the project keeps holding an earlier one the run waits about six minutes in all, whatever call it is in, and then stops with one message that says which deployment it is and what to do', async () => {
   const setup = project({ skills: {}, agent: undefined });
   try {

@@ -18,7 +18,7 @@ const messageOf = (json, text) => String(json?.error?.message ?? json?.error ?? 
 //   "unreachable" the network, a timeout, 429 or a 5xx answer persisted.
 // Every other 409 is an answer and is reported at once, as before.
 export async function agentAnswers({
-  projectEndpoint, agentName, token = () => azureToken(AGENT_AUDIENCE), request = fetch, attempts = 6, budget = newBudget(), wait = sleep, waitMs = 20_000, timeoutMs = 120_000,
+  projectEndpoint, agentName, token = () => azureToken(AGENT_AUDIENCE), request = fetch, attempts = 6, budget = newBudget(), wait = sleep, waitMs = 20_000, timeoutMs = 120_000, now = Date.now,
 }) {
   const base = `${String(projectEndpoint).replace(/\/$/, '')}/agents/${agentName}/endpoint/protocols/openai`;
   const post = async (route, body) => {
@@ -33,14 +33,14 @@ export async function agentAnswers({
   let last = { kind: 'unreachable', detail: 'no answer' };
   let tries = 0;
   for (; ;) {
-    const started = Date.now();
+    const started = now();
     let stale = false;
     try {
       const conversation = await post('conversations', {});
       let answer = conversation;
       if (conversation.status >= 200 && conversation.status < 300) answer = await post('responses', { conversation: conversation.json.id, input: ASK, store: true });
       if (answer.status >= 200 && answer.status < 300) {
-        if (answer.json.status === 'completed') return { ok: true, seconds: (Date.now() - started) / 1000 };
+        if (answer.json.status === 'completed') return { ok: true, seconds: (now() - started) / 1000 };
         return { ok: false, kind: 'model', detail: messageOf(answer.json, answer.text) || `the response ended as "${answer.json.status}"` };
       }
       stale = isNotConsistent(`${answer.status} ${answer.text}`);
@@ -52,6 +52,7 @@ export async function agentAnswers({
       last = { kind: 'unreachable', detail: error?.cause?.code ?? error?.name ?? error?.message ?? 'no answer' };
     }
     if (stale) {
+      budget.leftMs -= Math.floor((now() - started) / 1000) * 1000;
       if (budget.leftMs < INCONSISTENT_WAIT_MS) return { ok: false, ...last };
       budget.leftMs -= INCONSISTENT_WAIT_MS;
       await wait(INCONSISTENT_WAIT_MS);
