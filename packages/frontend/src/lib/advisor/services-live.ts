@@ -15,6 +15,7 @@
  * SKU, when to fall back, how failures are worded) are tested without a network.
  */
 import { getClockOffsetMs, getEventsConnection } from '@/lib/flow/events-connection';
+import { readAllowance, type ModelAllowance } from '@/lib/flow/allowance';
 import { readOperationsFromAccelerator, type EventOperationsRead, type EventsConnection } from '@/lib/flow/events-source';
 import { getRayfinClient } from '@/lib/rayfin-client';
 import type { Scenario } from '@/lib/planner/types';
@@ -77,6 +78,8 @@ export interface LiveDeps {
   executor(source: BaselineSourceId): DaxExecutor;
   /** The capacities Fabric lists for the app owner, or null when that is not allowed or not reachable. */
   fabricCapacities(): Promise<FabricCapacity[] | null>;
+  /** Which semantic models the app may read: its allow-list, as the app's own function reports it. */
+  allowedModels(): Promise<{ ok: true; allowance: ModelAllowance } | BaselineFailure>;
   /** Fabric IQ calls that return data: finding and inspecting models. */
   inspectCall: FabricIqCall;
   /** Fabric IQ calls that run probe queries: row counts only. */
@@ -122,6 +125,7 @@ export function defaultLiveDeps(): LiveDeps {
   return {
     executor: connectorExecutor,
     fabricCapacities: listFabricCapacities,
+    allowedModels: () => readAllowance(),
     inspectCall: createFabricIqCaller(),
     probeCall: createFabricIqCaller({ summaryOnly: true }),
     eventsConnection: getEventsConnection,
@@ -309,7 +313,8 @@ export function createLiveServices(
     }
     const read = await deps.readEventOperations(plan.modelArtifactId, events.fromUtc, events.toUtc);
     if (!read.ok) {
-      const refused = read.code === 'not-allowed' || read.code === 'bad-request';
+      // Refused: the model is not on the allow-list, or the app has none. Anything else is "could not be read".
+      const refused = read.code === 'not-allowed' || read.code === 'not-configured' || read.code === 'bad-request';
       return { ok: false, code: refused ? 'error' : 'unavailable', message: read.message, remedy: null, source: 'events' };
     }
     return computeProbeCostsFromEvents(plan, executions, read.operations, { now: deps.now().getTime() - offset, truncated: read.truncated, clockOffsetMs: offset });

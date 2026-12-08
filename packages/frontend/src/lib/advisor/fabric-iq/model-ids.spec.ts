@@ -309,8 +309,8 @@ describe('findModels with an id the bridge refuses or cannot look up', () => {
     expect(result).toEqual({
       ok: false,
       code: 'not-allowed',
-      message: 'This semantic model is not on the list of models the app may read.',
-      remedy: 'Ask the app owner to add the model to the list of models the app may read, or choose another model.',
+      message: 'This semantic model is not on the list of models this app may read.',
+      remedy: 'Ask the app owner to add the model to the list of models this app may read, or choose another model.',
     });
     expect(FindModelsResultSchema.safeParse(result).success).toBe(true);
     expect(sent()).toEqual([`ResolveFabricItem:${DEMO_MODEL_ID}`]);
@@ -321,7 +321,7 @@ describe('findModels with an id the bridge refuses or cannot look up', () => {
     const result = await find(`${DEMO_MODEL_ID} ${CORE_MODEL_ID}`);
     expect(result.ok && result.models).toEqual([DEMO]);
     expect(result.ok && result.note).toBe(
-      'Left out: the id fab1c014… could not be looked up (This semantic model is not on the list of models the app may read).'
+      'Left out: the id fab1c014… could not be looked up (This semantic model is not on the list of models this app may read).'
     );
   });
 
@@ -329,6 +329,21 @@ describe('findModels with an id the bridge refuses or cannot look up', () => {
     bridge({ ...CAPTURES, [`ResolveFabricItem:${DEMO_MODEL_ID}`]: refused });
     const result = await find(`${UNKNOWN_ID} ${DEMO_MODEL_ID}`);
     expect(result).toMatchObject({ ok: false, code: 'not-allowed' });
+  });
+
+  it('says the app reads no model, and what to do, when its allow-list is not set, before anything else it found', async () => {
+    const notConfigured = () => ({
+      ok: false,
+      code: 'not-configured',
+      message: 'The allow-list of this app is not set, so it reads no model. Ask the person who deployed the app to deploy it again with the allowed models.',
+      text: '',
+      truncated: false,
+    });
+    bridge({ ...CAPTURES, [`ResolveFabricItem:${DEMO_MODEL_ID}`]: notConfigured, [`ResolveFabricItem:${CORE_MODEL_ID}`]: refused });
+    const result = await find(`${DEMO_MODEL_ID} ${CORE_MODEL_ID}`);
+    expect(result).toMatchObject({ ok: false, code: 'not-configured', message: expect.stringContaining('allow-list of this app is not set') });
+    expect(result.ok === false && result.remedy).toMatch(/deployed the app.*deploy it again/);
+    expect(FindModelsResultSchema.safeParse(result).success).toBe(true);
   });
 
   it.each([
@@ -434,7 +449,13 @@ describe('the lookups as the live bridge answered them', () => {
     expect(await call('ResolveFabricItem', { fabricItemId: DEMO_MODEL_ID })).toEqual({
       ok: false,
       code: 'not-allowed',
-      message: 'This semantic model is not on the list of models the app may read.',
+      message: 'This semantic model is not on the list of models this app may read.',
     });
+  });
+
+  it('keeps the code not-configured, with the message the bridge gave, while its allow-list is not set', async () => {
+    const message = 'The allow-list of this app is not set, so it reads no model. Ask the person who deployed the app to deploy it again with the allowed models.';
+    invoke.mockResolvedValue({ ok: false, code: 'not-configured', message, text: '', truncated: false });
+    expect(await call('ResolveFabricItem', { fabricItemId: DEMO_MODEL_ID })).toEqual({ ok: false, code: 'not-configured', message });
   });
 });
