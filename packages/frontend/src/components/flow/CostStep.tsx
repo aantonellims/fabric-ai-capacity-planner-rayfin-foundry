@@ -836,9 +836,9 @@ function AgentCostSection({
                 <strong className="font-semibold">A basis that understates the cost.</strong> {TOKEN_BASIS_WARNING} {MEASURE_ADVICE}
               </p>
               <p className="text-200 leading-300 text-muted-foreground">
-                Input is everything the agent reads for one question: its instructions, the model’s schema, example queries and the conversation, with the question itself, a few dozen
-                tokens. Cached input costs a tenth. Output is what it writes. The rates are Microsoft’s; the token counts are yours to give, nothing here guesses them. A pilot measures
-                real questions, and “This capacity’s agents” takes what the data agents of this capacity cost.
+                Input is everything the agent reads for one question: the question, its instructions, the instructions of the data source, example queries and the conversation so far
+                (Microsoft’s page for the data agent counts all of them as input tokens). Cached input costs a tenth. Output is what it writes. The rates are Microsoft’s; the token counts
+                are yours to give, nothing here guesses them. A pilot measures real questions, and “This capacity’s agents” takes what the data agents of this capacity cost.
               </p>
             </div>
           ) : null}

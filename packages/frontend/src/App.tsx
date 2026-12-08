@@ -462,7 +462,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       */}
       <div className="min-[1800px]:flex min-[1800px]:items-start">
         <main
-          className={`mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1${advisorOpen ? ' min-[1024px]:max-[1799px]:pr-[calc(26rem+1.5rem)]' : ''}`}
+          className={`mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1${advisorOpen ? ' min-[1024px]:max-[1799.98px]:pr-[calc(26rem+1.5rem)]' : ''}`}
         >
           <TabPanel value="plan" active={tab === 'plan'}>
             <div className={`grid grid-cols-1 gap-600 ${advisorOpen ? 'min-[1720px]:grid-cols-[460px_minmax(0,1fr)]' : 'lg:grid-cols-[460px_minmax(0,1fr)]'}`}>

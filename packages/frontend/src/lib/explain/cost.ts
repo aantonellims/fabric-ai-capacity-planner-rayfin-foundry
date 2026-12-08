@@ -648,7 +648,7 @@ export function explainAgentCost(input: {
 const TOKEN_FIELD = {
   input: {
     what: 'Input tokens',
-    source: 'What the agent reads for one question: its instructions, the model’s schema, example queries and the conversation so far, with the question itself, a few dozen tokens.',
+    source: 'What the agent reads for one question: the question, its instructions, the instructions of the data source, example queries and the conversation so far (Microsoft’s page for the data agent counts all of them as input tokens).',
   },
   cached: {
     what: 'Cached share of the input',

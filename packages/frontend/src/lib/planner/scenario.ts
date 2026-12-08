@@ -252,13 +252,19 @@ const RETIRED_STARTER_NUMBERS = [
 ] as const;
 const RETIRED_STARTER_IDS = ['light', 'typical', 'heavy'];
 
+/** The data agent's CU-seconds per question a file gives: the number, or, in files saved before it was one number, what the token counts come to. */
+function agentCuSecondsOf(value: Record<string, unknown>): number {
+  if ('agentCuSeconds' in value) return num(value.agentCuSeconds, 0, 0, 1e7);
+  return tokenCuSeconds(num(value.inputTokens, 0, 0, 5e6), num(value.cachedInputSharePct, 0, 0, 100) / 100, num(value.outputTokens, 0, 0, 5e6));
+}
+
 function isRetiredStarter(value: Record<string, unknown>, name: string): boolean {
   const named = [value.preset, value.presetId].some((id) => typeof id === 'string' && RETIRED_STARTER_IDS.includes(id.trim().toLowerCase()));
   if (named) return true;
   const at = RETIRED_STARTER_NAMES.indexOf(name as (typeof RETIRED_STARTER_NAMES)[number]);
   if (at < 0) return false;
   const [queries, median, p95, agent] = RETIRED_STARTER_NUMBERS[at];
-  return value.queriesPerQuestion === queries && value.daxCuMedian === median && value.daxCuP95 === p95 && value.agentCuSeconds === agent;
+  return value.queriesPerQuestion === queries && value.daxCuMedian === median && value.daxCuP95 === p95 && Math.abs(agentCuSecondsOf(value) - agent) < 1e-6;
 }
 
 /** What a file said, and what the planner could not take from it: the notes are for the admin, once, when it is loaded. */
@@ -287,16 +293,11 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
   if (value.kind === 'parametric') {
     if (isRetiredStarter(value, name)) {
       notes.retiredStarter = true;
-      return { ...unmeasuredProfile(), id, queriesPerQuestion: num(value.queriesPerQuestion, DEFAULT_QUERIES_PER_QUESTION, 1, 100) };
+      // The queries per question of a starter were part of it, like its costs: it goes back to where a plan starts.
+      return { ...unmeasuredProfile(), id };
     }
     // A cost the file does not give stays empty (zero): the planner does not fill it in.
     const median = num(value.daxCuMedian, 0, 0, 1e6);
-    // Files saved before the agent cost became one number carry token counts instead.
-    const fromTokens = tokenCuSeconds(
-      num(value.inputTokens, 0, 0, 5e6),
-      num(value.cachedInputSharePct, 0, 0, 100) / 100,
-      num(value.outputTokens, 0, 0, 5e6)
-    );
     const rlsExtraPct = typeof value.rlsExtraPct === 'number' ? num(value.rlsExtraPct, 0, 0, MAX_RLS_EXTRA_PCT) : undefined;
     return {
       kind: 'parametric',
@@ -306,15 +307,14 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
       daxCuMedian: median,
       daxCuP95: Math.max(median, num(value.daxCuP95, median * DAX_TAIL, 0, 1e7)),
       ...(rlsExtraPct !== undefined ? { rlsExtraPct } : {}),
-      agentCuSeconds: 'agentCuSeconds' in value ? num(value.agentCuSeconds, 0, 0, 1e7) : fromTokens,
+      agentCuSeconds: agentCuSecondsOf(value),
     };
   }
   return null;
 }
 
 /** Said once, when a file that still carries one of the retired starter costs is loaded. */
-export const RETIRED_STARTER_NOTE =
-  'This file used one of the planner’s former starter costs (Light, Typical or Heavy). They were never measurements and are not offered any more, so what a query costs and what the data agent costs are not set: measure them or type them in step 4.';
+export const RETIRED_STARTER_NOTE = `This file used one of the planner’s former starter costs (Light, Typical or Heavy). They were never measurements and are not offered any more, so what a query costs and what the data agent costs are not set, and the queries per question is back to ${DEFAULT_QUERIES_PER_QUESTION}: measure them or type them in step 4.`;
 
 export type ScenarioParseResult =
   | { ok: true; scenario: Scenario; /** What the admin should be told about the file, if anything. */ notes: string[] }

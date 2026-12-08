@@ -13,6 +13,7 @@ import { buildPlan, maxAdoptionScale, withAiMargin } from './plan';
 import { CUSTOM_NAME, UNMEASURED_NAME, applyValues, expectedQuestionCost, tokenCuSeconds } from './profiles';
 import { Sampler, createUniform, quantile, sigmaFromMedianP95 } from './rng';
 import {
+  DEFAULT_QUERIES_PER_QUESTION,
   RETIRED_STARTER_NOTE,
   agentCostKnown,
   buildSimulationRequest,
@@ -29,6 +30,7 @@ import { effectiveRuns, sessionCumulative, simulate, simulateAll, smoothCircular
 import type { EmpiricalProfile, ParametricProfile, Simulation } from './types';
 // The app starts with no cost per question, so the specs that need a forecast use a plan that has one (see test/costed.ts).
 import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
+import { isStarterScenario } from '@/lib/flow/readiness';
 
 const policy = { ceilingPct: 80, percentile: 0.95 };
 
@@ -723,11 +725,26 @@ describe('a scenario file that still carries one of the starter costs the planne
     const parsed = parseScenario(fileWith(retired));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
+    // The queries per question of a starter went with it: it is back to where a plan starts.
     expect(parsed.scenario.profiles).toEqual([
-      { kind: 'parametric', id: 'starter', name: UNMEASURED_NAME, queriesPerQuestion: retired.queriesPerQuestion, daxCuMedian: 0, daxCuP95: 0, agentCuSeconds: 0 },
+      { kind: 'parametric', id: 'starter', name: UNMEASURED_NAME, queriesPerQuestion: DEFAULT_QUERIES_PER_QUESTION, daxCuMedian: 0, daxCuP95: 0, agentCuSeconds: 0 },
     ]);
     expect(parsed.notes).toEqual([RETIRED_STARTER_NOTE]);
     expect(costIssues(parsed.scenario)).toHaveLength(1);
+    // A file nobody changed otherwise is the plan the planner starts from, so it shows what an unchosen model shows, not a forecast.
+    expect(isStarterScenario(parsed.scenario)).toBe(true);
+  });
+
+  it('reads the older form of the same files, which gave the tokens of the data agent and not their sum', () => {
+    const { agentCuSeconds: _sum, ...rest } = RETIRED.typical;
+    // 50,000 input tokens, half of them cached, and 2,000 output come to 2,500 + 250 + 800 = 3,550 CU-seconds.
+    const parsed = parseScenario(fileWith({ ...rest, inputTokens: 50_000, cachedInputSharePct: 50, outputTokens: 2_000 }));
+    expect(parsed.ok && parsed.scenario.profiles[0]).toMatchObject({ name: UNMEASURED_NAME, agentCuSeconds: 0 });
+    expect(parsed.ok && parsed.notes).toEqual([RETIRED_STARTER_NOTE]);
+    // Other tokens are the admin's own: kept, with their sum.
+    const own = parseScenario(fileWith({ ...rest, inputTokens: 20_000, cachedInputSharePct: 50, outputTokens: 2_000 }));
+    expect(own.ok && own.scenario.profiles[0]).toMatchObject({ name: 'Typical questions', agentCuSeconds: 1_900 });
+    expect(own.ok && own.notes).toEqual([]);
   });
 
   it('says it once, however many profiles carry one', () => {
@@ -740,7 +757,7 @@ describe('a scenario file that still carries one of the starter costs the planne
   it('reads a preset id on a profile the same way, whatever numbers come with it', () => {
     for (const preset of ['light', 'typical', 'heavy', 'Typical', 'heavy ']) {
       const parsed = parseScenario(fileWith({ name: 'Sales questions', queriesPerQuestion: 4, daxCuMedian: 7, daxCuP95: 70, agentCuSeconds: 900, preset }));
-      expect(parsed.ok && parsed.scenario.profiles[0], preset).toMatchObject({ name: UNMEASURED_NAME, queriesPerQuestion: 4, daxCuMedian: 0, agentCuSeconds: 0 });
+      expect(parsed.ok && parsed.scenario.profiles[0], preset).toMatchObject({ name: UNMEASURED_NAME, queriesPerQuestion: DEFAULT_QUERIES_PER_QUESTION, daxCuMedian: 0, agentCuSeconds: 0 });
       expect(parsed.ok && parsed.notes, preset).toEqual([RETIRED_STARTER_NOTE]);
     }
     const byId = parseScenario(fileWith({ name: 'Custom questions', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 3_550, presetId: 'typical' }));

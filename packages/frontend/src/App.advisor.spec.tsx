@@ -115,8 +115,8 @@ describe('the advisor in the planner', () => {
       expect(header.className).not.toContain('pr-[calc(26rem+1.5rem)]');
 
       fireEvent.click(advisorButton());
-      // Where it slides over the page (1024 to 1799 px) the page leaves its width free; where it docks (1800 px and up) the header leaves it too.
-      expect(main).toHaveClass('min-[1024px]:max-[1799px]:pr-[calc(26rem+1.5rem)]');
+      // Where it slides over the page (1024 up to, not including, 1800 px) the page leaves its width free; where it docks (1800 px and up) the header leaves it too.
+      expect(main).toHaveClass('min-[1024px]:max-[1799.98px]:pr-[calc(26rem+1.5rem)]');
       expect(header).toHaveClass('min-[1800px]:pr-[calc(26rem+1.5rem)]');
 
       fireEvent.click(advisorButton());
