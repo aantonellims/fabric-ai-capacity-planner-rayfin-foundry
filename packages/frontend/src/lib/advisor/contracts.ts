@@ -36,7 +36,7 @@ export const BaselineQualitySchema = z.object({
   stale: z.boolean(),
   /** Share of the window's 30-second timepoints that exist. A paused capacity writes none: those hours are left out of the averages. */
   coveragePct: z.number().min(0).max(100),
-  /** Timepoints above 500% that were left out of the averages (pause and resume artifacts). */
+  /** Readings above 500% that were left out of the averages: what a paused capacity is billed for the consumption it still held, booked at one timepoint (real consumption, counted separately in `hourlyCells.spikes`). */
   outliersExcluded: z.number().int().min(0),
   /** Minutes in the window with interactive delay or rejection. */
   throttledMinutes: z.number().min(0),
@@ -85,6 +85,15 @@ export const CapacityBaselineSchema = z.object({
       background: z.array(z.number().min(0)).max(28 * 24).optional(),
       /** The share (0 to 1) of the 120 timepoints of each hour that have a reading: a paused capacity writes none, and its hours are not load. */
       coverage: z.array(z.number().min(0).max(1)).max(28 * 24).optional(),
+      /**
+       * What the readings above 500% of the capacity that fall in each hour (what a capacity is billed for the consumption
+       * it still held when it was paused, booked at one timepoint) would add to the hour's average, on the same scale as
+       * `values`, which leaves them out. A paused capacity's real consumption is mostly here, so the planner counts it
+       * (the share of the days' consumption they hold, and a baseline that keeps it) rather than losing it.
+       */
+      spikes: z.array(z.number().min(0)).max(28 * 24).optional(),
+      /** How many such readings each hour had. */
+      spikeCount: z.array(z.number().int().min(0)).max(28 * 24).optional(),
     })
     .optional(),
   quality: BaselineQualitySchema,
@@ -105,6 +114,23 @@ export const BaselineToolResultSchema = z.discriminatedUnion('ok', [
     busiestHour: z.number().int().min(0).max(23),
     /** Which days of the history the figures above are of, for example "10 working days (Mon 2 Nov to Fri 13 Nov)" or "Thu 12 Nov". Absent when the reading has no hour-by-hour detail. */
     daysUsed: z.string().optional(),
+    /**
+     * Present when the days the figures above are of hold readings above 500% of the capacity: what a capacity is billed
+     * for the consumption it still held when it was paused, booked at one timepoint. The hourly figures leave them out
+     * (`baseline: 'left-out'`) unless the admin chose, on step 2, the baseline that keeps their consumption (`'kept'`).
+     * `sharePct` is the share of those days' consumption they hold, to a tenth of a point; when `material`, the load above is understated by
+     * about that much while they are left out, and the admin can keep it. `addedPct` is what their consumption adds to
+     * an average hour, in points of the current size: counted in `avgPct` and `peakPct` only when `baseline` is `'kept'`.
+     */
+    spikes: z
+      .object({
+        count: z.number().int().min(1),
+        sharePct: z.number().min(0).max(100),
+        material: z.boolean(),
+        baseline: z.enum(['left-out', 'kept']),
+        addedPct: z.number().min(0),
+      })
+      .optional(),
     quality: BaselineQualitySchema,
     /** Plain sentence the agent can repeat, for example "Data is 175 days old". */
     caveat: z.string().nullable(),
@@ -337,6 +363,40 @@ export const ForecastSummarySchema = z.object({
     .array(z.object({ sku: z.string(), planningPeakPct: z.number(), pDelayPct: z.number(), verdict: z.string() }))
     .max(12),
   evidenceLevel: EvidenceLevelSchema,
+  /**
+   * Present when the recommended capacity's planning peak is within twice the forecast's own error of the ceiling:
+   * another forecast of the same plan, from other random days, could need the next size up. Say so with the
+   * recommendation and name `saferSku` as the safer choice. Absent when the recommendation has room, or when no
+   * capacity fits. The `headline` and the `caveats` already carry it in words.
+   */
+  borderline: z
+    .object({
+      /** The recommended capacity and its planning peak, in percent of it. */
+      sku: z.string(),
+      planningPeakPct: z.number(),
+      ceilingPct: z.number(),
+      /** One standard deviation of the planning peak, in points of the capacity, at this ceiling and for the days simulated. */
+      errorPts: z.number(),
+      /** The next size up, the safer choice. Null when the recommendation is the largest capacity. */
+      saferSku: z.string().nullable(),
+      saferPeakPct: z.number().nullable(),
+    })
+    .optional(),
+  /**
+   * Present when the existing load holds readings above 500% of the capacity (see `spikes` of get_capacity_baseline):
+   * which baseline this forecast was made with (`'left-out'`, as read, or `'kept'`, with their consumption counted),
+   * and how much of the consumption of the days it was made from they hold. When `material` and `'left-out'`, the
+   * existing load, and so every peak above, is understated by about `spikeSharePct`: say so, and that the baseline that
+   * keeps it is offered when the load is read in step 2. The `caveats` already carry it in words.
+   */
+  baseline: z
+    .object({
+      spikes: z.enum(['left-out', 'kept']),
+      spikeCount: z.number().int().min(1),
+      spikeSharePct: z.number().min(0).max(100),
+      material: z.boolean(),
+    })
+    .optional(),
   /**
    * How far the CU estimate and the sizing can be leaned on, from the evidence behind them and the margin the
    * recommended capacity has: a judgement, not a statistical guarantee. Absent when the app has not rated the evidence yet.

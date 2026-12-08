@@ -8,7 +8,12 @@ import type { BaselineSourceId, Timepoint } from './types';
 
 /** A reading older than this is history, not the current load. */
 export const STALE_AFTER_HOURS = 48;
-/** Timepoints above this utilization are pause and resume artifacts, not load. */
+/**
+ * Timepoints above this utilization are the settlement of a pause: Microsoft bills the consumption a capacity still held
+ * (its smoothed use and overages) when it is paused, and the Capacity Metrics app books it at one timepoint, which then
+ * reads far above 100%. It is real consumption, used earlier. It is left out of the hourly figures, counted, and kept
+ * apart per hour (`hourlyCells.spikes`) so that its share can be stated and a baseline can keep it.
+ */
 export const OUTLIER_PCT = 500;
 /** Below this share of the window with readings, the curve is a guess. */
 export const SPARSE_BELOW_PCT = 50;
@@ -115,7 +120,8 @@ export interface AggregateInput {
  * timepoints: an hour with readings for less than half of its timepoints is an hour it did not run, so it is left
  * out of the average and of the busy-day percentile (counting it as zero would make the load of the hours it did run
  * look lighter than it was). An hour it ran only in part is its mean over the readings it has. Readings above 500%
- * are pause and resume settlements, not load: they are left out and counted.
+ * are settlements of a pause (see `OUTLIER_PCT`): they are left out of the hour and counted, and each hour records
+ * what they would add to it.
  */
 export function aggregateBaseline(input: AggregateInput): CapacityBaseline {
   const { timepoints, window, sku, now, newestMs } = input;
@@ -126,6 +132,8 @@ export function aggregateBaseline(input: AggregateInput): CapacityBaseline {
   const hourShareSums = new Float64Array(cells);
   const hourBackgroundSums = new Float64Array(cells);
   const hourReadings = new Float64Array(cells);
+  const hourSpikeSums = new Float64Array(cells);
+  const hourSpikeCounts = new Float64Array(cells);
   const seen = new Set<number>();
   const sampled = new Map<number, number>();
   let present = 0;
@@ -139,19 +147,20 @@ export function aggregateBaseline(input: AggregateInput): CapacityBaseline {
     present += 1;
 
     const utilization = point.backgroundPct + point.interactivePct;
+    const toCurrent = (point.skuCuSeconds ?? currentCuSeconds) / currentCuSeconds;
+    const cell = Math.floor((point.t - window.startMs) / HOUR_MS);
     if (utilization > OUTLIER_PCT) {
       outliers += 1;
+      hourSpikeSums[cell] += utilization * toCurrent;
+      hourSpikeCounts[cell] += 1;
       continue;
     }
     if (point.throttlePct >= THROTTLE_PCT) throttled += 1;
     if (point.rejectionPct >= THROTTLE_PCT) rejected += 1;
 
-    const sampledCuSeconds = point.skuCuSeconds ?? currentCuSeconds;
     if (point.skuCuSeconds !== null) {
       sampled.set(point.skuCuSeconds, (sampled.get(point.skuCuSeconds) ?? 0) + 1);
     }
-    const toCurrent = sampledCuSeconds / currentCuSeconds;
-    const cell = Math.floor((point.t - window.startMs) / HOUR_MS);
     hourShareSums[cell] += (utilization / 100) * toCurrent * 100;
     hourBackgroundSums[cell] += (point.backgroundPct / 100) * toCurrent * 100;
     hourReadings[cell] += 1;
@@ -161,12 +170,14 @@ export function aggregateBaseline(input: AggregateInput): CapacityBaseline {
   const hourlyValues: number[] = [];
   const backgroundValues: number[] = [];
   const coverageValues: number[] = [];
+  const spikeValues: number[] = [];
   for (let cell = 0; cell < cells; cell += 1) {
     const hour = (((startLocalHour + cell) % HOURS_PER_DAY) + HOURS_PER_DAY) % HOURS_PER_DAY;
     const coverage = hourReadings[cell] / TIMEPOINTS_PER_HOUR;
     hourlyValues.push(round(hourShareSums[cell] / TIMEPOINTS_PER_HOUR, 3));
     backgroundValues.push(round(hourBackgroundSums[cell] / TIMEPOINTS_PER_HOUR, 3));
     coverageValues.push(round(coverage, 3));
+    spikeValues.push(round(hourSpikeSums[cell] / TIMEPOINTS_PER_HOUR, 3));
     if (coverage >= SEEN_HOUR_COVERAGE) samplesByHour[hour].push(hourShareSums[cell] / hourReadings[cell]);
   }
   const avg = samplesByHour.map(mean);
@@ -200,7 +211,14 @@ export function aggregateBaseline(input: AggregateInput): CapacityBaseline {
     hourlyAvgPct: avg.map((value) => round(value, 2)),
     hourlyP95Pct: p95.map((value) => round(value, 2)),
     summary: { avgPct: round(mean(avg), 2), peakPct: round(Math.max(...p95), 2) },
-    hourlyCells: { startMs: window.startMs, values: hourlyValues, background: backgroundValues, coverage: coverageValues },
+    hourlyCells: {
+      startMs: window.startMs,
+      values: hourlyValues,
+      background: backgroundValues,
+      coverage: coverageValues,
+      spikes: spikeValues,
+      spikeCount: Array.from(hourSpikeCounts),
+    },
     quality: {
       newestTimepoint: newestMs === null ? null : new Date(newestMs).toISOString(),
       ageHours: ageHours === null ? null : round(ageHours, 1),

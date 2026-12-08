@@ -2,13 +2,15 @@ import { Info } from 'lucide-react';
 
 import { InfoTip, Explain } from '@/components/Explain';
 import { Badge, Button, Card, type Tone } from '@/components/ui';
-import { explainConfidence, explainRaiseScore, explainSimulatedDays, explainSkuCell, explainSmoothing, explainThrottleStages } from '@/lib/explain/forecast';
+import { explainConfidence, explainInteractiveTail, explainRaiseScore, explainSimulatedDays, explainSkuCell, explainSmoothing, explainThrottleStages } from '@/lib/explain/forecast';
 import type { Explanation } from '@/lib/explain/types';
 import { explainPolicyField } from '@/lib/explain/usage';
 import { raiseOptions, scoreConfidence, type Confidence, type FactorState } from '@/lib/flow/confidence';
 import { formatPct } from '@/lib/planner/format';
 import type { PlanResult } from '@/lib/planner/plan';
 import type { Scenario } from '@/lib/planner/types';
+
+import { BaselineNote } from './BaselineNote';
 
 const FACTOR: Record<FactorState, { label: string; tone: Tone }> = {
   good: { label: 'Strong', tone: 'success' },
@@ -128,7 +130,8 @@ export function AssumptionsCard({
           <li>
             DAX execution is an interactive operation smoothed over at least 5 minutes, so peaks
             come from bursts of questions and heavy queries, not from the daily average.{' '}
-            <InfoTip tip={explainSmoothing()} label="the 5-minute smoothing" />
+            <InfoTip tip={explainSmoothing()} label="the 5-minute smoothing" />{' '}
+            <InfoTip tip={explainInteractiveTail()} label="the interactive tail" />
           </li>
           <li>
             Fabric starts to delay interactive requests when the capacity of the next 10 minutes
@@ -140,6 +143,11 @@ export function AssumptionsCard({
             {plan.runs} days were simulated and the P{percentile} day is used for sizing.{' '}
             <InfoTip tip={explainSimulatedDays(plan.runs, scenario.policy.runs)} label="the simulated days" />
           </li>
+          {scenario.baseline.spikes ? (
+            <li>
+              <BaselineNote spikes={scenario.baseline.spikes} sku={scenario.baseline.currentSku} />
+            </li>
+          ) : null}
           {plan.notes.map((note) => {
             const tip = noteTip(note);
             return (

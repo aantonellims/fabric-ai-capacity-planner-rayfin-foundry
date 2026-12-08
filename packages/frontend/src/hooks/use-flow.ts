@@ -931,6 +931,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
       loadBaseline: load.status === 'ready' ? load.baseline : null,
       imported,
       loadDays: profile?.selectable && profile.days > 0 ? { used: profile.days, label: profile.label } : null,
+      baselineSpikes: scenario.baseline.spikes ?? null,
       evidence: advisor.evidenceLevel,
       advisorMark,
       acceptThin: cost.acceptThin,

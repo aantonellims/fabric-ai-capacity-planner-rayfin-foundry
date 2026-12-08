@@ -1,5 +1,6 @@
 import { baselineBackgroundSeries, baselineSeries } from './baseline';
-import { SKUS, TIMEPOINT_SECONDS, TIMEPOINTS_PER_DAY, getSku } from './constants';
+import { borderlineOf, type Borderline } from './borderline';
+import { SENSITIVITY_SWING, SKUS, TIMEPOINT_SECONDS, TIMEPOINTS_PER_DAY, getSku } from './constants';
 import { evaluateSku, type Scaling } from './evaluate';
 import { quantileSorted } from './rng';
 import type {
@@ -28,6 +29,11 @@ export interface PlanResult {
   recommendedHeadroom: number | null;
   /** The margin on the AI's CU-seconds that every figure of this plan includes, in percent. 0 when the plan has none. */
   aiMarginPct: number;
+  /**
+   * Set when the recommended size's planning peak is within twice the forecast's own error of the ceiling: another
+   * forecast of the same plan, from other random days, could need the next size up, which is the safer choice.
+   */
+  borderline: Borderline | null;
   sensitivity: SensitivityRow[];
   confidence: Confidence;
   runs: number;
@@ -35,7 +41,7 @@ export interface PlanResult {
 }
 
 const SCALE_CAP = 64;
-const SWING = 0.25;
+const SWING = SENSITIVITY_SWING;
 const BUCKET_TIMEPOINTS = 10;
 
 export function evaluateAll(
@@ -259,6 +265,7 @@ export function buildPlan(
 
   const notes: string[] = [];
   const focus = metrics.find((m) => m.sku === focusSku) ?? current;
+  const added = addedLoad(full, policy.percentile);
   if (focus.baselinePeakPct > policy.ceilingPct) {
     notes.push(
       `Existing load alone peaks at ${focus.baselinePeakPct.toFixed(0)}% of ${focus.sku}, above the ${policy.ceilingPct}% ceiling.`
@@ -273,12 +280,13 @@ export function buildPlan(
     metrics,
     current,
     recommended,
-    added: addedLoad(full, policy.percentile),
+    added,
     curve: buildCurve(full, baseline, policy.percentile),
     headroomScale,
     headroomUsers: Math.round(totalUsers * headroomScale),
     recommendedHeadroom,
     aiMarginPct,
+    borderline: borderlineOf(metrics, recommended, policy, full.runs, added.peakCu),
     sensitivity: sensitivityRows(full, baseline, focusSku, policy, includeTokens, background),
     confidence: confidenceOf(scenario),
     runs: full.runs,

@@ -33,7 +33,7 @@ import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepK
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
 import { withAgentCost, withHandStarter } from '@/lib/flow/workloads';
 import { daxFromMean } from '@/lib/planner/dax-cost';
-import { defaultScenario, parseScenario, serializeScenario } from '@/lib/planner/scenario';
+import { checkScenarioFile, defaultScenario, parseScenario, serializeScenario, type ScenarioParseResult } from '@/lib/planner/scenario';
 import { buildSummary } from '@/lib/planner/summary';
 import type { Baseline, Policy, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
 
@@ -209,11 +209,18 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
 
   const readScenario = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 20_000_000) {
-      setNotice({ tone: 'danger', text: 'That file is too large to be a scenario.' });
+    const tooLarge = checkScenarioFile(file);
+    if (tooLarge !== null) {
+      setNotice({ tone: 'danger', text: tooLarge });
       return;
     }
-    const result = parseScenario(await file.text());
+    let result: ScenarioParseResult;
+    try {
+      result = parseScenario(await file.text());
+    } catch {
+      setNotice({ tone: 'danger', text: 'The file could not be read.' });
+      return;
+    }
     if (result.ok) {
       setScenario(result.scenario);
       scenarioRef.current = result.scenario;
