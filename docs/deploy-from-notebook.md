@@ -25,8 +25,8 @@ the [deployment guide](deployment.md) is the reference for the terminal route.
 
 - **A Fabric workspace on a capacity**, where you can create a notebook. The notebook uses the Python runtime, not Spark, and needs no lakehouse. Use a standard session: Microsoft notes that reading and writing a relative path,
   which is how the uploaded zip is named, does not work in a high concurrency session.
-- **FUAM** (Fabric Unified Admin Monitoring) deployed in the tenant, with its pipelines run: the planner reads the capacity's load from its core semantic model `FUAM_Core_SM`, and the account that signs in needs read access to it
-  ([Prerequisites](../README.md#prerequisites)). **You name the workspace that holds it** in `fuam_workspace` (and the model in `fuam_model` when it is not called `FUAM_Core_SM`): the deployment does not look for FUAM by itself, and `mode = "deploy"` does not start while the workspace
+- **FUAM** (Fabric Unified Admin Monitoring) deployed in the tenant, with its pipelines run: the planner reads the capacity's load from its core semantic model `FUAM_Core_SM`, and the account that signs in needs the Viewer role on its workspace and Build on the model
+  ([Prerequisites](../README.md#prerequisites), [Permissions](deployment.md#permissions)). **You name the workspace that holds it** in `fuam_workspace` (and the model in `fuam_model` when it is not called `FUAM_Core_SM`): the deployment does not look for FUAM by itself, and `mode = "deploy"` does not start while the workspace
   is blank. Without FUAM, set `skip_fuam = True` instead.
 - **Permissions of the person who signs in**, the same as for the terminal route: Owner of the Azure subscription (or Contributor with User Access Administrator, because the deployment assigns a role), and an active Fabric
   capacity on which they can create a workspace and a Rayfin app. To connect the optional Capacity Events accelerator: administrator of its KQL database and permission to create a Microsoft Entra app registration.
@@ -58,7 +58,7 @@ the [deployment guide](deployment.md) is the reference for the terminal route.
    the output of the scripts as it comes. Keep the tab open; plan for 15 to 25 minutes (an estimate from the steps involved, not yet measured for this project). If a step fails, the notebook stops there with that script's own message;
    fix the cause and run again, which continues where it stopped.
 5. **Read the summary and open the app.** The last cell gives the address of the app, the workspace, what the app is connected to (the Foundry project, FUAM, and the accelerator when you named it), and what the deployment script printed at its end.
-   Each person who uses the app needs read access to FUAM's core semantic model and to the models they plan for. The first message to the Advisor can take up to a minute: the agent loads its Skills.
+   Each person who uses the app needs read access to FUAM's core semantic model (Read and Build, the permissions that the Rayfin connector's queries need) and to the models they plan for. The first message to the Advisor can take up to a minute: the agent loads its Skills.
 
 ## The parameters
 
@@ -143,7 +143,7 @@ account: `az cognitiveservices account list-deleted` shows it, then `az cognitiv
 A tenant that blocks the device-code flow, or a run that nobody attends, can sign in with a service principal. Put its client id and its client secret in two Azure Key Vault secrets that the person who runs the notebook
 can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` to their addresses and the tenant. The notebook then runs `az login --service-principal`, without showing the command, and asks nobody. It supports a client secret only: not a certificate, not a federated credential. The
 service principal needs the same Azure rights as a person, and your Fabric tenant has to let service principals use the Fabric APIs. The app is owned by the identity that deploys it, so it would be owned by the service principal.
-[When device-code sign-in is blocked](deployment.md#when-device-code-sign-in-is-blocked) lists everything the service principal needs, and the other ways out: the terminal route, whose `az login` signs in with a browser, and Azure Cloud Shell.
+[When device-code sign-in is blocked](deployment.md#when-device-code-sign-in-is-blocked) lists everything the service principal needs, and the other ways out: the terminal route, whose `az login` signs in with a browser, and Azure Cloud Shell. It also says why an app owned by a service principal should not be expected to find or inspect semantic models (Microsoft Learn: the Fabric IQ MCP server does not support service-principal authentication; not checked here).
 This path has **not** been tested.
 
 ## Security

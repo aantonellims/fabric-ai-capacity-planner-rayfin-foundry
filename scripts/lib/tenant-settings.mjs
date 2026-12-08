@@ -37,12 +37,12 @@ export const TENANT_SETTINGS = [
     name: 'EnforceStrictCspForStaticHostedFabricApps', title: 'Enforce a strict content security policy for static-hosted Fabric Apps (preview)', kind: 'off-expected', when: () => true,
     effect: 'Fabric serves the app with a strict content security policy that cannot be changed. It allows Fabric and Power BI addresses and the backend of the app, and blocks requests to other addresses, '
       + 'content from other sources and WebAssembly. A change of the setting takes up to an hour to apply.',
-    testedBy: 'expected to be off; nothing tests it before the run, and its effect shows in the browser',
+    testedBy: 'expected off: the app has not been tested with it on; nothing tests it before the run, and its effect shows in the browser',
   },
   {
     name: 'ForceEmbeddedOnlyForStaticHostedFabricApps', title: 'Require authorized embedding for Fabric apps (preview)', kind: 'off-expected', when: () => true,
     effect: 'the app does not open at its own address, people have to open it inside Fabric.',
-    testedBy: 'expected to be off; nothing tests it before the run, and its effect shows when the address of the app is opened',
+    testedBy: 'expected off: the app has not been tested with it on; nothing tests it before the run, and its effect shows when the address of the app is opened',
   },
 ];
 
@@ -55,7 +55,8 @@ export const NOT_NEEDED = [
 ];
 
 // A setting that the Rayfin guide installed with the project says a tenant administrator must turn on before users can create Rayfin apps ("Fabric data apps"), under the title "Fabric
-// Apps (preview)". Its name in the admin API was not read, and none is guessed: it is not looked at, and every line of this check says so.
+// Apps (preview)". Its name in the admin API was not read, and none is guessed: it is not looked at, and the check says so when it reads the settings and finds nothing wrong, and when it
+// cannot read them (a line that reports a failure or a warning has other things to say).
 export const NOT_LOOKED_AT = {
   title: 'Fabric Apps (preview)',
   why: 'the setting that the Rayfin guide says enables Fabric data apps (its name in the admin API was not read)',

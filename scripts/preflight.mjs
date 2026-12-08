@@ -451,7 +451,7 @@ export async function runPreflight(options, deps = {}) {
       if (options.workspaceId) {
         if (!GUID.test(options.workspaceId)) return check('fabric', 'Fabric workspace', 'fail', `${options.workspaceId} is not a workspace id`, 'Use the GUID after /groups/ in the workspace URL.');
         const workspace = await request('GET', `/workspaces/${options.workspaceId}`);
-        if (workspace.status !== 200) return check('fabric', 'Fabric workspace', 'fail', `workspace ${options.workspaceId} is not available to you (HTTP ${workspace.status})`, 'Check the id, and that you are an Admin or Member of the workspace (an Admin of the workspace adds you: Manage access).');
+        if (workspace.status !== 200) return check('fabric', 'Fabric workspace', 'fail', `workspace ${options.workspaceId} is not available to you (HTTP ${workspace.status})`, 'Check the id, and that you have a role in the workspace that can create items (Contributor, Member or Admin): an Admin of the workspace adds you under Manage access.');
         if (!workspace.json.capacityId) return check('fabric', 'Fabric workspace', 'fail', `"${workspace.json.displayName}" has no capacity`, 'Assign an F2+ or trial capacity to it in the workspace settings, or use --capacity-id to create a new workspace.');
         const capacity = (await listCapacities(request).catch(() => [])).find((candidate) => candidate.id === workspace.json.capacityId);
         if (capacity && capacity.state !== 'Active') return check('fabric', 'Fabric workspace', 'fail', `"${workspace.json.displayName}" runs on ${capacity.displayName}, which is ${capacity.state}`, 'Resume the capacity in the Azure portal, then run again.');
@@ -580,7 +580,7 @@ export function formatChecks(checks, { skipFuam = false } = {}) {
   const failed = checks.filter((entry) => entry.status === 'fail').length;
   const warned = checks.filter((entry) => entry.status === 'warn').length;
   lines.push(failed ? `\n${failed} problem${failed > 1 ? 's' : ''} to fix before deploying.` : `\nReady to deploy${warned ? ` (${warned} warning${warned > 1 ? 's' : ''})` : ''}.`);
-  const readers = skipFuam ? 'each person who uses the app needs read access to the models they plan' : 'each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan';
+  const readers = skipFuam ? 'each person who uses the app needs read access to the models they plan' : 'each person who uses the app needs read access to FUAM\'s core semantic model (Read and Build, the permissions the Rayfin connector\'s queries need, and a valid data-source credential) and to the models they plan';
   lines.push(`Not checked from here: ${readers}, and the account that owns the app needs the Fabric permission to list capacities (Capacity.Read.All).`);
   return lines.join('\n');
 }

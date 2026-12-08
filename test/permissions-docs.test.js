@@ -21,20 +21,24 @@ const section = (heading) => {
   return end < 0 ? rest : rest.slice(0, end);
 };
 
-test('the tables of Permissions name the lines of the preflight that exist, and the Azure rights that the check asks for', () => {
+test('the tables of Permissions name the lines of the preflight that exist, by their label and their id, and the Azure rights that the check asks for', () => {
   const permissions = section('### Permissions');
   const code = ['scripts/preflight.mjs', 'scripts/smoke.mjs', 'scripts/lib/azure-rights.mjs', 'scripts/lib/tenant-settings.mjs', 'scripts/lib/fuam-freshness.mjs', 'scripts/lib/allowed-models-check.mjs'].map(read).join('\n');
-  const ids = [...permissions.matchAll(/\(`([a-z][a-z-]*(?:-N)?)`\)/g)].map((match) => match[1]);
-  assert.ok(ids.length >= 12, `only ${ids.length} check ids in the tables`);
-  for (const id of new Set(ids)) {
-    const stem = id.replace(/-N$/, '');
-    assert.ok(code.includes(`'${stem}`) || code.includes(`\`${stem}`) || code.includes(`'${stem}-`), `the check id ${id} of the guide is in the code`);
+  const lines = [...permissions.matchAll(/`([A-Z][A-Za-z -]+)` \(`([a-z][a-z-]*(?:-N)?)`\)/g)].map((match) => ({ label: match[1], id: match[2] }));
+  assert.ok(lines.length >= 12, `only ${lines.length} lines (label and id) in the tables`);
+  for (const { label, id } of lines) {
+    // The id as the code gives it (a numbered one by its stem), and the label as the line shows it.
+    const idInCode = id.endsWith('-N') ? code.includes(`'${id.slice(0, -1)}`) || code.includes(`\`${id.slice(0, -1)}\${`) : code.includes(`'${id}'`);
+    assert.ok(idInCode, `the check id ${id} of the guide is in the code`);
+    assert.ok(code.includes(`'${label}'`) || code.includes(`const LABEL = '${label}'`), `the label ${label} of the guide is the one of the line ${id}`);
   }
-  for (const id of ['azure-rights', 'login', 'subscription', 'entra', 'azd', 'fabric', 'tenant-settings', 'rayfin', 'fuam', 'fuam-data-N', 'allowed-model-N', 'entra-apps']) assert.ok(ids.includes(id), `the guide names the line ${id}`);
+  for (const id of ['azure-rights', 'login', 'subscription', 'entra', 'azd', 'fabric', 'tenant-settings', 'rayfin', 'fuam', 'fuam-data-N', 'allowed-model-N', 'entra-apps']) assert.ok(lines.some((line) => line.id === id), `the guide names the line ${id}`);
   for (const { action } of NEEDED_RIGHTS) assert.ok(permissions.includes(`\`${action}\``), `the guide lists the Azure right ${action}`);
   assert.deepEqual([...permissions.matchAll(/`(Microsoft\.[A-Za-z]+\/[A-Za-z/]+\/write)`/g)].map((match) => match[1]).filter((action) => !NEEDED_RIGHTS.some((right) => right.action === action)), [], 'and no right that the check does not ask for');
   assert.match(permissions, /A role on one resource group alone is \*\*not\*\* enough: the template is deployed at the subscription level/);
   assert.match(permissions, /It does not see deny assignments, Azure Policy, resource locks or the conditions of a role assignment/);
+  assert.match(permissions, /A custom role also needs the other operations of `Microsoft\.Resources\/deployments`[^|]*a custom role has not been tried here/);
+  assert.match(permissions, /names every right that it can test, all at once, before anything is created; the tables say which rights it cannot test/);
 });
 
 test('the minimum rights for FUAM are a Viewer role on its workspace and Build on its core model, with the 404 that a missing Build gives and what the line is when it is missing', () => {
@@ -54,12 +58,12 @@ test('the table of the tenant settings holds the settings of the check, by title
     assert.ok(new RegExp(`^\\| ${title.replace(/[()]/g, '\\$&')} \\| \`${name}\` \\| \\*\\*Not needed\\.\\*\\*`, 'm').test(table), `${name} is in the table as not needed`);
     assert.match(table, /call the Fabric IQ MCP server, which Microsoft Learn says this setting does not control/);
   }
-  assert.ok(new RegExp(`^\\| ${NOT_LOOKED_AT.title.replace(/[()]/g, '\\$&')} \\| Not read: the name in the admin API was not looked up \\|`, 'm').test(table), 'the setting that is not looked at says so');
-  assert.match(table, /\| \*\*Not looked at\*\*, and every line of the check says so/);
+  assert.ok(new RegExp(`^\\| ${NOT_LOOKED_AT.title.replace(/[()]/g, '\\$&')}[^|]* \\| Not read: the name in the admin API was not looked up \\|`, 'm').test(table), 'the setting that is not looked at says so');
+  assert.match(table, /\| \*\*Not looked at\*\*: the line says so when it reads the settings and finds nothing wrong, and when it cannot read them/);
   const names = [...table.matchAll(/^\| [^|]+ \| `([A-Za-z]+)` \|/gm)].map((match) => match[1]);
   assert.deepEqual(names.filter((name) => ![...TENANT_SETTINGS, ...NOT_NEEDED].some((entry) => entry.name === name)), [], 'a setting in the table that the check does not know');
   assert.match(table, /Only a Fabric administrator can list the tenant settings \(a user's token also needs the scope `Tenant\.Read\.All`\)/);
-  assert.match(table, /Anything else the deployment needs is not a tenant setting: it is a right on an item/);
+  assert.match(table, /Other rights that the deployment needs are rights on an item \(the capacity, a workspace, a model\)/);
   const code = read('scripts/lib/tenant-settings.mjs');
   for (const [, anchor] of code.matchAll(/'docs\/deployment\.md#([a-z0-9-]+)'/g)) {
     assert.ok(guide.split('\n').some((line) => /^#{1,6} /.test(line) && line.replace(/^#+\s+/, '').toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s/g, '-') === anchor), `the heading ${anchor} that the check points at is in the guide`);
@@ -72,13 +76,14 @@ test('the section on the two switches of the static-hosted apps says what each d
   assert.match(text, /allows Fabric and Power BI addresses and the app's own backend/);
   assert.match(text, /blocks requests to other addresses, content from other sources and WebAssembly/);
   assert.match(text, /can take up to an hour to apply/);
-  assert.match(text, /the \*\*direct address of the app does not open\*\*: people have to open the app inside Fabric/);
+  assert.doesNotMatch(text, /not from the address that the deployment printed/, 'the link that the deployment prints is the one inside Fabric');
+  assert.match(text, /From the title of the setting, and not tested here: when on, the app's own hosting address stops opening, and people have to open the app inside Fabric, from its item in the workspace, which is the link that the deployment prints at its end/);
   assert.equal(TENANT_SETTINGS.find((entry) => entry.name === 'EnforceStrictCspForStaticHostedFabricApps').effect.includes('takes up to an hour to apply'), true, 'the message of the check says the same');
 });
 
 test('the section on device codes gives the three ways out, says what the notebook cell supports and does not, and is true of that cell', () => {
   const text = section('### When device-code sign-in is blocked');
-  assert.match(text, /\*\*From a terminal\*\*, `az login` signs in with a browser/);
+  assert.match(text, /\*\*From a terminal on a computer where a browser can be opened\*\*, `az login` signs in with that browser/);
   assert.match(text, /\*\*From Azure Cloud Shell \(Bash\)\*\*, which is already signed in with your account/);
   assert.match(text, /This route has not been tried/);
   assert.match(text, /`sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id`/);
@@ -86,7 +91,7 @@ test('the section on device codes gives the three ways out, says what the notebo
   assert.match(text, /two tenant settings for service principals/);
   const cells = readFileSync(SOURCE, 'utf8').replace(/\r\n/g, '\n');
   const cell = cells.slice(cells.indexOf('def sign_in_service_principal'), cells.indexOf('def expired_code_message'));
-  assert.match(cell, /run\(\["az", "login", "--service-principal", "--username", client_id, "--password", client_secret, "--tenant", p\["tenant_id"\]/);
+  assert.match(cell, /run\(\["az", "login", "--service-principal", "--username", client_id, "--password", client_secret, "--tenant", p\["tenant_id"\], "--output", "none"\],\s*"az login \(service principal\)", show=False\)/, 'the command, which holds the secret, is not shown');
   assert.doesNotMatch(cell, /--certificate|--federated-token|--use-device-code/);
   assert.match(cells, /if p\["sp_client_id_secret"\] and not p\["tenant_id"\]:\n {8}problems\.append\("signing in with a service principal needs tenant_id"\)/);
 });

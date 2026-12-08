@@ -219,8 +219,8 @@ test('a refusal is normal for a deployer who is not a Fabric administrator: said
   assert.ok(lines.includes('(DatasetExecuteQueries): the line FUAM data tests it (a warning, and not with --skip-fuam)'));
   assert.ok(lines.includes('(ServicePrincipalAccessPermissionAPIs): every Fabric call of the preflight tests it: the line Fabric capacity or Fabric workspace'));
   assert.ok(lines.includes('(ServicePrincipalAccessGlobalAPIs): only the run itself tests it, when it creates the workspace'));
-  assert.ok(lines.includes('): expected to be off; nothing tests it before the run, and its effect shows in the browser'));
-  assert.ok(lines.includes('): expected to be off; nothing tests it before the run, and its effect shows when the address of the app is opened'));
+  assert.ok(lines.includes('): expected off: the app has not been tested with it on; nothing tests it before the run, and its effect shows in the browser'));
+  assert.ok(lines.includes('): expected off: the app has not been tested with it on; nothing tests it before the run, and its effect shows when the address of the app is opened'));
   const principal = await tenantSettingsCheck({ request: answering({ status: 403, json: {} }), servicePrincipal: true, creatingWorkspace: false, skipFuam: true });
   assert.ok(principal.detail.includes('(ServicePrincipalAccessPermissionAPIs)') && !principal.detail.includes('(ServicePrincipalAccessGlobalAPIs)') && !principal.detail.includes('(CreateAppWorkspaces)') && !principal.detail.includes('(DatasetExecuteQueries)'));
 });
