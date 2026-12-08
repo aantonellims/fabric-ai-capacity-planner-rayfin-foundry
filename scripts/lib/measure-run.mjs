@@ -106,7 +106,7 @@ async function execute(options, io) {
       'Fabric gives the definition of an agent to the people who can edit it. Ask one of them, or use --allow-all-models if you know which models the agent uses.',
     );
   } else {
-    warn(`Could not read the models of the agent: ${sources.reason} The models will be learned from its answers, and whether they run on the capacity of the accelerator is not checked beforehand.`);
+    warn(`Could not read the models of the agent: ${sources.reason} They will be learned from its answers, so it is not checked beforehand that the accelerator holds the capacity they run on, nor whether anybody is using them.`);
   }
 
   // The capacities that have to be in the accelerator: the agent's, and those of its models when they are elsewhere.

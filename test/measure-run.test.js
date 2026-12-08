@@ -191,6 +191,7 @@ test('when the models of the agent cannot be read, an allow-list cannot be check
   const open = makeWorld({ definition: 'unreadable' });
   assert.equal((await run(open)).exitCode, 0, warned(open));
   assert.match(warned(open), /Could not read the models of the agent/);
+  assert.match(warned(open), /so it is not checked beforehand that the accelerator holds the capacity they run on, nor whether anybody is using them/, 'what is not checked is said in the same sentence');
   assert.deepEqual(result(open).questions.map((q) => q.daxQueries), [1, 1, 1], 'the DAX queries were found on the model that the answers named');
 });
 
