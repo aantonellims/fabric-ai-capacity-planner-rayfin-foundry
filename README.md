@@ -122,13 +122,13 @@ az login          # the account that has the Azure and Fabric access above; add 
 If you use several Azure accounts on this machine, `az account show` has to be the one that owns your subscription: the preflight below stops, with the one command that fixes it (`az account set --subscription <id>`), when it is not, instead of looking at the wrong tenant.
 
 ```powershell
-node scripts/preflight.mjs  --subscription <subscription-id> --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and where your account can read FUAM_Core_SM
+node scripts/preflight.mjs  --subscription <subscription-id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and says how recent FUAM's data is (without --fuam-workspace it says where your account can read FUAM_Core_SM)
 
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure + Microsoft Foundry + the Skills and the agent
 node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` runs both steps in one command.
+`npm run preflight -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 ends with a check of the deployment ([Check a deployment](docs/deployment.md#check-a-deployment)); a problem it finds is the script's exit code.
 
 - **Step 1** takes `--location`, `--model <gpt-6.1-terra or gpt-6.1-sol>` (both are validated, and the first is the default: [Model and quota](docs/deployment.md#model-and-quota)), `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`; use another name when you deploy again after a removal, [why](docs/deployment.md#remove-everything)).
@@ -152,7 +152,7 @@ One phase at a time, from a clean machine to a working app. Every phase is safe 
 | # | Phase | What happens | Who can do it | Safe to repeat |
 |---|---|---|---|---|
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](#prerequisites)) | You | n/a |
-| 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only and says what to fix, for both steps (notebook: `mode = "check"`) | Anyone who can sign in | yes |
+| 1 | **Check** | `node scripts/preflight.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` reads only and says what to fix, for both steps (notebook: `mode = "check"`) | Anyone who can sign in | yes |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Microsoft Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription | yes |
 | 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`: the Fabric workspace and the Rayfin app, FUAM as its connector, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity | yes |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app | yes |

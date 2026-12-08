@@ -191,12 +191,12 @@ az login          # add --tenant <tenant id> if you have several
 Then, in either shell:
 
 ```powershell
-node scripts/preflight.mjs  --subscription <subscription-id> --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and says where your account can read FUAM_Core_SM
+node scripts/preflight.mjs  --subscription <subscription-id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and says how recent FUAM's data is (without --fuam-workspace it says where your account can read FUAM_Core_SM)
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure, Microsoft Foundry, the Skills and the agent
 node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`) runs both steps in one command.
+`npm run preflight -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`) runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1.
 Add `--what-if` to step 1 to preview the Azure part without creating anything. The commands of this guide and of the README run unchanged in Windows PowerShell 5.1, PowerShell 7, bash and zsh: nothing is chained with `&&`, and a test checks the guides for syntax that only one of those shells reads.
 
@@ -208,7 +208,7 @@ If you do not know where FUAM is, `node scripts/preflight.mjs` says in which wor
 | # | Phase | What happens | Who can do it |
 |---|---|---|---|
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](../README.md#prerequisites)) | You |
-| 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only (notebook: `mode = "check"`) | Anyone who can sign in |
+| 1 | **Check** | `node scripts/preflight.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` reads only (notebook: `mode = "check"`) | Anyone who can sign in |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription |
 | 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`: the workspace, FUAM, `rayfin up`, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app |
