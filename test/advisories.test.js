@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,7 +22,8 @@ const atLeast = (version, minimum) => {
 
 test('the packages of the app that have an advisory resolve to the version that fixes it, and no range of a workspace asks for less', () => {
   const lock = JSON.parse(read('package-lock.json')).packages;
-  const manifests = ['package.json', ...readdirSync(join(root, 'packages')).map((name) => `packages/${name}/package.json`)];
+  const workspaces = readdirSync(join(root, 'packages'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => `packages/${entry.name}/package.json`);
+  const manifests = ['package.json', ...workspaces].filter((file) => existsSync(join(root, file)));
   for (const { name, advisory, version } of FIXED_IN) {
     const copies = Object.entries(lock).filter(([key, entry]) => key.endsWith(`node_modules/${name}`) && !entry.dev);
     assert.ok(copies.length > 0, `package-lock.json has no copy of ${name} that the app ships`);
