@@ -52,7 +52,7 @@ describe('the Method tab, on the readings above 500% of the capacity', () => {
   it('says how the baseline that keeps them is made, and that the choice is the admin’s', () => {
     const method = text();
     expect(method).toContain('spread evenly over the 24 hours of the day it was read in');
-    expect(method).toContain('an hour it never ran gets the spread alone');
+    expect(method).toContain('an hour it never ran in the days you picked gets the spread alone');
     expect(method).toContain('the one that leaves them out is the default');
     expect(method).toContain('say which of the two baselines they use');
   });

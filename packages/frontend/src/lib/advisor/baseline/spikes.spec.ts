@@ -322,6 +322,57 @@ describe('the baseline that keeps the consumption of the spikes', () => {
   });
 });
 
+describe('the baseline that keeps the consumption, when the days did not run the same hours', () => {
+  /** Thursday 8 Jan was paused all day but for the reading after the resume (a big spike), and Tuesday 6 Jan from 02:00 to 07:00. */
+  const PAUSED_SPIKES = [spikeAt(1, 23, 30, 8_000), spikeAt(3, 12, 0, 30_000), spikeAt(8, 6, 30, 15_000), spikeAt(5, 14, 0, 3_000), spikeAt(8, 22, 0, 700)];
+  const hourOf = (point: Timepoint) => Math.floor((point.t - START - dayOf(point) * DAY) / HOUR);
+  const written = (point: Timepoint) => (dayOf(point) === 3 ? isSpike(point) : dayOf(point) === 1 ? hourOf(point) < 2 || hourOf(point) >= 7 : true);
+  const points = withSpikes(base(), PAUSED_SPIKES).filter(written);
+  const reading = readingOf(points);
+  const left = loadProfile(reading, DEFAULT_DAY_CHOICE);
+  const keptProfile = loadProfile(reading, kept());
+
+  /** Independent, from the raw readings: the readings of an hour of a day, whether it ran (at least half of its readings), its load while it ran, and what the day's spikes add per hour. */
+  const inHour = (day: number, hour: number) => points.filter((p) => dayOf(p) === day && hourOf(p) === hour && !isSpike(p));
+  const ran = (day: number, hour: number) => inHour(day, hour).length >= 60;
+  const load = (day: number, hour: number) => mean(inHour(day, hour).map((p) => p.backgroundPct + p.interactivePct));
+  const spread = (day: number) => (points.filter((p) => dayOf(p) === day && isSpike(p)).reduce((sum, p) => sum + cuSeconds(p), 0) / (CUS * 86_400)) * 100;
+  /** What each working day holds at an hour: its own load where it ran, the typical load of the days that ran where it did not, and its spread. */
+  const valuesAt = (hour: number) => {
+    const ranOn = WORKING.filter((day) => ran(day, hour));
+    const typical = ranOn.length > 0 ? mean(ranOn.map((day) => load(day, hour))) : 0;
+    return WORKING.map((day) => (ran(day, hour) ? load(day, hour) : typical) + spread(day));
+  };
+
+  it('leaves the baseline that leaves them out as it was: the average of the days that ran each hour', () => {
+    for (let hour = 0; hour < 24; hour += 1) {
+      expect(left.avg[hour]).toBeCloseTo(mean(WORKING.filter((day) => ran(day, hour)).map((day) => load(day, hour))), 1);
+    }
+    expect(left.pausedHours).toBe(24 + 5);
+  });
+
+  it('gives every day its own spread, whether it ran the hour or not: the average and the busy day of the independent calculation', () => {
+    for (let hour = 0; hour < 24; hour += 1) {
+      expect(keptProfile.avg[hour]).toBeCloseTo(mean(valuesAt(hour)), 1);
+      expect(keptProfile.p95[hour]).toBeCloseTo(p95(valuesAt(hour)), 1);
+    }
+  });
+
+  it('adds what it says it adds, and keeps all of the days’ spikes: the mean of their spreads over all the days picked, not only the days that ran', () => {
+    const everyDay = mean(WORKING.map(spread));
+    const ranDaysOnly = mean(WORKING.filter((day) => day !== 3).map(spread));
+    expect(everyDay - ranDaysOnly).toBeGreaterThan(0.5);
+    expect(keptProfile.spikes!.addedPct).toBeCloseTo(everyDay, 1);
+    expect(mean(keptProfile.avg) - mean(left.avg)).toBeCloseTo(everyDay, 1);
+  });
+
+  it('counts the spike of the day that did not run at all', () => {
+    expect(spread(3)).toBeGreaterThan(0);
+    expect(keptProfile.spikes!.count).toBe(left.spikes!.count);
+    expect(left.spikes!.count).toBe(WORKING.reduce((sum, day) => sum + points.filter((p) => dayOf(p) === day && isSpike(p)).length, 0));
+  });
+});
+
 describe('a reading whose spikes are most of its consumption', () => {
   /** A capacity paused every night: each day's background work is settled in one reading, 40,000% of a timepoint, and the day's own readings are light. */
   const reading = () =>

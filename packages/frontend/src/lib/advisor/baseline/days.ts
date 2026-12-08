@@ -278,9 +278,11 @@ export function readingSpikes(baseline: CapacityBaseline): SpikeReport | null {
  * `choice.spikes` set to 'kept', the consumption of each day's readings is spread evenly over the 24 hours of that
  * day (Microsoft smooths background use over 24 hours, and does not say in which hour a paused capacity's consumption was
  * used, so an even spread is the assumption; the day it was read in is used so that every spike lands inside the days that
- * were read, whichever day the work behind it was done on) and added to every hour the capacity ran that day. An hour it
- * never ran in any of the days gets the spread alone, so the baseline holds all of the days' consumption. The busy day is
- * then taken over the days with their spikes in them.
+ * were read, whichever day the work behind it was done on) and added to every hour of that day. Where the capacity did
+ * not run an hour of a day, that day has the typical load of the days that did, and its own spread; an hour it never ran
+ * in any of the days gets the spread alone. So the baseline holds all of the days' consumption, and what it adds to an
+ * average hour (`SpikeReport.addedPct`) is exactly the mean of the days' spreads. The busy day is then taken over the
+ * days with their spikes in them.
  */
 export function loadProfile(baseline: CapacityBaseline, choice: DayChoice): LoadProfile {
   const days = readDays(baseline);
@@ -296,34 +298,29 @@ export function loadProfile(baseline: CapacityBaseline, choice: DayChoice): Load
 
   const recorded = baseline.hourlyCells?.spikes !== undefined;
   const mode: SpikeMode = choice.spikes === 'kept' ? 'kept' : 'left-out';
-  const spikes = recorded
-    ? spikeReport(mode, sum(picked.map((day) => sum(day.spikeCount))), sum(picked.map((day) => sum(day.spikes))), sum(picked.map((day) => sum(day.hours))), picked.length * HOURS_PER_DAY)
-    : null;
+  const spiked = sum(picked.map((day) => sum(day.spikes)));
+  const spikes = recorded ? spikeReport(mode, sum(picked.map((day) => sum(day.spikeCount))), spiked, sum(picked.map((day) => sum(day.hours))), picked.length * HOURS_PER_DAY) : null;
+  /** The baseline that keeps the consumption of the spikes: chosen, and with some to keep. */
+  const keeps = recorded && mode === 'kept' && spiked > 0;
   /** What a day's spikes add to each of its hours, in points: 0 unless the baseline keeps them. */
-  const added = (day: ReadDay) => (recorded && mode === 'kept' ? sum(day.spikes) / HOURS_PER_DAY : 0);
+  const added = (day: ReadDay) => (keeps ? sum(day.spikes) / HOURS_PER_DAY : 0);
+  /** What the spikes add to an hour of the average day: the mean over all the days picked, whether the capacity ran that hour on each of them or not. */
+  const spread = mean(picked.map(added));
 
   const shareOf = (use: (day: ReadDay, hour: number) => boolean): number[] | null => {
     if (!hasBackground) return null;
     let totalBackground = 0;
     let total = 0;
     const perHour = Array.from({ length: HOURS_PER_DAY }, (_, hour) => {
-      let bg = 0;
-      let all = 0;
       const used = picked.filter((day) => use(day, hour));
-      for (const day of used) {
-        bg += day.background[hour] + added(day);
-        all += day.hours[hour] + added(day);
-      }
-      if (used.length === 0) {
-        // An hour the capacity never ran in these days holds the spread of their spikes alone, which is all background use.
-        for (const day of picked) {
-          bg += added(day);
-          all += added(day);
-        }
-      }
-      totalBackground += bg;
-      total += all;
-      return { bg, all };
+      const loadBackground = sum(used.map((day) => day.background[hour]));
+      const load = sum(used.map((day) => day.hours[hour]));
+      totalBackground += loadBackground;
+      total += load;
+      // The load of the days that ran the hour, and the spread of the spikes, which is all background use: an hour the
+      // capacity never ran in these days holds the spread alone.
+      const n = Math.max(used.length, 1);
+      return { bg: loadBackground / n + spread, all: load / n + spread };
     });
     const overall = total > 0 ? totalBackground / total : DEFAULT_BACKGROUND_SHARE_PCT / 100;
     return perHour.map(({ bg, all }) => round(Math.min(Math.max(all > 0 ? bg / all : overall, 0), 1) * 100, 1));
@@ -337,8 +334,10 @@ export function loadProfile(baseline: CapacityBaseline, choice: DayChoice): Load
   const ran = (hour: number) => picked.filter((day) => day.seen[hour]);
   const perHour = (hour: number) => {
     const running = ran(hour);
-    if (running.length > 0) return running.map((day) => day.running[hour] + added(day));
-    return mode === 'kept' ? picked.map(added) : [];
+    if (!keeps) return running.map((day) => day.running[hour]);
+    // Every day has its own spread. Where the capacity did not run an hour of a day, the day has the typical load of the days that did.
+    const typical = running.length > 0 ? mean(running.map((day) => day.running[hour])) : 0;
+    return picked.map((day) => (day.seen[hour] ? day.running[hour] : typical) + added(day));
   };
   const hoursOfDays = picked.length * HOURS_PER_DAY;
   const counted = sum(Array.from({ length: HOURS_PER_DAY }, (_, hour) => ran(hour).length));

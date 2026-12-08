@@ -50,7 +50,8 @@ describe('the explanation of the choice of baseline', () => {
     expect(how).toContain('spread evenly over the 24 hours of the day it was read in');
     expect(how).toContain('2,880 timepoints');
     expect(how).toContain('as a share of F8');
-    expect(how).toContain('an hour it did not run in any of these days gets the spread alone');
+    expect(how).toContain('An hour the capacity did not run on a day takes the typical load of the days that ran it');
+    expect(how).toContain('an hour it never ran in any of these days gets the spread alone');
     expect(how).toContain('about +14.3 points on an average hour');
   });
 
