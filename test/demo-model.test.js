@@ -82,7 +82,7 @@ test('--with-rls goes with --workspace and --no-refresh, and is refused with --d
   assert.throws(() => parseDeployArgs([WORKSPACE, '--with-rls']), /Unexpected argument/);
 });
 
-test('--rls-member is refused as an option the script does not know, with the usage, because Fabric does not keep a member that is sent in the definition', () => {
+test('--rls-member is refused as an option the script does not know, with the usage: a member sent in the definition was not kept, so the members are added on the Security page', () => {
   for (const argv of [
     ['--workspace', WORKSPACE, '--with-rls', '--rls-member', 'user@contoso.com'],
     ['--workspace', WORKSPACE, '--rls-member', 'user@contoso.com'],
@@ -122,8 +122,8 @@ test('a deployment with no --with-rls says nothing more than it did, and one wit
   assert.match(notes, /Single region/);
   assert.match(notes, /Viewer/);
   assert.match(notes, /no members until you add them on the model's Security page/);
-  assert.match(notes, /A run with --with-rls keeps the members you added there/);
-  assert.match(notes, /a run without it removes the role and its members/);
+  assert.match(notes, /A deployment with --with-rls keeps the members you added there/);
+  assert.match(notes, /a deployment without it removes the role and its members/);
   assert.doesNotMatch(notes, /rls-member/);
 });
 

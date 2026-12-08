@@ -2,8 +2,8 @@
 // Usage: node demo-model/deploy.mjs --workspace <id> [--no-refresh] [--with-rls]
 //        node demo-model/deploy.mjs --workspace <id> --refresh-only
 //        node demo-model/deploy.mjs --workspace <id> --delete
-// --with-rls adds the optional row-level security role (optional/roles/) to the definition. A run without it sends the definition without the role, which takes out the role and its members.
-// Members are added on the model's Security page: Fabric does not keep a member that is sent in a definition.
+// --with-rls adds the optional row-level security role (optional/roles/) to the definition. A deployment without it sends the definition without the role, which takes out the role and its members.
+// The role gets no members from here: on the one model where it was tried, a member sent in the definition was not kept. Members are added on the model's Security page.
 // Needs `az login` (tokens come from the az CLI and are never printed). Safe to re-run: an existing model is updated in place.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -22,7 +22,7 @@ const ROLE_FILE = `optional/roles/${ROLE}.tmdl`;
 const ROLE_PART = `definition/roles/${ROLE}.tmdl`;
 const quoted = (name) => `'${name.replace(/'/g, "''")}'`;
 
-// Every argument is an option of the script or the value of one: a mistyped option (a single dash, a dash that a word processor made, a word alone) is refused, because a run
+// Every argument is an option of the script or the value of one: a mistyped option (a single dash, a dash that a word processor made, a word alone) is refused, because a deployment
 // without --with-rls sends the definition without the role and so takes the role out of the model.
 export function parseDeployArgs(argv) {
   const options = { workspace: undefined, delete: false, refreshOnly: false, noRefresh: false, withRls: false };
@@ -55,7 +55,7 @@ export function rlsNotes({ withRls = false } = {}) {
   if (!withRls) return [];
   return [
     `Row-level security: the model has the role "${ROLE}". People who have only Viewer, Read or Build access and are in no role cannot read the model's data; workspace Admin, Member and Contributor, and the model owner, are not subject to it.`,
-    `The role has no members until you add them on the model's Security page (in the workspace, the "..." menu of the model, then Security). A run with --with-rls keeps the members you added there; a run without it removes the role and its members.`,
+    `The role has no members until you add them on the model's Security page (in the workspace, the "..." menu of the model, then Security). A deployment with --with-rls keeps the members you added there; a deployment without it removes the role and its members.`,
   ];
 }
 
