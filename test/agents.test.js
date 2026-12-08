@@ -49,6 +49,10 @@ test('the options of the agent script are checked, and --azd-path is the older -
   assert.throws(() => parseAgentArgs(['--nope']), /Unknown option: --nope/);
   assert.throws(() => parseAgentArgs(['--environment']), /Missing value for --environment/);
   assert.throws(() => parseAgentArgs(['--environment', 'Bad Name']), /Invalid deployment environment name/);
+  // What reaches a command is checked here as it is by the deployment scripts: a path a shell could read as more than text is refused, a plain one with spaces is not.
+  for (const hostile of ['C:\\x\\azd.exe" & calc', 'a|b', '%PATH%\\azd', 'a\nb']) assert.throws(() => parseAgentArgs(['--azd-path', hostile]), /--azd-path/, JSON.stringify(hostile));
+  assert.throws(() => parseAgentArgs(['--azd', 'a;b']), /--azd-path/);
+  assert.equal(parseAgentArgs(['--azd-path', 'C:\\Program Files\\Azure Dev CLI\\azd.exe']).azd, 'C:\\Program Files\\Azure Dev CLI\\azd.exe');
 });
 
 // ---------- the Skills ----------

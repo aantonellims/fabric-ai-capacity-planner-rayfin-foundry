@@ -4,7 +4,9 @@
 // It accepts the options of scripts/deploy.mjs (see its --help), which cover both steps (scripts/provision.mjs and scripts/deploy-rayfin.mjs), and only reads: it never creates or changes a resource.
 import fs from 'node:fs';
 import path from 'node:path';
-import { azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
+import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
+import { capacityEventsProblems } from './lib/capacity-events.mjs';
+import { shapeProblems } from './lib/validate.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
@@ -324,11 +326,15 @@ export async function runPreflight(options, deps = {}) {
     if (options.foundryName) {
       await attempt('foundry-name', 'Foundry name', async () => {
         if (deps.state?.azure?.accountName === options.foundryName) return check('foundry-name', 'Foundry name', 'ok', `${options.foundryName} is this environment's own account`);
-        const answered = run('az', ['rest', '--method', 'post', '--url',
-          `https://management.azure.com/subscriptions/${options.subscription}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
-          '--headers', 'Content-Type=application/json', '--body', JSON.stringify({ subdomainName: options.foundryName, type: 'Microsoft.CognitiveServices/accounts' }), '-o', 'json']);
-        if (answered.status !== 0) return check('foundry-name', 'Foundry name', 'warn', `could not ask Azure whether ${options.foundryName} is free`, 'Azure refuses a name that is taken when it creates the account.');
-        const answer = JSON.parse(answered.stdout || '{}');
+        let answered;
+        try {
+          answered = await (deps.arm ?? arm)('POST', `https://management.azure.com/subscriptions/${options.subscription}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
+            { subdomainName: options.foundryName, type: 'Microsoft.CognitiveServices/accounts' });
+        } catch {
+          answered = undefined;
+        }
+        if (answered?.status !== 200) return check('foundry-name', 'Foundry name', 'warn', `could not ask Azure whether ${options.foundryName} is free`, 'Azure refuses a name that is taken when it creates the account.');
+        const answer = answered.json ?? {};
         if (answer.isSubdomainAvailable === true) return check('foundry-name', 'Foundry name', 'ok', `${options.foundryName} is free`);
         // Taken, but perhaps by this deployment's own account: a rerun, a run from another machine, or one whose state was not saved. It is then in the group the deployment uses.
         const groupName = options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`;
@@ -446,6 +452,12 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM.');
+    return;
+  }
+  const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
+  if (problems.length) {
+    console.error(problems.join('\n'));
+    process.exitCode = 1;
     return;
   }
   const result = await runPreflight(options);

@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
+import { ACCEPTED } from '../scripts/lib/validate.mjs';
 import { helpText } from '../scripts/deploy.mjs';
 import { SOURCE } from '../scripts/build-deploy-notebook.mjs';
 
@@ -87,6 +88,14 @@ test('every option that a deployment script accepts is described in the deployme
   const parameters = [...parametersCell.matchAll(/^([a-z_]+) = /gm)].map((match) => match[1]);
   assert.ok(parameters.length > 20, `read only ${parameters.length} parameters`);
   assert.deepEqual(parameters.filter((name) => !notebookGuide.includes(`\`${name}\``)), [], 'parameters that docs/deploy-from-notebook.md does not describe');
+});
+
+test('the guide lists, for every option, what it accepts, in the words the scripts use, and says what reaches a shell', () => {
+  const guide = read('docs/deployment.md');
+  const rows = new Map([...guide.matchAll(/^\| `(--[a-z-]+)` \| (.+) \|$/gm)].map(([, flag, text]) => [flag, text.replace(/`/g, '')]));
+  for (const { flag, accepts } of ACCEPTED) assert.equal(rows.get(flag), accepts, `${flag}: the row of "What each option accepts" says what the scripts check`);
+  assert.match(guide, /\*\*What reaches a shell\.\*\*/);
+  assert.match(guide, /refuse any argument for those two that holds a double quote/);
 });
 
 test('the README, the guides and the notebook say the same defaults as the scripts: the model, its quota, the environment, the region and the workspace', () => {

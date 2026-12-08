@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { activeTenant, az, azJson, azTsv, azureToken, ensureTenant, exec, explainFailure, fabric, GUID, isMain, loadState, log, recordedEnvironments, root, saveState, step } from './lib/cli.mjs';
-import { nameProblems } from './lib/names.mjs';
+import { shapeProblems } from './lib/validate.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from './lib/model.mjs';
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
@@ -163,7 +163,7 @@ export function parseArgs(argv, phase = 'all') {
 
 // What is wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM.
 export function optionProblems(options, phase = 'all') {
-  const problems = [...nameProblems(options), ...capacityEventsProblems(options)];
+  const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) problems.push('--environment must be 3-20 lowercase letters or digits.');
   if (options.capacityId && options.capacityName) problems.push('Give --capacity-id or --capacity-name, not both.');
   const given = (value) => String(value ?? '').trim() !== '';

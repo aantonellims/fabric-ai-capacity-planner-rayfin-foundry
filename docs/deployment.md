@@ -130,6 +130,41 @@ Every option is checked before anything is created; a wrong value or a combinati
 
 `node scripts/deploy.mjs --help`, `node scripts/provision.mjs --help` and `node scripts/deploy-rayfin.mjs --help` print the options of each script.
 
+### What each option accepts
+
+A value is checked when the options are read, before anything is called, and a value that does not fit stops the script with one sentence for it. What the scripts accept:
+
+| Option | Accepts |
+|---|---|
+| `--subscription` | The id of the Azure subscription, a GUID (az account list -o table shows it); a subscription name is not accepted |
+| `--environment` | 3 to 20 lowercase letters or digits |
+| `--location` | An Azure region name: 2 to 40 lowercase letters or digits, such as swedencentral or eastus2 |
+| `--model` | The name of a model that the scripts list, letters, digits, . _ and - (at most 64) |
+| `--model-version` | Letters, digits, . _ and - (at most 32), such as 2026-10-26 |
+| `--model-capacity` | A whole number greater than 0 (thousand tokens per minute), at most 6 digits |
+| `--model-deployment` | 2 to 64 letters, digits, periods, hyphens and underscores, starting with a letter or digit |
+| `--resource-group` | Up to 90 letters, digits, hyphens, underscores, periods and parentheses, not ending with a period |
+| `--foundry-name` | 2 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit |
+| `--foundry-project` | 2 to 64 letters, digits, hyphens and underscores, starting with a letter or digit |
+| `--service-principal` | Up to 120 letters, digits, spaces, . _ and -, starting with a letter or digit |
+| `--azd-path` | A path of at most 260 characters that holds no double quote, ampersand, pipe, angle bracket, caret, percent sign, exclamation mark, semicolon, backtick or control character |
+| `--capacity-id` | A GUID |
+| `--workspace-id` | A GUID |
+| `--capacity-metrics-workspace-id` | A GUID |
+| `--capacity-metrics-model-id` | A GUID |
+| `--allowed-models` | Up to 100 semantic model ids (GUIDs), separated by commas |
+| `--capacity-name` | A name of at most 256 characters on one line: it goes to the Fabric API as text |
+| `--workspace-name` | A name of at most 256 characters on one line: it goes to the Fabric API as text |
+| `--fuam-workspace` | A name of at most 256 characters on one line, or a GUID |
+| `--fuam-model` | A name of at most 256 characters on one line, or a GUID |
+| `--item-name` | 1 to 64 letters, digits, . _ and -, starting with a letter or digit |
+| `--foundry-endpoint` | `https://<account>.services.ai.azure.com/api/projects/<project>` |
+| `--capacity-events-uri` | `https://<name>.<zone>.kusto.fabric.microsoft.com`, nothing after it |
+| `--capacity-events-database` | Up to 128 letters, digits, spaces, . _ and - |
+
+**What reaches a shell.** On Windows the Azure CLI and npm are batch files, which only `cmd.exe` can run, and `cmd.exe` reads a line for more than text (`&`, `|`, `<`, `>`, `^`, quotes, and `%`, which it expands even inside quotes). The scripts therefore start nothing through a shell except `az` and `npm` (Node.js, azd and Git are started directly, and so is everything on Linux and macOS, where no shell is used at all),
+and they refuse any argument for those two that holds a double quote, `&`, `|`, `<`, `>`, `^`, `%`, `!`, `;`, a backtick or a control character (a line break included) before anything is started, whichever option or recorded file it came from. Spaces and parentheses are fine: they are quoted. A name that only goes to the Fabric API as text (a workspace or capacity name) may hold punctuation, such as `R&D (prod)`, but not a line break.
+
 ### Choosing names and the capacity
 
 Everything is named from `--environment` unless you say otherwise. A name you choose on the first run is **kept on every later run**, and another name for the same environment is refused, because it would build a second set of resources beside the first.

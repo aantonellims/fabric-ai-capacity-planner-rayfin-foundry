@@ -220,15 +220,25 @@ test('a resource group and a Foundry name that were chosen are checked, and only
   const mine = { tags: { workload: 'ai-capacity-planner', environment: 'cuplanner' } };
   const foreign = { tags: { workload: 'something' } };
   const group = (answer) => [/^az group show/, answer];
-  const free = [/^az rest/, ok({ isSubdomainAvailable: true })];
+  const free = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: true } }) };
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(mine)), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(foreign)), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 3, stderr: 'ResourceGroupNotFound' }), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 1, stderr: 'AuthorizationFailed' }), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight([])).group, undefined, 'the default group is made from the environment: nothing is looked up');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [free, ...baseTable()] }))['foundry-name'], 'ok');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, ok({ isSubdomainAvailable: false, reason: 'AlreadyExists' })], [/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], free))['foundry-name'], 'ok');
+  const taken = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: false, reason: 'AlreadyExists' } }) };
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { ...taken, table: [[/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => ({ status: 403, json: {} }) }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => { throw new Error('no network'); } }))['foundry-name'], 'warn');
+
+  // The name is asked about with a request of its own (the body is JSON text, not an argument of az: a shell would have read it), and never through az rest.
+  const sent = [];
+  await preflight(['--foundry-name', 'aif-x'], { arm: async (method, url, body) => { sent.push({ method, url, body }); return { status: 200, json: { isSubdomainAvailable: true } }; }, run: routed([[/^az rest/, () => { throw new Error('az rest must not be used'); }], ...baseTable()]) });
+  assert.deepEqual(sent, [{
+    method: 'POST', url: `https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
+    body: { subdomainName: 'aif-x', type: 'Microsoft.CognitiveServices/accounts' },
+  }]);
 });
 
 test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { ensureTenant, isMain, root } from './lib/cli.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
 import { harnessAdvice } from './lib/model.mjs';
+import { valueProblems } from './lib/validate.mjs';
 
 export const agentDir = path.join(root, 'agent');
 // The azd project this script renders and deploys from. It is made here and not committed (agent/.gitignore): agent/azure.yaml is the project for working on the agent itself.
@@ -23,6 +24,7 @@ export function parseAgentArgs(args, defaults = {}) {
   const options = { environment: 'cuplanner', azd: process.env.AZD_EXECUTABLE || 'azd', ...defaults };
   const values = new Set(['environment', 'azd', 'azd-path']);
   const flags = new Set(['render-only', 'skip-skills', 'republish', 'help']);
+  let typedAzd;
   for (let i = 0; i < args.length; i++) {
     const key = args[i].slice(2);
     if (!args[i].startsWith('--') || (!values.has(key) && !flags.has(key))) throw new Error(`Unknown option: ${args[i]}`);
@@ -32,10 +34,14 @@ export function parseAgentArgs(args, defaults = {}) {
       const value = args[++i];
       if (!value || value.startsWith('--')) throw new Error(`Missing value for --${key}`);
       options[name] = value;
+      if (key === 'azd' || key === 'azd-path') typedAzd = value;
     }
   }
   // --azd-path is the name the deployment scripts give this option; --azd is the older one.
   if (options.azdPath !== undefined) options.azd = options.azdPath;
+  // What was typed is checked like the same option of the deployment scripts; the environment variable is the person's own setting.
+  const problems = valueProblems({ azdPath: typedAzd });
+  if (problems.length) throw new Error(problems.join('\n'));
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) throw new Error('Invalid deployment environment name.');
   return options;
 }

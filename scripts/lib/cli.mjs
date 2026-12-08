@@ -2,7 +2,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GUID, assertShellSafe, usesShell } from './validate.mjs';
 
+export { GUID };
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 // Whether this module is the script that Node was started with. Node resolves symbolic links in import.meta.url but not in process.argv[1], so comparing
@@ -18,8 +20,9 @@ export function isMain(moduleUrl, entry = process.argv[1]) {
   }
 }
 
-// Parentheses must be quoted too: az.cmd expands %* inside an IF (...) block, where an unquoted ")" ends the block early.
-const quote = (value) => (/[\s"&|<>^()]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value);
+// For the command line of a batch shim (see validate.mjs: nothing that cmd.exe reads as more than text gets this far). Parentheses must be quoted too: az.cmd expands %* inside an
+// IF (...) block, where an unquoted ")" ends the block early. An empty argument is kept as "".
+const quote = (value) => (value === '' || /[\s()]/.test(value) ? `"${value}"` : value);
 
 // A failure is shown to a person and may be pasted into a report: a token or a password that a tool printed with its error never gets that far.
 const SECRET_PATTERNS = [
@@ -51,11 +54,14 @@ export function failureDetail({ stdout, stderr } = {}) {
   return hideSecrets(fromStderr.length ? fromStderr.join('\n') : (jsonFailure(stdout) ?? linesOf(stdout).slice(-12).map((line) => hideSecrets(line).slice(0, 300)).join('\n')));
 }
 
-export function exec(command, args, { cwd = root, input, env, capture = true, allowFailure = false } = {}) {
-  const windows = process.platform === 'win32';
-  // On Windows the line goes through cmd.exe, so the command itself needs quoting too: the default Node.js folder, "C:\Program Files\nodejs", has a space.
-  const result = spawnSync(windows ? [command, ...args].map(quote).join(' ') : command, windows ? [] : args, {
-    cwd, input, env: { ...process.env, ...env }, encoding: 'utf8', shell: windows,
+// Runs a program and waits for it. Only the batch shims of Windows (az.cmd, npm.cmd, see usesShell) go through cmd.exe, as one command line whose every part has been checked and
+// quoted (the command too: a path can have a space); everything else, node.exe included, is started directly and gets its arguments exactly as they are, so nothing in them can be
+// read as a command. `platform` and `spawn` are for the tests.
+export function exec(command, args, { cwd = root, input, env, capture = true, allowFailure = false, platform = process.platform, spawn = spawnSync } = {}) {
+  const viaShell = usesShell(command, platform);
+  if (viaShell) assertShellSafe([command, ...args]);
+  const result = spawn(viaShell ? [command, ...args].map(quote).join(' ') : command, viaShell ? [] : args, {
+    cwd, input, env: { ...process.env, ...env }, encoding: 'utf8', shell: viaShell,
     stdio: [input === undefined ? 'inherit' : 'pipe', capture ? 'pipe' : 'inherit', capture ? 'pipe' : 'inherit'],
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -133,7 +139,17 @@ export function explainFailure(error, check) {
   }
   throw error;
 }
-export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---------- Azure Resource Manager REST ----------
+// One call to management.azure.com with a token of the signed-in account. The body is the text of the request: it never goes through a command line (so no shell reads it).
+export async function arm(method, url, body, { token = azureToken('https://management.azure.com/'), timeoutMs = 60_000, request = fetch } = {}) {
+  const response = await request(url, {
+    method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await response.text();
+  let json; try { json = JSON.parse(text); } catch { json = text; }
+  return { status: response.status, json };
+}
 
 // ---------- Fabric REST ----------
 // Reads and deletes are repeated when the network drops or Fabric asks to wait (429, 503, 504); a request that creates something is not,
