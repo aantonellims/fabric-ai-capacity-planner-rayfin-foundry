@@ -348,6 +348,58 @@ test('the scripts that the self-test starts all start', withPython, () => {
   }
 });
 
+test('removing a deployment is one call that runs the teardown script and returns nothing, so that its cell shows no value (D-020)', withPython, () => {
+  const outcome = inNotebook(`
+from types import SimpleNamespace
+calls = []
+def fake_run(command, label, cwd=None, **kwargs):
+    calls.append({"command": command, "label": label, "cwd": str(cwd)})
+    return SimpleNamespace(code=0, lines=["Deleted"], stopped=False)
+run = fake_run
+REPO_DIR = "/the/project"
+result = {"returned": [remove_deployment("cuplanner"), remove_deployment("team", delete_workspace=True)], "calls": calls}
+`);
+  assert.deepEqual(outcome.returned, [null, null], 'nothing is returned, so a cell that ends with the call has nothing to echo');
+  assert.deepEqual(outcome.calls[0], { command: ['node', 'scripts/teardown.mjs', '--environment', 'cuplanner', '--yes'], label: 'teardown', cwd: '/the/project' });
+  assert.deepEqual(outcome.calls[1].command.slice(-2), ['--yes', '--delete-workspace']);
+  assert.deepEqual(parseTeardownArgs(outcome.calls[1].command.slice(2)), { environment: 'team', yes: true, deleteWorkspace: true }, 'the command is one that teardown accepts');
+});
+
+test('the self-test ends the way its verdict says: a problem raises an error, a pass ends the cell normally (no failed cell in Run all), and only a pipeline is given the report as an exit value (D-020)', withPython, () => {
+  const outcome = inNotebook(`
+from types import SimpleNamespace
+p = {"mode": "selftest"}
+def finishing(results, utils):
+    RESULTS.clear()
+    RESULTS.extend(results)
+    globals()["notebookutils"] = utils
+    exits = []
+    if utils is not None:
+        utils.notebook = SimpleNamespace(exit=lambda value: exits.append(value))
+    try:
+        finish_selftest(p)
+        return {"raised": None, "exits": exits}
+    except RuntimeError as error:
+        return {"raised": str(error).split("\\n")[0], "exits": exits}
+good = [{"step": "scripts", "ok": True, "detail": "all start", "seconds": 1.0}]
+bad = good + [{"step": "device-code", "ok": False, "detail": "no code", "seconds": 2.0}]
+def utils_of(for_pipeline):
+    return SimpleNamespace(runtime=SimpleNamespace(context={"isForPipeline": for_pipeline}))
+result = {"pass_interactive": finishing(good, utils_of(False)), "pass_pipeline": finishing(good, utils_of(True)), "pass_unknown": finishing(good, SimpleNamespace()), "pass_outside": finishing(good, None),
+          "fail_interactive": finishing(bad, utils_of(False)), "fail_pipeline": finishing(bad, utils_of(True))}
+`);
+  for (const where of ['pass_interactive', 'pass_unknown', 'pass_outside']) assert.deepEqual(outcome[where], { raised: null, exits: [] }, `${where}: the cell ends normally and nothing is exited`);
+  assert.equal(outcome.pass_pipeline.raised, null);
+  assert.equal(outcome.pass_pipeline.exits.length, 1, 'a pipeline reads the report as the exit value');
+  assert.match(outcome.pass_pipeline.exits[0], /^SELFTEST PASSED after \d+ s\n/);
+  for (const where of ['fail_interactive', 'fail_pipeline']) {
+    assert.match(outcome[where].raised, /^SELFTEST FOUND 1 PROBLEM\(S\) after \d+ s$/, `${where}: a problem is an error, so a job fails`);
+    assert.deepEqual(outcome[where].exits, [], 'and nothing is exited');
+  }
+  const cells = codeCells.join('\n');
+  assert.match(cells, /if p\["mode"\] == "selftest":\n {4}say\("The self-test is over/, 'the cells after the self-test do nothing in that mode: no deployment summary is printed for it');
+});
+
 test('the helpers that cannot be tried without Fabric do what they should: versions, the Node.js archive, Key Vault addresses, secrets in output', withPython, () => {
   const shasums = [`${'a'.repeat(64)}  node-v24.11.1-darwin-arm64.tar.gz`, `${'b'.repeat(64)}  node-v24.11.1-linux-arm64.tar.gz`, `${'c'.repeat(64)}  node-v24.11.1-linux-x64.tar.gz`, `${'d'.repeat(64)}  node-v24.11.1-linux-x64.tar.xz`, ''].join('\n');
   const outcome = inNotebook(`
@@ -445,6 +497,8 @@ result = {"check": lines("check", {}), "update": lines("update-agents", {}), "de
   assert.match(deployed, /What the deployment script reported at its end:\nDone\. Open the app in Fabric:/);
   assert.doesNotMatch(deployed, /noise/, 'only what follows the closing line of the script is repeated');
   assert.match(deployed, /node scripts\/teardown\.mjs --environment cuplanner --yes/);
+  assert.match(deployed, /\n {2}remove_deployment\("cuplanner"\)\n/, 'the removal is one call that shows no value (the old snippet ended with run(), whose namespace a cell echoes)');
+  assert.doesNotMatch(deployed, /run\(\[/);
   assert.ok(deployed.includes(PAUSED_CAPACITY), 'the summary says what a "Getting started" page with no Live URL means, in the words of the scripts (D-012)');
   assert.doesNotMatch(outcome.check.join('\n'), /Getting started/, 'a check created nothing, so there is no link to say it about');
   assert.match(outcome.skipped.join('\n'), /FUAM: {17}not connected \(skip_fuam\)/);

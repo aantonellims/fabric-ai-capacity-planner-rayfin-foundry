@@ -42,7 +42,7 @@
 # | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank; and a look-up of every id of `allowed_model_ids`) and a preview of the Azure part (`--what-if`). It needs `allowed_model_ids` or `allow_all_models = True`. | no |
 # | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`, and while neither `allowed_model_ids` nor `allow_all_models = True` is set. | yes |
 # | `update-agents` | Only the Foundry Skills and agent (`scripts/deploy-agents.mjs`). It needs the state of a deployment made in this session. | yes |
-# | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report and ends the run with it when everything passes, or with an error when something does not. | no |
+# | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report: the run ends normally when everything passes, and with an error (so a job fails) when something does not. | no |
 #
 # **What you need**
 #
@@ -1019,6 +1019,13 @@ def teardown_command(environment):
     return f"node scripts/teardown.mjs --environment {environment} --yes"
 
 
+def remove_deployment(environment, delete_workspace=False):
+    """Removes what the deployment of this environment created, with the teardown script, in the session that made it. It is for you to call in a new cell: the notebook never calls it.
+    It prints what the script prints and returns nothing, so that the cell shows no value (a cell that ends with the result of run() shows its namespace)."""
+    command = ["node", "scripts/teardown.mjs", "--environment", environment, "--yes"] + (["--delete-workspace"] if delete_workspace else [])
+    run(command, "teardown", cwd=REPO_DIR)
+
+
 BUILD_INFO_COMMIT = re.compile(r"""\bcommit\s*:\s*(['"`])([^'"`\r\n]*)\1""")
 # A capacity that is paused makes the app unreachable, and the portal then says nothing about it (QA D-012). The same sentence as scripts/deploy.mjs (a test keeps them equal).
 PAUSED_CAPACITY = ('If the link opens a "Getting started" page with no Live URL (the Open button is greyed), the Fabric capacity is paused: resume it in the Azure portal, '
@@ -1088,9 +1095,9 @@ def summary_lines(p, facts, deploy_output, build=None):
         "  It may hold the client secret of the Capacity Events reader, is not printed anywhere, and lives only in this session: it is gone when the session ends.",
         "",
         "To update: run this notebook again with mode = \"deploy\" and the same parameters (in this session, mode = \"update-agents\" updates only the agent).",
-        "To remove everything this deployment created (not run by this notebook), in this same session run the command below in a new cell with",
-        "  run([\"node\", \"scripts/teardown.mjs\", \"--environment\", \"" + environment + "\", \"--yes\"], \"teardown\", cwd=REPO_DIR)",
-        f"which is the command {teardown_command(environment)} in the project folder. Add --delete-workspace to delete the workspace it created too.",
+        "To remove everything this deployment created (not run by this notebook), in this same session run this in a new cell:",
+        "  remove_deployment(\"" + environment + "\")",
+        f"which runs the command {teardown_command(environment)} in the project folder. Add delete_workspace=True to delete the workspace it created too.",
     ]
     return lines
 
@@ -1107,16 +1114,25 @@ def selftest_report(p):
     return "\n".join(lines)
 
 
+def run_is_for_pipeline(utils):
+    """Whether a pipeline started this run, which can read the exit value of a notebook. False when that cannot be told."""
+    try:
+        return bool(utils.runtime.context.get("isForPipeline"))
+    except Exception:
+        return False
+
+
 def finish_selftest(p):
-    """Ends the self-test with its report, shown in the output. The way it ends is the verdict, because that is what a job can be asked for: a self-test
-    that found a problem raises an error with the report as its message, so the job fails; one that passed inside Fabric ends with the report as the exit
-    value of the run (notebookutils.notebook.exit), so the job completes; outside Fabric a pass also raises, since there is no run to end."""
+    """Ends the self-test with its report, shown in the output. The way it ends is the verdict for a job: a self-test that found a problem raises an error with the report as its
+    message, so the job fails. One that passed ends the cell normally, so that "Run all" shows no failed cell; only a pipeline is given the report as the exit value of the
+    notebook (notebookutils.notebook.exit), because that call stops the run with an exception, which the interactive view shows as a failed cell (QA D-020: "1 cell run failed")."""
     report = selftest_report(p)
     say("\n" + report)
+    if any(not result["ok"] for result in RESULTS):
+        raise RuntimeError(report)
     utils = notebook_utils()
-    if utils is not None and all(result["ok"] for result in RESULTS):
+    if utils is not None and run_is_for_pipeline(utils):
         utils.notebook.exit(report)
-    raise RuntimeError(report)
 
 
 # %% [markdown]
@@ -1162,9 +1178,9 @@ attempt(p, "azd", ensure_azd)
 # ## Self-test (`mode = "selftest"`)
 #
 # Without a sign-in: starts every script of the project with `--help`, starts a device-code sign-in only to see that a code is issued, and then shows the
-# report: the runtime, the versions and the seconds each step took. The way the run ends is the verdict: a self-test that passes ends the run with the
-# report as its exit value, so a job that runs this notebook completes; one that found a problem ends with an error whose message is the report, so the
-# job fails. In every other mode this cell does nothing.
+# report: the runtime, the versions and the seconds each step took. The way the run ends is the verdict: a self-test that found a problem ends with an
+# error whose message is the report, so a job that runs this notebook fails; one that passed ends normally (a pipeline is given the report as the exit
+# value of the notebook). In every other mode this cell does nothing.
 
 # %%
 if p["mode"] == "selftest":
@@ -1209,6 +1225,9 @@ elif p["mode"] == "update-agents":
 # ## 6. Summary
 
 # %%
-heading("Summary")
-for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output, build=build_info_line(read_build_info(REPO_DIR))):
-    say(line)
+if p["mode"] == "selftest":
+    say("The self-test is over (its report is above): nothing was deployed.")
+else:
+    heading("Summary")
+    for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output, build=build_info_line(read_build_info(REPO_DIR))):
+        say(line)
