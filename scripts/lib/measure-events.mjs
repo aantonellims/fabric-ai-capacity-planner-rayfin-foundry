@@ -57,6 +57,9 @@ export const capacitiesQuery = () => [
   '| extend serverNow = now()',
 ].join('\n');
 
+// A row is told from another by all of this and not by its id alone: if one event were to give two rows (the two minutes of a call), they would share an id, and counting that id once would lose a row.
+const ROW_ID = 'rowId = strcat(tostring(id), "|", tostring([\'time\']), "|", tostring(operationStartTime), "|", tostring(durationMs), "|", tostring(capacityUnitMs))';
+
 export function agentRowsQuery(agentId, fromMs, toMs) {
   return [
     '// The AI Query rows of one data agent between two moments (UTC), one row each: what its questions cost.',
@@ -65,7 +68,7 @@ export function agentRowsQuery(agentId, fromMs, toMs) {
     '| where itemId == agent and operationName == "AI Query"',
     windowClause(fromMs, toMs),
     RAN,
-    '| project rowId = tostring(id), startUtc = operationStartTime, durationMs, cuMs = capacityUnitMs, utilization = tostring(utilizationType), identity = tostring(identityValue), status = tostring(status)',
+    `| project ${ROW_ID}, startUtc = operationStartTime, durationMs, cuMs = todouble(capacityUnitMs), utilization = tostring(utilizationType), identity = tostring(identityValue), status = tostring(status)`,
     '| order by startUtc asc',
     `| take ${AGENT_ROW_LIMIT + 1}`,
   ].join('\n');
@@ -80,7 +83,7 @@ export function modelOperationsQuery(modelIds, fromMs, toMs) {
     `| where itemId in (${modelIds.map((id) => `guid(${guid(id)})`).join(', ')})`,
     windowClause(fromMs, toMs),
     RAN,
-    '| project rowId = tostring(id), itemId = tostring(itemId), operationName = tostring(operationName), startUtc = operationStartTime, durationMs, cuMs = capacityUnitMs',
+    `| project ${ROW_ID}, itemId = tostring(itemId), operationName = tostring(operationName), startUtc = operationStartTime, durationMs, cuMs = todouble(capacityUnitMs)`,
     '| order by startUtc asc',
     `| take ${MODEL_ROW_LIMIT + 1}`,
   ].join('\n');
@@ -171,13 +174,13 @@ export function createEventsReader({ queryUri, database, token, fetch: request =
   async function agentRows({ agentId, fromMs, toMs }) {
     const rows = await runQuery(agentRowsQuery(agentId, fromMs, toMs), ['rowId', 'startUtc', 'durationMs', 'cuMs', 'utilization', 'identity', 'status']);
     if (rows.length > AGENT_ROW_LIMIT) throw new EventsError(`The agent has more than ${AGENT_ROW_LIMIT} rows in the time of this run: somebody else is using it heavily. A measurement needs a quiet agent.`);
-    return rows.map((row) => ({ rowId: row.rowId, startMs: parseKustoTime(row.startUtc), durationMs: row.durationMs, cuMs: row.cuMs, utilization: row.utilization, identity: row.identity, status: row.status }));
+    return rows.map((row) => ({ rowId: row.rowId, startMs: parseKustoTime(row.startUtc), durationMs: Number(row.durationMs), cuMs: Number(row.cuMs), utilization: row.utilization, identity: row.identity, status: row.status }));
   }
 
   async function modelOperations({ modelIds, fromMs, toMs }) {
     const rows = await runQuery(modelOperationsQuery(modelIds, fromMs, toMs), ['rowId', 'itemId', 'operationName', 'startUtc', 'durationMs', 'cuMs']);
     if (rows.length > MODEL_ROW_LIMIT) throw new EventsError(`The models have more than ${MODEL_ROW_LIMIT} operations in the time of this run: other people use them heavily. A measurement needs quiet models.`);
-    return rows.map((row) => ({ rowId: row.rowId, itemId: String(row.itemId).toLowerCase(), operationName: row.operationName, startMs: parseKustoTime(row.startUtc), durationMs: row.durationMs, cuMs: row.cuMs }));
+    return rows.map((row) => ({ rowId: row.rowId, itemId: String(row.itemId).toLowerCase(), operationName: row.operationName, startMs: parseKustoTime(row.startUtc), durationMs: Number(row.durationMs), cuMs: Number(row.cuMs) }));
   }
 
   return { runQuery, serverClock, capacities, agentRows, modelOperations };

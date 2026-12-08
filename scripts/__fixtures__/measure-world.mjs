@@ -115,6 +115,7 @@ export function makeWorld(config = {}) {
       read: (path) => { if (!world.files.has(path)) throw new Error('missing'); return world.files.get(path); },
       exists: (path) => world.files.has(path),
       directoryExists: () => true,
+      checkWritable: () => {},
       writeNew: (path, text) => { if (world.files.has(path)) throw new Error('exists'); world.files.set(path, text); },
     },
     route: world.route,

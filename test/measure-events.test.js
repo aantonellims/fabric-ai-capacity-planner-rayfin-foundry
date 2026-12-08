@@ -41,9 +41,12 @@ test('the queries read the accelerator and nothing else: ids are GUIDs and momen
   assert.match(agent, /itemId == agent and operationName == "AI Query"/);
   assert.match(agent, /operationStartTime >= datetime\(2026-12-08T10:00:00\.000Z\) and operationStartTime < datetime\(2026-12-08T10:01:00\.000Z\)/);
   assert.match(agent, /status !in \("Rejected", "Invalid"\)/);
+  assert.match(agent, /rowId = strcat\(tostring\(id\), "\|", tostring\(\['time'\]\), "\|", tostring\(operationStartTime\), "\|", tostring\(durationMs\), "\|", tostring\(capacityUnitMs\)\)/, 'a row is told from another by all of this, not by its id alone');
+  assert.match(agent, /cuMs = todouble\(capacityUnitMs\)/);
   assert.match(agent, new RegExp(`take ${AGENT_ROW_LIMIT + 1}$`));
   const models = modelOperationsQuery([MODEL_A, MODEL_B], T0, T0 + 60_000);
   assert.match(models, /itemId in \(guid\(bbbbbbbb-2222-4222-8222-222222222222\), guid\(cccccccc-3333-4333-8333-333333333333\)\)/);
+  assert.match(models, /rowId = strcat\(tostring\(id\), "\|", tostring\(\['time'\]\)/);
   assert.match(models, new RegExp(`take ${MODEL_ROW_LIMIT + 1}$`));
   for (const csl of [agent, models, capacitiesQuery(), clockQuery()]) assert.doesNotMatch(csl, /^\s*\./m, 'a control command starts with a period');
   assert.throws(() => agentRowsQuery('x") | drop', T0, T0 + 1), /not a GUID/);

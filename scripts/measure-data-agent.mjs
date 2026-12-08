@@ -11,13 +11,15 @@ import { KUSTO_RESOURCE } from './lib/capacity-events.mjs';
 import { createEventsReader } from './lib/measure-events.mjs';
 import { HELP, parseArgs } from './lib/measure-options.mjs';
 import { POWERBI_RESOURCE, createRoute } from './lib/measure-route.mjs';
-import { Refusal, objectIdOf, runMeasurement } from './lib/measure-run.mjs';
+import { Refusal, objectIdOf, runMeasurement, tokenExpiryMs } from './lib/measure-run.mjs';
 
 export { validateMeasurement } from './lib/measure-result.mjs';
 export { runMeasurement };
 
-// A token of the Azure CLI lasts about an hour; a run lasts up to about an hour and a half, so tokens are asked for again after 25 minutes.
+// A token of the Azure CLI lasts about an hour, but the CLI may give one that has little of it left; a token is used for 25 minutes at the most, and not when it has less than 10 minutes left
+// (a run lasts up to about an hour and a half, and its last read comes after the questions have been paid for).
 const TOKEN_MINUTES = 25;
+const TOKEN_MIN_LEFT_MS = 10 * 60_000;
 const QUESTIONS_FILE_MAX_BYTES = 1024 * 1024;
 
 // An abortable wait: the person's Ctrl+C ends it at once (the waits for the rows are not abortable: they are asked without the signal).
@@ -33,7 +35,7 @@ export function tokens({ read = azureToken, now = Date.now } = {}) {
   const state = { oid: undefined };
   const token = async (resource) => {
     const hit = cache.get(resource);
-    if (hit && now() - hit.at < TOKEN_MINUTES * 60_000) return hit.value;
+    if (hit && now() - hit.at < TOKEN_MINUTES * 60_000 && (hit.expiresMs === undefined || hit.expiresMs - now() > TOKEN_MIN_LEFT_MS)) return hit.value;
     let value;
     try {
       value = read(resource);
@@ -42,7 +44,7 @@ export function tokens({ read = azureToken, now = Date.now } = {}) {
       throw new Refusal(`The Azure CLI gave no access token for ${resource} (${detail.trim().slice(0, 200)}). Sign in with "az login" (to the tenant of Fabric and of the accelerator) and run the command again.`);
     }
     if (!value) throw new Refusal(`The Azure CLI gave an empty access token for ${resource}. Sign in with "az login" and run the command again.`);
-    cache.set(resource, { value, at: now() });
+    cache.set(resource, { value, at: now(), expiresMs: tokenExpiryMs(value) });
     if (resource === POWERBI_RESOURCE) state.oid = objectIdOf(value);
     return value;
   };
@@ -84,6 +86,8 @@ export async function main(argv = process.argv.slice(2)) {
       },
       exists: (file) => fs.existsSync(file),
       directoryExists: (folder) => fs.existsSync(folder) && fs.statSync(folder).isDirectory(),
+      // An empty file is made and taken away again: the one way to know that the result can be written, before the questions that it costs capacity to ask.
+      checkWritable: (file) => { fs.writeFileSync(file, '', { flag: 'wx' }); fs.unlinkSync(file); },
       writeNew: (file, text) => fs.writeFileSync(file, text, { flag: 'wx' }),
     },
     route: createRoute({ token }),

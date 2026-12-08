@@ -16,7 +16,8 @@
 //  * A Query operation belongs to the question in whose window (widened by the tolerance) it started, if that question touched its model (a question that made tool calls but is not known to
 //    have touched a model gets the operations of every model of the run; one that made none gets none). Operations of the models between the questions are other people's: they are counted
 //    in `modelQueriesOutside` and in no question. Operations are never merged: two that look alike but have their own ids are two.
-//  * A row that was read twice (same id) is counted once.
+//  * A row that was read twice is counted once. A row's `rowId` is built by the reader from everything that identifies it (the event id, when it was written, its start, its length and its
+//    cost), so that two rows of one event, such as the two minutes of a call, are two rows, and an exact repeat is one. Rows without a rowId are never merged.
 //
 // THE MODEL THAT WAS IDLE (F8)
 //  The first question after an idle spell can make the service load the model, and the events hold that as a Query operation of the same kind a moment before the query's own. That load is

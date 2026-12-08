@@ -33,14 +33,26 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 const refuse = (...lines) => new Refusal(lines.some((line) => /Nothing was sent/.test(line)) ? lines.join('\n') : [...lines, 'Nothing was sent.'].join('\n'));
 const lower = (value) => String(value ?? '').trim().toLowerCase();
 
-// The object id of the person who is signed in, from the `oid` of the token that the Azure CLI gave (the token is read here and nowhere else, and never printed).
-export function objectIdOf(token) {
+// The claims of a token that the Azure CLI gave (read here and nowhere else, and never printed).
+function claimsOf(token) {
   try {
     const claims = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString('utf8'));
-    return typeof claims?.oid === 'string' && GUID.test(claims.oid) ? claims.oid.toLowerCase() : undefined;
+    return claims !== null && typeof claims === 'object' ? claims : {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+// The object id of the person who is signed in: the `oid` of the token.
+export function objectIdOf(token) {
+  const { oid } = claimsOf(token);
+  return typeof oid === 'string' && GUID.test(oid) ? oid.toLowerCase() : undefined;
+}
+
+// When a token ends (milliseconds since 1970), from its `exp`, or undefined when it does not say.
+export function tokenExpiryMs(token) {
+  const { exp } = claimsOf(token);
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : undefined;
 }
 
 export async function runMeasurement(options, io) {
@@ -67,6 +79,8 @@ async function execute(options, io) {
   const folder = dirname(options.output);
   if (!io.files.directoryExists(folder)) throw refuse(`The folder of the output file does not exist: ${folder}`);
   if (io.files.exists(options.output)) throw refuse(`The output file ${options.output} already exists: the tool never overwrites a result. Choose another name.`);
+  // Found now and not after the questions: a result that cannot be written is a run that was paid for and lost.
+  try { io.files.checkWritable?.(options.output); } catch { throw refuse(`The output file ${options.output} cannot be written (the folder may be read-only or the disk full).`); }
 
   // ---- the agent and its models ----
   say('Checking the agent, its models and the accelerator. Nothing is sent to the agent yet.');
@@ -97,8 +111,14 @@ async function execute(options, io) {
   const needed = [{ id: workspace.capacityId, what: 'the capacity of the agent' }];
   const elsewhere = [...new Set(declared.map((model) => model.workspaceId))].filter((id) => id !== workspace.id);
   for (const id of elsewhere) {
-    let capacityId;
-    try { capacityId = await route.workspaceCapacity(id); } catch (error) { throw refuse(`Which capacity the workspace of a model runs on could not be read (${hideSecrets(error.message)}), so the accelerator cannot be checked for it.`); }
+    let capacityId = null;
+    try {
+      capacityId = await route.workspaceCapacity(id);
+    } catch (error) {
+      // Read access to a model does not give a role in its workspace, which is what it takes to see its capacity: that is said, and it is not a reason to refuse.
+      warn(`Which capacity the workspace of a model runs on could not be read (${hideSecrets(error.message).replace(/\s+/g, ' ').slice(0, 200)}), so it is not checked that the accelerator holds it. If it does not, the DAX figures will be zero because nothing was found.`);
+      continue;
+    }
     if (!capacityId) throw refuse('The workspace of a model is not on a Fabric capacity (or you cannot see which), so the accelerator cannot hold its operations.');
     if (!needed.some((entry) => entry.id === capacityId)) needed.push({ id: capacityId, what: 'the capacity of a model' });
   }
@@ -123,6 +143,7 @@ async function execute(options, io) {
       throw refuse(
         `The newest event of the capacity ${need.id} in the accelerator is ${Math.round(age / 60_000)} minutes old (the limit is ${MAX_EVENT_AGE_MS / 60_000}). The accelerator has stopped receiving events, so the questions would leave no rows to read.`,
         'Open its Eventstream in Fabric and check that the destination is Running, not Failed: an Eventstream whose destination failed ingests nothing, and creating it does not say so.',
+        'If the Eventstream is Running, the capacity itself may have had no operation for that long (a quiet capacity reports nothing, and cannot be told from a stopped accelerator): ask the agent a question by hand, wait a minute, and run the command again.',
       );
     }
     newest.push(age);
@@ -195,7 +216,7 @@ async function execute(options, io) {
     records.push(record);
     say(record.ok ? `${record.id}: answered in ${Math.round((record.answeredMs - askedMs) / 1000)} seconds, ${plural(record.toolCalls, 'DAX tool call', 'DAX tool calls')}.` : `${record.id}: not answered (${record.reason}).`);
 
-    const outside = record.ok && allowed ? record.models.filter((id) => !allowed.has(id)) : [];
+    const outside = allowed ? record.models.filter((id) => !allowed.has(id)) : [];
     if (outside.length > 0) {
       record.disallowed = true;
       warn(`${record.id} used the semantic model ${outside[0]}, which is not in --allowed-models. The run was stopped: no more questions were sent, and ${record.id} is not in the result.`);
@@ -275,17 +296,32 @@ async function execute(options, io) {
   const measurement = buildMeasurement({ measuredAtMs: serverNow(), agent: { workspaceId: workspace.id, agentId: agent.id, name: agent.name }, questions: included, clockOffsetMs: offsetMs });
   const check = validateMeasurement(measurement);
   if (!check.ok) throw new Error(`The result did not pass its own validation: ${check.errors[0]}`);
-  try { io.files.writeNew(options.output, `${JSON.stringify(measurement, null, 2)}\n`); } catch { warn(`The result could not be written to ${options.output} (it exists, or the folder cannot be written to). The table below is all there is of it.`); }
+  const json = `${JSON.stringify(measurement, null, 2)}\n`;
+  let written = true;
+  try { io.files.writeNew(options.output, json); } catch { written = false; }
 
   tableLines(measurement).forEach(say);
   summaryLines(measurement).forEach(say);
-  say(`Written: ${options.output}`);
+  if (written) say(`Written: ${options.output}`);
+  else {
+    // The file holds ids, times and figures only, so it is printed rather than lost: the questions are paid for.
+    warn(`The result could not be written to ${options.output} (it exists, or the folder cannot be written to). It is printed below, so that it is not lost: save it as a .json file.`);
+    say(json.trimEnd());
+  }
 
   // ---- what the reader should know about this run ----
   const loads = included.filter((entry) => entry.modelLoads > 0);
   if (d.loadsLeftOut > 0) {
     const cost = (d.loadCuMsLeftOut / 1000).toFixed(3);
     warn(`${plural(d.loadsLeftOut, 'model load', 'model loads')} (${cost} CU-s) ${d.loadsLeftOut === 1 ? 'was' : 'were'} left out of the DAX figures: the first question on a model that had been idle (${loads.map((entry) => entry.id).join(', ')}). It is in the file as modelLoads.`);
+  }
+  // Zeros that are not findings: the names this tool looks for (the agent's DAX tool call, the Query operation) may have changed, and then every question reads zero.
+  const toolCalls = included.reduce((sum, entry) => sum + entry.toolCalls, 0);
+  const daxQueries = included.reduce((sum, entry) => sum + entry.daxQueries, 0);
+  if (declared.length > 0 && toolCalls === 0) {
+    warn('The agent made no DAX tool call in any question, although it has semantic models: either it answered without querying them, or the name of the tool call that this tool counts (askPBI.tool.execute) has changed. The DAX figures are zero because nothing was seen, not because the queries cost nothing.');
+  } else if (toolCalls > 0 && daxQueries === 0) {
+    warn(`The agent made ${plural(toolCalls, 'DAX tool call', 'DAX tool calls')} but no Query operation was found on its models in the accelerator. Queries under about 16 ms leave none; if that is not the reason, the models may be on a capacity the accelerator does not report, or the name of the operation has changed. The DAX figures are zero because nothing was found, not because the queries cost nothing.`);
   }
   if (d.agentRowsOtherIdentity > 0) say(`${plural(d.agentRowsOtherIdentity, 'AI Query row', 'AI Query rows')} of other people ${d.agentRowsOtherIdentity === 1 ? 'was' : 'were'} left out: somebody else used the agent while the questions ran.`);
   if (d.identity === 'unknown') warn('The identity of the signed-in user is not known, so every row in the windows was counted, assuming nobody else used the agent.');
@@ -297,7 +333,7 @@ async function execute(options, io) {
   if (!settled) warn(`The wait for the rows ended after ${SETTLE_MAX_MS / 60_000} minutes without a read that had a row for every question and stopped changing: the figures may be low.`);
   stops.forEach(warn);
   left.forEach(warn);
-  const partial = left.length > 0 || stops.length > 0 || !settled;
-  if (partial) warn(`The result is partial: ${included.length} of the ${plural(count, 'question', 'questions')} of the file ${included.length === 1 ? 'is' : 'are'} in it.`);
-  return { exitCode: partial ? 1 : 0, measurement };
+  const incomplete = left.length > 0 || stops.length > 0 || !settled;
+  if (incomplete) warn(`The result is partial: ${included.length} of the ${plural(count, 'question', 'questions')} of the file ${included.length === 1 ? 'is' : 'are'} in it.`);
+  return { exitCode: incomplete || !written ? 1 : 0, measurement };
 }

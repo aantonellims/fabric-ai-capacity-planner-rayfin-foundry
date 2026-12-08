@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CLOCK_REFUSE_MS, LATENCY_ALLOWANCE_MS, MAX_EVENT_AGE_MS, SETTLE_MAX_MS, objectIdOf, runMeasurement } from '../scripts/lib/measure-run.mjs';
 import { EventsError } from '../scripts/lib/measure-events.mjs';
+import { RouteError } from '../scripts/lib/measure-route.mjs';
 import { parseArgs } from '../scripts/lib/measure-options.mjs';
 import { validateMeasurement } from '../scripts/lib/measure-result.mjs';
 import { IDS, MINUTE, OUTPUT_FILE, QUESTIONS_FILE, agentRowCu, daxOperationCu, lines, makeWorld, minutesOf, refusal } from '../scripts/__fixtures__/measure-world.mjs';
@@ -120,7 +121,25 @@ test('a file with no question, or a missing one, is refused with nothing sent', 
   assert.deepEqual([empty.calls, missing.calls], [[], []]);
 });
 
-test('an output file that exists is never overwritten: that is found before anything is asked, and the result is written to a new file only', async () => {
+test('an output file that cannot be written is found before any question is sent, and a result that could not be written is not reported as written: its figures are printed so that they are not lost', async () => {
+  const closed = makeWorld();
+  closed.io.files.checkWritable = () => { throw new Error('EACCES'); };
+  const done = await run(closed);
+  assert.equal(done.exitCode, 1);
+  assert.match(warned(closed), /The output file result\.json cannot be written \(the folder may be read-only or the disk full\)\.\s+Nothing was sent/);
+  assert.deepEqual(closed.calls, []);
+
+  const world = makeWorld();
+  world.io.files.writeNew = () => { throw new Error('ENOSPC'); };
+  const failed = await run(world);
+  assert.equal(failed.exitCode, 1);
+  assert.match(warned(world), /could not be written to result\.json/);
+  assert.doesNotMatch(said(world), /^Written:/m);
+  assert.match(said(world), /"schema": "ai-capacity-planner\/data-agent-measurement\/1"/);
+  assert.match(said(world), /^q1 +/m);
+});
+
+test('a folder that does not exist is found before anything is asked, and so is a file that exists', async () => {
   const world = makeWorld();
   world.files.set(OUTPUT_FILE, 'precious');
   const done = await run(world);
@@ -172,6 +191,15 @@ test('a model that the answers name and the allow-list does not is a stop: no fu
   assert.deepEqual(result(world).questions.map((q) => q.id), ['q1', 'q2'], 'the question that used the model is not in the result');
 });
 
+test('a failed answer that names a model outside the allow-list stops the run as well: the stop does not wait for an answer that worked', async () => {
+  const failed = { ok: false, httpStatus: 200, status: 'failed', toolCalls: 1, models: [IDS.modelB], reason: 'The agent answered with a failure.' };
+  const world = makeWorld({ declared: [IDS.modelA], outcome: (i) => (i === 1 ? failed : undefined), questionsText: lines('A', 'B', 'C', 'D') });
+  const done = await run(world, ['--allowed-models', IDS.modelA]);
+  assert.equal(done.exitCode, 1);
+  assert.equal(world.asks.length, 2, 'the third was not sent');
+  assert.match(warned(world), new RegExp(`q2 used the semantic model ${IDS.modelB}, which is not in --allowed-models`));
+});
+
 test('an agent with other kinds of data source says that only the semantic models are measured, and one with none says that there is no DAX to measure', async () => {
   const mixed = makeWorld({ otherSources: 2 });
   await run(mixed);
@@ -183,12 +211,13 @@ test('an agent with other kinds of data source says that only the semantic model
 });
 
 // ---- the accelerator ----
-test('an accelerator that has received no event for a while is refused before any question: the Eventstream is not running, and the message says what to look at', async () => {
+test('an accelerator that has received no event for a while is refused before any question: the Eventstream is not running, or the capacity is quiet, and the message says what to look at', async () => {
   const world = makeWorld({ newestAgeMs: MAX_EVENT_AGE_MS + 60_000 });
   const done = await run(world);
   assert.equal(done.exitCode, 1);
   assert.match(warned(world), /newest event of the capacity .* is 16 minutes old|has not received an event for 16 minutes/);
   assert.match(warned(world), /Eventstream.*Running.*Failed/s);
+  assert.match(warned(world), /quiet capacity reports nothing.*ask the agent a question by hand/s);
   assert.match(warned(world), /Nothing was sent/);
   sendsNothing(world);
   assert.equal(MAX_EVENT_AGE_MS, 15 * 60_000);
@@ -215,6 +244,12 @@ test('an accelerator that does not hold the capacity of the agent, or of one of 
 
   const both = makeWorld({ modelsWorkspace: IDS.modelsWorkspace, modelsCapacity: IDS.modelsCapacity, held: [IDS.capacity, IDS.modelsCapacity] });
   assert.equal((await run(both)).exitCode, 0, warned(both));
+
+  // A person with Read on a model but no role in its workspace cannot see which capacity it runs on: that is said, and does not stop the run.
+  const unseen = makeWorld({ modelsWorkspace: IDS.modelsWorkspace });
+  unseen.route.workspaceCapacity = async () => { throw new RouteError('You cannot read the workspace 1212 (HTTP 403).', { status: 403 }); };
+  assert.equal((await run(unseen, ['--allowed-models', IDS.modelA])).exitCode, 0, warned(unseen));
+  assert.match(warned(unseen), /Which capacity the workspace of a model runs on could not be read .*HTTP 403.*not checked that the accelerator holds/s);
 });
 
 test('the clock of this computer against the accelerator’s: a few seconds are corrected and said, a minute or more is refused', async () => {
@@ -432,6 +467,20 @@ test('nothing unexpected leaks: a failure in the run says what stopped it in one
   assert.equal(done.exitCode, 1);
   assert.match(warned(world), /stopped because of an unexpected error: boom/);
   assert.ok(!warned(world).includes(jwt) && !warned(world).includes(part({ sub: 'someone' })));
+});
+
+test('the stream of an agent that made no DAX tool call, or that made some and left no Query operation, is a warning: the zeros are not findings', async () => {
+  const noTools = makeWorld({ toolCalls: 0, touched: [] });
+  assert.equal((await run(noTools)).exitCode, 0, warned(noTools));
+  assert.match(warned(noTools), /made no DAX tool call in any question, although it has semantic models.*askPBI\.tool\.execute.*zero because nothing was seen/s);
+
+  const noOperations = makeWorld({ touched: [] });
+  assert.equal((await run(noOperations)).exitCode, 0, warned(noOperations));
+  assert.match(warned(noOperations), /3 DAX tool calls but no Query operation was found on its models.*under about 16 ms.*the name of the operation has changed/s);
+
+  const normal = makeWorld();
+  await run(normal);
+  assert.doesNotMatch(warned(normal), /no DAX tool call|no Query operation was found/);
 });
 
 test('a read of the accelerator that fails after the questions were sent is tried again, and when it keeps failing the run says when the questions ran and that nothing was written', async () => {

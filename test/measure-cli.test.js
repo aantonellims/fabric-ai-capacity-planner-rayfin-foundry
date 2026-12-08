@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Refusal } from '../scripts/lib/measure-run.mjs';
+import { Refusal, tokenExpiryMs } from '../scripts/lib/measure-run.mjs';
 import { validateMeasurement as validate } from '../scripts/lib/measure-result.mjs';
 import { POWERBI_RESOURCE } from '../scripts/lib/measure-route.mjs';
 import { main, tokens, validateMeasurement } from '../scripts/measure-data-agent.mjs';
@@ -61,6 +61,24 @@ test('when the Azure CLI gives no token the person is told to sign in, with its 
   await assert.rejects(token('https://api.fabric.microsoft.com'), (error) => error instanceof Refusal && /gave no access token for https:\/\/api\.fabric\.microsoft\.com.*az login/.test(error.message) && !/abcdefghijklmnop/.test(error.message));
   const empty = tokens({ read: () => '' });
   await assert.rejects(empty.token('r'), /gave an empty access token/);
+});
+
+test('a token is asked for again before it expires: when it has less than 10 minutes left, whatever its age, and the 25 minutes still apply to one that says nothing of its end', async () => {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  let clock = Date.parse('2026-12-08T10:00:00.000Z');
+  const mint = (minutesLeft) => [part({ alg: 'none' }), part({ exp: Math.floor((clock + minutesLeft * 60_000) / 1000) }), 'x'.repeat(12)].join('.');
+  const asked = [];
+  const { token } = tokens({ read: (resource) => { asked.push(resource); return mint(12); }, now: () => clock });
+  await token('https://resource.example.microsoft.com');
+  await token('https://resource.example.microsoft.com');
+  assert.equal(asked.length, 1);
+  clock += 3 * 60_000;
+  assert.equal(asked.length, 1);
+  await token('https://resource.example.microsoft.com');
+  assert.equal(asked.length, 2, 'it had 9 minutes left, so it was asked for again');
+  assert.equal(tokenExpiryMs(mint(30)), clock + 30 * 60_000);
+  assert.equal(tokenExpiryMs('not a token'), undefined);
+  assert.equal(tokenExpiryMs([part({}), part({ exp: 'soon' }), 'x'].join('.')), undefined);
 });
 
 test('the tool starts no process of its own and builds no command: the only call to another program is the repository’s helper for the Azure CLI’s tokens, with fixed arguments', () => {
