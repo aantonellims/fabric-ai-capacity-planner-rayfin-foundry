@@ -22,8 +22,11 @@ test('versions are read from the text of the tools, and compared field by field'
   assert.equal(atLeast([1, 36, 9], [1, 37, 0]), false);
   assert.equal(atLeast([2, 0, 0], [1, 99, 99]), true);
   assert.equal(atLeast(undefined, [1, 0, 0]), false);
-  assert.equal(nodeSupported('v20.11.0'), true);
-  assert.equal(nodeSupported('22.1.0'), true);
+  assert.equal(nodeSupported('v20.19.0'), true);
+  assert.equal(nodeSupported('v20.11.0'), false, 'Vite 8, which builds the app, needs 20.19');
+  assert.equal(nodeSupported('22.12.0'), true);
+  assert.equal(nodeSupported('22.1.0'), false, 'and 22.12');
+  assert.equal(nodeSupported('v24.0.0'), true);
   assert.equal(nodeSupported('v18.20.0'), false);
   assert.equal(nodeSupported('v23.0.0'), false);
   assert.equal(nodeNewer('v26.1.0'), true);

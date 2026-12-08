@@ -36,7 +36,7 @@ For the **notebook** none: it installs what it needs in its own session. For a *
 
 | Tool | Version | Notes |
 |---|---|---|
-| [Node.js](https://nodejs.org) | 20, 22 or 24 LTS | A newer one works, with a warning. The Rayfin CLI declares these lines |
+| [Node.js](https://nodejs.org) | 20.19 or newer 20.x, 22.12 or newer 22.x, or 24 LTS | A newer one works, with a warning. The Rayfin CLI declares these lines, and Vite, which builds the app, needs 20.19 and 22.12; the preflight refuses an older one. On 20, npm warns about packages that ask for 22 |
 | [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) | 2.50 or newer | `az login` with the account that has the Azure and Fabric access below; add `--tenant <tenant id>` if you have several |
 | [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) | 1.37 or newer | Only for the agent. The script installs the extensions it needs (`azure.ai.agents`, `azure.ai.skills`) in a profile of its own (`infra/.deployment/azd`), so your own azd settings are not touched. `--azd-path <executable>` uses one that is not first on the PATH |
 | Git | any | To clone the repository |

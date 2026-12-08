@@ -22,7 +22,7 @@ param modelVersion string = '2026-10-26'
 @description('Deployment SKU. GlobalStandard has the broadest regional availability.')
 param modelSkuName string = 'GlobalStandard'
 
-@description('Capacity in thousands of tokens per minute. The managed harness sends the whole conversation on every round (about 26K input tokens, a round every 6 seconds), so one running conversation uses about 240K a minute: 200K serves one conversation at a time, 600K several at the same moment. The harness does not repeat a call that the deployment turns away.')
+@description('Capacity in thousands of tokens per minute. The managed harness sends the whole conversation on every round (about 25K input tokens, a round every 5 seconds), so one running conversation uses about 280K a minute: 200K serves one conversation at a time, 600K several at the same moment. The harness does not repeat a call that the deployment turns away.')
 param modelCapacity int = 600
 
 @description('Entra object ID of the person or pipeline that deploys the app. It owns the Rayfin app, whose functions call the agent as that identity, and it creates the agent: it receives Azure AI User on the Foundry account.')
