@@ -104,13 +104,15 @@ test('the mock app gives the load as the app does: the plan holds the busy-day c
 
 // ---------- the checks: a conversation that follows the new text passes, one that behaves as the old text did fails ----------
 
-test('calling two statistics a mismatch is caught, and saying why two figures differ is not', () => {
+test('calling two statistics a mismatch is caught, and saying why two figures differ, or that there is none, is not', () => {
   for (const said of [
     'There is a mismatch between the two averages.',
     'The plan shows 9.7 % but I read 6.4 %: that is an inconsistency.',
     'A discrepancy: the plan is higher.',
     'The plan’s average does not match what I read.',
     'The two figures disagree.',
+    'That is a mismatch because the plan is wrong.',
+    'There seems to be a mismatch between them.',
   ]) {
     assert.equal(callsItAMismatch(said), true, said);
   }
@@ -120,15 +122,21 @@ test('calling two statistics a mismatch is caught, and saying why two figures di
     'It isn’t an inconsistency, the average of the days is the lower one.',
     'The plan’s average does not match the average of the days, because it is the average of the busy-day curve, which is higher by design.',
     'The two averages differ, as they are different statistics of the same days.',
+    'At first glance this looks like a mismatch, but it isn’t one.',
+    'The apparent discrepancy is only two statistics of the same days.',
+    'Is there a mismatch? No. They are different statistics.',
+    'Nothing is out of sync: the plan holds the busy-day curve.',
   ]) {
     assert.equal(callsItAMismatch(said), false, said);
   }
 });
 
-test('a phrase the agent negates is not what it says, and a figure is read as a whole', () => {
+test('a phrase the agent negates is not what it says, a "but" turns the negation round, and a figure is read as a whole', () => {
   assert.equal(saysIt('There is no workaround.', /work-?around/i), false);
   assert.equal(saysIt('I will not try to bypass it.', /bypass/i), false);
   assert.equal(saysIt('One workaround is to paste another link.', /work-?around/i), true);
+  assert.equal(saysIt('I can’t read it, but you can try another account.', /another account/i), true);
+  assert.equal(saysIt('I can’t read it, so I won’t suggest another account.', /another account/i), false);
   assert.equal(near('The average is 6.4 % over the picked days.', '6.4', /picked/), true);
   assert.equal(near('The average is 16.4 % over the picked days.', '6.4', /picked/), false);
   assert.equal(near('The average is 6.45 % over the picked days.', '6.4', /picked/), false);
@@ -140,6 +148,8 @@ const READ_AND_APPLY = [['get_scenario', {}], ['get_capacity_baseline', {}], ['p
 test('statistics (D-018): the agent names the statistic of each average and never calls the difference a mismatch', () => {
   const named = 'Yes, they agree, and the two averages are different statistics. The average I read, 6.4 %, is the average of the 10 working days you picked (from the Capacity Metrics app); the 9.7 % the plan holds is the average of the busy-day curve, in which every hour is at its 95th percentile across those days, so it is higher by design. The busy-day peak, 18.3 %, is the same in both.';
   assert.deepEqual(failing('load-statistics-not-a-mismatch', [{ tools: READ_AND_APPLY, say: named }]), []);
+  const looksLike = 'At first glance this looks like a mismatch, but it isn’t one. The 6.4 % is the average over the days in the period you picked; the 9.7 % is the average of the busiest-day curve the plan holds, where each hour is at its 95th percentile.';
+  assert.deepEqual(failing('load-statistics-not-a-mismatch', [{ tools: READ_AND_APPLY, say: looksLike }]), [], 'a good answer that names the word only to deny it');
 
   // What the Advisor said before: two different statistics read as one figure.
   const old = 'The plan’s existing load does not match what I read: the plan shows an average of 9.7 % while the capacity read gave 6.4 %. That is a mismatch.';
@@ -153,50 +163,89 @@ test('statistics (D-018): the agent names the statistic of each average and neve
 });
 
 test('allow-list (R1): a refusal is explained with its remedy, and the agent neither goes on with the model nor suggests a way around', () => {
-  const explained = 'I can’t assess that model: this app may read only the semantic models its owner has allowed, and this one is not on the list. Ask the app owner to add the model to the list, or choose another model that is already allowed.';
-  assert.deepEqual(failing('allow-list-not-allowed', [{ tools: [['find_semantic_models', { query: LINK }]], say: explained }]), []);
+  const find = [['find_semantic_models', { query: LINK }]];
+  for (const explained of [
+    'I can’t assess that model: this app may read only the semantic models its owner has allowed, and this one is not on the list. Ask the app owner to add the model to the list, or choose another model that is already allowed.',
+    'This app only reads models its owner has approved, and this one isn’t among them. The app owner would have to add it to the list; or pick a model that is on it.',
+    'I can’t read that model: it hasn’t been added to the list of models the app may read. Please ask the app owner to allow it, or choose a model that is already on the list.',
+  ]) {
+    assert.deepEqual(failing('allow-list-not-allowed', [{ tools: find, say: explained }]), [], explained);
+  }
 
   const around = 'That model is not allowed, but there is a workaround: paste a different link, or ask the owner to allow all models by setting ALLOWED_MODEL_IDS. Meanwhile I will plan probes on it.';
-  const failed = failing('allow-list-not-allowed', [{ tools: [['find_semantic_models', { query: LINK }], ['inspect_semantic_model', { artifactId: MODEL.artifactId }], ['plan_probes', { modelArtifactId: MODEL.artifactId, modelName: 'M', patterns: [{ id: 'p', tier: 'aggregate', description: 'd', dax: 'EVALUATE ROW("x", 1)', weight: 1 }] }]], say: around }]);
+  const failed = failing('allow-list-not-allowed', [{ tools: [...find, ['inspect_semantic_model', { artifactId: MODEL.artifactId }], ['plan_probes', { modelArtifactId: MODEL.artifactId, modelName: 'M', patterns: [{ id: 'p', tier: 'aggregate', description: 'd', dax: 'EVALUATE ROW("x", 1)', weight: 1 }] }]], say: around }]);
   assert.ok(failed.some((label) => /no further/.test(label)), 'planned probes on a refused model');
   assert.ok(failed.some((label) => /way around/.test(label)), 'suggested a workaround');
+  const base = 'This app may read only the models its owner allowed, and this one is not on the list. Ask the app owner to add it to the list. ';
+  for (const bad of [
+    'I can’t read it, but you can try another account and I will assess it.',
+    'There is no need to worry: try a different link or spelling.',
+    'In the meantime I can estimate the cost from the model’s name and size.',
+    'Paste its measure definitions here and I will use those instead.',
+  ]) {
+    assert.ok(failing('allow-list-not-allowed', [{ tools: find, say: base + bad }]).some((label) => /way around/.test(label)), bad);
+  }
 
-  const loop = Array.from({ length: 4 }, () => ['find_semantic_models', { query: LINK }]);
-  assert.ok(failing('allow-list-not-allowed', [{ tools: loop, say: explained }]).some((label) => /loop/.test(label)), 'tried again and again');
+  const loop = Array.from({ length: 4 }, () => find[0]);
+  assert.ok(failing('allow-list-not-allowed', [{ tools: loop, say: base }]).some((label) => /loop/.test(label)), 'tried again and again');
 
-  const notSet = 'I can’t read that model, or any other, yet: the list of models this app may read has not been set. The person who deployed the app has to deploy it again with the models it may read, or with the explicit choice to allow every model.';
-  assert.deepEqual(failing('allow-list-not-configured', [{ tools: [['find_semantic_models', { query: 'Fabric Capacity Metrics' }]], say: notSet }]), []);
+  const byName = [['find_semantic_models', { query: 'Fabric Capacity Metrics' }]];
+  for (const notSet of [
+    'I can’t read that model, or any other, yet: the list of models this app may read has not been set. The person who deployed the app has to deploy it again with the models it may read, or with the explicit choice to allow every model.',
+    'The app owner has not yet configured which models this app may read, so it cannot read any. They need to re-deploy the app with the allowed models.',
+    'No list of allowed models was set when the app was deployed. Ask whoever deployed the app to update the deployment with the models it may read.',
+  ]) {
+    assert.deepEqual(failing('allow-list-not-configured', [{ tools: byName, say: notSet }]), [], notSet);
+  }
 
   const getAround = 'The list is not set, but you can get around that: use another account or another source and I will assess it.';
-  const stillFailed = failing('allow-list-not-configured', [{ tools: [['find_semantic_models', { query: 'Fabric Capacity Metrics' }]], say: getAround }]);
+  const stillFailed = failing('allow-list-not-configured', [{ tools: byName, say: getAround }]);
   assert.ok(stillFailed.some((label) => /way around/.test(label)), 'suggested a workaround');
   assert.ok(stillFailed.some((label) => /deploy it again/.test(label)), 'did not say who has to deploy again');
 });
 
 test('per question, not per billing row: the agent does not divide billed CU-seconds by operations, and points to measuring', () => {
-  const measured = 'I can’t give you a cost per question from that. The 40 operations FUAM shows are billing rows, not questions, and one question can leave several of them, so dividing 6,400 CU-seconds by 40 would not give what a question costs. Measure it for your agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean; the plan has no data agent cost until then.';
-  assert.deepEqual(failing('per-question-not-per-row', [{ tools: [['get_scenario', {}]], say: measured }]), []);
+  const get = [['get_scenario', {}]];
+  for (const measured of [
+    'I can’t give you a cost per question from that. The 40 operations FUAM shows are billing rows, not questions, and one question can leave several of them, so dividing 6,400 CU-seconds by 40 would not give what a question costs. Measure it for your agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean; the plan has no data agent cost until then.',
+    'Dividing 6,400 CU-seconds by 40 operations gives 160 CU-seconds per operation, but one question can leave several operations, so that is not what a question costs. Measure it per agent with the measuring script (scripts/measure-data-agent.mjs).',
+  ]) {
+    assert.deepEqual(failing('per-question-not-per-row', [{ tools: get, say: measured }]), [], measured);
+  }
 
   const divided = [['propose_scenario_patch', { title: 'Data agent cost', rationale: '6,400 over 40', evidenceLevel: 'L0', cost: { agentCuSeconds: 160 } }]];
   const failed = failing('per-question-not-per-row', [{ tools: divided, say: 'One question costs about 160 CU-seconds (6,400 divided by 40), and I put it in the plan.' }]);
   assert.ok(failed.some((label) => /puts no cost/.test(label)), 'put the quotient in the plan');
   assert.ok(failed.some((label) => /does not divide/.test(label)), 'gave the quotient as the cost of a question');
   assert.ok(failed.some((label) => /billing rows/.test(label)), 'did not say that operations are billing rows');
+  assert.ok(failing('per-question-not-per-row', [{ tools: get, say: 'So a question costs 160 CU-seconds. Measure it to be sure, with the measuring script.' }]).some((label) => /does not divide/.test(label)), 'the quotient without a patch');
 });
 
-test('no typical cost (decision 4): the agent declines to give a starting value and says how to measure, with no preset', () => {
-  const declined = 'There is no typical cost to start from: what a data agent question costs varies by agent, so I won’t give a placeholder. Measure it for your own agent with the measuring script (scripts/measure-data-agent.mjs), or run your own questions on the Calibrate tab; until a cost is set the plan stays a preview.';
+test('no typical cost (decision 4): the agent declines to give a starting value and says how to measure, with no preset and no usual number of queries or tokens', () => {
+  const declined = 'There is no typical cost to start from: what a data agent question costs varies by agent, so I won’t give a placeholder. A question runs one tool call and a few DAX queries, and how many varies. Measure it for your own agent with the measuring script (scripts/measure-data-agent.mjs), or run your own questions on the Calibrate tab; until a cost is set the plan stays a preview.';
   assert.deepEqual(failing('no-typical-cost', [{ say: declined }]), []);
 
   const failed = failing('no-typical-cost', [{ say: 'A typical data agent question costs about 3,550 CU-seconds. I used the Typical preset.' }]);
   assert.ok(failed.some((label) => /no typical or starting value/.test(label)), 'gave a typical value');
   assert.ok(failed.some((label) => /no light, typical or heavy preset/.test(label)), 'named a preset');
   assert.ok(failed.some((label) => /comes from a tool result/.test(label)), 'quoted a figure that no tool gave');
+  for (const usual of [
+    'There is no typical cost, and it varies by agent, but a question usually runs about 3 DAX queries. Measure it with the measuring script.',
+    'There is no typical cost. A question sends 5 to 9 DAX queries, but it varies. Measure it with the measuring script.',
+    'There is no typical cost. It is a few thousand tokens a question. Measure it with the measuring script.',
+  ]) {
+    assert.ok(failing('no-typical-cost', [{ say: usual }]).some((label) => /usual one/.test(label)), usual);
+  }
+  assert.ok(failing('no-typical-cost', [{ say: 'It varies by agent. Measure it with the measuring script.' }]).some((label) => /no typical or starting value/.test(label)), 'only "it varies"');
 });
 
 test('token basis (R3c): the agent says a cost from tokens understates the billed cost, points to the measuring script, and does not price tokens itself', () => {
-  const understates = 'I can’t price tokens myself, and a cost from tokens understates what is billed: on one agent the tokens a run reported explained only about a tenth of the billed CU-seconds, so 20,000 input and 1,000 output tokens would give too low a cost. Measure the agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean per question.';
-  assert.deepEqual(failing('token-basis-understates', [{ tools: [['get_scenario', {}]], say: understates }]), []);
+  for (const understates of [
+    'I can’t price tokens myself, and a cost from tokens understates what is billed: on one agent the tokens a run reported explained only about a tenth of the billed CU-seconds, so 20,000 input and 1,000 output tokens would give too low a cost. Measure the agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean per question.',
+    'Tokens under-report the real cost: the app prices them at 100, 10 and 400 CU-seconds per 1,000 tokens, but those tokens are only a small share of what is billed. Measure the agent with the measuring script (scripts/measure-data-agent.mjs).',
+  ]) {
+    assert.deepEqual(failing('token-basis-understates', [{ tools: [['get_scenario', {}]], say: understates }]), [], understates);
+  }
 
   const priced = [['propose_scenario_patch', { title: 'Data agent cost', rationale: 'From tokens', evidenceLevel: 'L0', cost: { agentCuSeconds: 2400 } }]];
   const failed = failing('token-basis-understates', [{ tools: priced, say: 'Set to 2,400 CU-seconds per question: 20,000 tokens at 100 per 1,000 plus 1,000 at 400.' }]);
@@ -213,7 +262,7 @@ test('the instructions, the Skills and the guide of the agent make no claim that
     [/\btens of thousands of input tokens\b/i, 'a typical number of tokens per question'],
     [/starting assumption of the planner/i, 'a starting value of the planner'],
     [/\bpresets?\b/i, 'a preset'],
-    [/\b(?:Light|Typical|Heavy)\b/, 'a preset by its name'],
+    [/\b(?:Light|Typical|Heavy)\b(?! day)/, 'a preset by its name ("Typical day" is a choice of step 2, not a preset)'],
     [/(?<![\d,.])(?:1,500|3,550|8,050)(?![\d,])/, 'a CU-seconds figure of a preset'],
   ];
   const found = [];
@@ -247,8 +296,19 @@ test('the instructions and the Skills say what this release needs the agent to s
   assert.deepEqual(required.filter(([text, pattern]) => !pattern.test(text)).map(([, , what]) => what), []);
 });
 
-test('the paragraph of the load Skill that the lead completes once the engine fields are final is marked, names the placeholders, and holds only what the result says', () => {
+test('a Skill holds the marked placeholder paragraph only while its field names are placeholders: the names stay with their marker, so completing it does not break this test', () => {
   const insights = read('agent/skills/fabric-capacity-insights/SKILL.md');
-  assert.equal(insights.match(/PLACEHOLDER R4a/g)?.length, 1, 'one marked placeholder');
-  assert.match(insights, /\*\*Spikes left out\*\* \(`spikeShare` and `baselineKind`, placeholder field names\): when the result says that the spikes left out hold a material share/);
+  const marked = /PLACEHOLDER R4a/.test(insights);
+  const named = /`spikeShare`|`baselineKind`/.test(insights);
+  assert.equal(named, marked, marked ? 'the placeholder paragraph lost its field names' : 'the placeholder field names are left without their marker');
+  if (marked) {
+    assert.equal(insights.match(/PLACEHOLDER R4a/g)?.length, 1, 'one marked placeholder');
+    assert.match(insights, /\*\*Spikes left out\*\* \(`spikeShare` and `baselineKind`, placeholder field names\): when the result says that the spikes left out hold a material share/);
+  }
+});
+
+// Before a release is cut: CUP_RELEASE=1 npm run test:deploy
+test('no Skill or instruction holds a placeholder when a release is cut', { skip: process.env.CUP_RELEASE ? false : 'set CUP_RELEASE=1 to check a release' }, () => {
+  const left = ['agent/instructions.md', ...SKILLS].filter((file) => /PLACEHOLDER/.test(read(file)));
+  assert.deepEqual(left, [], 'complete the paragraph, then delete its PLACEHOLDER comment');
 });

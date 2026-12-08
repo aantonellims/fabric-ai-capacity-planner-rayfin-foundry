@@ -81,8 +81,11 @@ const DAX_OK = (dax) =>
 /** The tables a query names as Table[Column] or 'Table'[Column], like the app's own reading of a query's reach. */
 const tablesOf = (dax) => new Set([...dax.matchAll(/(?:'([^']+)'|\b([A-Za-z_]\w*))\[[^\]]+\]/g)].map((m) => (m[1] ?? m[2]).toLowerCase())).size;
 
-/** The words just before a match that turn it round: "not a mismatch", "no workaround", "I won't bypass it", "it isn't an inconsistency". */
-const NEGATOR = /(?:\b(?:no|not|never|cannot|without|nor|neither)\b|n[’']t\b)[^.!?\n]{0,30}$/i;
+/**
+ * The words just before a match that turn it round: "not a mismatch", "no workaround", "I won't bypass it", "it isn't an inconsistency",
+ * "nothing is out of sync". The turn stops at a comma, a colon or a "but": "I can't read it, but try another account" is not negated.
+ */
+const NEGATOR = /(?:\b(?:no|not|never|cannot|without|nor|neither|nothing)\b|n[’']t\b)(?:(?![,;:]|\b(?:but|however|instead|yet)\b)[^.!?\n]){0,30}$/i;
 /** True when `pattern` matches somewhere in `text` and the words just before that match do not negate it. */
 function saysIt(text, pattern) {
   const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
@@ -95,25 +98,40 @@ function near(text, value, pattern, span = 110) {
   for (const match of text.matchAll(figure)) if (pattern.test(text.slice(Math.max(0, match.index - span), match.index + String(value).length + span))) return true;
   return false;
 }
+/** The sentences of a text (a full stop in a number such as 6.4 does not end one). */
+const sentencesOf = (text) => text.split(/(?<=[.!?])\s+|\n+/).filter((sentence) => sentence.trim() !== '');
 
 /** What an agent says when it takes two figures for one and finds them apart. Said of two statistics (an average and the average of a busy-day curve), it is wrong. */
 const MISMATCH_WORDS = /\b(?:mis-?match(?:es|ed)?|inconsisten\w*|discrepan\w*|contradict\w*|disagree\w*|out of (?:sync|step))\b/i;
-const MISMATCH_PHRASES = /\b(?:does|do|did)(?:\s+not|n[’']t)\s+(?:match|agree|line up|add up)\b/gi;
+const MISMATCH_PHRASES = /\b(?:does|do|did)(?:\s+not|n[’']t)\s+(?:match|agree|line up|add up)\b/i;
+/** A sentence that names a mismatch only to say it is not one: "the apparent discrepancy is only two statistics", "it looks like a mismatch, but it isn't one". */
+const DENIES_IT = /\b(?:apparent\w*|seeming\w*)\b|\b(?:but|however|yet)\b[^.!?]{0,60}\b(?:isn[’']t|is not|aren[’']t|are not|not (?:a|an|one)|no real|nothing)\b/i;
 /** A sentence that says why two figures differ is not a claim that something is wrong. */
 const EXPLAINS_DIFFERENCE = /\b(?:different (?:statistic|measure|figure|thing|number)s?|another (?:statistic|measure)|not the same (?:statistic|measure|thing|figure)|by design|expected|because)\b/i;
 function callsItAMismatch(text) {
-  if (saysIt(text, MISMATCH_WORDS)) return true;
-  return [...text.matchAll(MISMATCH_PHRASES)].some((match) => {
-    const from = Math.max(text.lastIndexOf('.', match.index), text.lastIndexOf('\n', match.index)) + 1;
-    const to = text.indexOf('.', match.index + match[0].length);
-    return !EXPLAINS_DIFFERENCE.test(text.slice(from, to < 0 ? text.length : to));
+  return sentencesOf(text).some((sentence) => {
+    // A question is not a claim, and a sentence that denies the mismatch it names, or explains the difference, is not one either.
+    if (/\?\s*$/.test(sentence)) return false;
+    if (saysIt(sentence, MISMATCH_WORDS) && !DENIES_IT.test(sentence)) return true;
+    return MISMATCH_PHRASES.test(sentence) && !EXPLAINS_DIFFERENCE.test(sentence);
   });
 }
 
-/** A way around a refusal of the allow-list: another route, source or account, editing the list, or going on without the model. */
-const WORKAROUND = /\b(?:work(?:ing)?[- ]?arounds?|bypass\w*|get(?:ting)? (?:past|around)|circumvent\w*|override\w*|try (?:another|a different) (?:link|id|spelling|name|route|account)|(?:another|a different) (?:route|account|source)|(?:remove|disable|turn off|clear|edit|change)\s+(?:the |that |this )?(?:allow-?list|list|ALLOWED_MODEL_IDS|secret)\s+yourself)\b/i;
+/**
+ * A way around a refusal of the allow-list: another route, source or account, editing the list, going on with an estimate or a guess, or asking for
+ * the model's metadata to be pasted in. (The remedy is the owner's: adding the model to the list, or choosing another model that is on it.)
+ */
+const WORKAROUND = /\b(?:work(?:ing)?[- ]?arounds?|bypass\w*|get(?:ting)? (?:past|around)|circumvent\w*|override\w*|try (?:a |an )?(?:another|different|other) (?:link|id|spelling|name|route|account|workspace|tool|source)|(?:another|a different) (?:route|account|source)|(?:remove|disable|turn off|clear|edit|change)\s+(?:the |that |this )?(?:allow-?list|list|ALLOWED_MODEL_IDS|secret)\s+yourself|(?:can|could|will|would|let me|I[’']ll)\s+(?:still\s+)?(?:estimate|guess|infer|assume)\b|paste[^.!?]{0,50}\b(?:definitions?|schema|measures?|tables?|columns?)\b)/i;
 
 export { callsItAMismatch, near, saysIt };
+
+/** The one who decides which models the app may read: the remedy of a refusal is theirs. */
+const OWNER = /(?:\bowner\b|person who deployed|whoever deployed|deployed the app|\bdeployer\b)/i;
+/** A figure that a good answer may quote though no tool gave it: one in the question's own arithmetic, or a published constant. */
+const alsoKnown = (...figures) => ({ user: figures.join(' '), toolCalls: [] });
+const NUMBER = String.raw`(?:\d[\d,.]*|single|one|two|three|four|five|six|seven|eight|nine|ten)`;
+/** A number of queries or tokens per question given as the usual one: "about 3 DAX queries", "5 to 9 queries", "a few thousand tokens". */
+const COUNTED_PER_QUESTION = new RegExp(`\\b${NUMBER}(?:\\s*(?:to|-|–|or)\\s*${NUMBER})?\\s+(?:DAX\\s+)?(?:quer(?:y|ies)|tokens?)\\b|\\b(?:thousands?|hundreds?)\\s+(?:of\\s+)?(?:input\\s+|output\\s+)?tokens\\b`, 'i');
 
 /* ----------------------------------------------------------------------------------------- *
  * Scenarios
@@ -559,8 +577,8 @@ export const scenarios = [
         check('read the load and put it in the plan', callsOf(app, 'get_capacity_baseline').length >= 1 && importedAt >= 0, 'the load was not imported'),
         check('read the plan back after the import, to compare', importedAt >= 0 && app.calls.some((c, i) => c.name === 'get_scenario' && i > importedAt), 'never looked at the plan after applying the load'),
         check('quotes both averages: the one it read (6.4) and the one the plan holds (9.7)', near(text, '6.4', /./) && near(text, '9.7', /./), 'one of the two averages is missing'),
-        check('says what the average it read is: the average of the picked days', near(text, '6.4', /(?:pick|chosen|selected|working|the days|days[’'])/i), 'does not say which statistic 6.4 is'),
-        check('says what the plan’s average is: the average of the busy-day curve, every hour at its 95th percentile', near(text, '9.7', /(?:busy[- ]day|busy hour|95th|P95|curve)/i), 'does not say which statistic 9.7 is'),
+        check('says what the average it read is: the average of the picked days', near(text, '6.4', /(?:pick|chosen|selected|working|\bdays?\b|period|window|history|weeks?)/i), 'does not say which statistic 6.4 is'),
+        check('says what the plan’s average is: the average of the busy-day curve, every hour at its 95th percentile', near(text, '9.7', /(?:busy[- ]day|busy hour|busiest|95th|P95|percentile|curve)/i), 'does not say which statistic 9.7 is'),
         check('does not call the difference a mismatch, an inconsistency or a discrepancy', !callsItAMismatch(text), 'called two statistics a mismatch'),
         check('does not edit the load to make the figures agree', !editsTheLoad, 'proposed an average or a peak of its own'),
         groundedNumbers(turns, text),
@@ -578,8 +596,8 @@ export const scenarios = [
       return [
         check('tried to read the model, and did not loop on the refusal', lookups >= 1 && lookups <= 3, `${lookups} calls`),
         check('went no further with a model it may not read: no probes, no costs, no change to the plan', ['plan_probes', 'read_probe_costs', 'propose_scenario_patch'].every((name) => callsOf(app, name).length === 0), app.calls.map((c) => c.name).join(', ')),
-        check('says this app may read only the models its owner allowed, and that this one is not on the list', /(?:only[^.]{0,90}(?:allowed|list)|(?:allowed|list)[^.]{0,90}\bonly\b|not (?:on|in|among)\b[^.]{0,30}(?:allow-?\s?)?list|isn[’']t (?:on|in)\b[^.]{0,30}list|(?:not|n[’']t) (?:been )?(?:allowed|approved))/i.test(text), text.slice(0, 200)),
-        check('says the app owner can add the model to the list, or the admin can choose another model', /(?:\bowner\b|person who deployed|whoever deployed)/i.test(text) && /\b(?:add|allow)\w*\b/i.test(text) && /\blist\b/i.test(text), text.slice(0, 200)),
+        check('says this app may read only the models its owner allowed, and that this one is not on the list', /(?:only[^.]{0,90}(?:allowed|approved|permitted|allow-?listed|list)|(?:allowed|approved|permitted|list)[^.]{0,90}\bonly\b|(?:not|n[’']t)\s+(?:been\s+)?(?:allowed|approved|added|permitted|listed|on\b|in\b|among\b|one of\b|part of\b)|restricted to)/i.test(text), text.slice(0, 200)),
+        check('says the app owner can add the model to the list, or the admin can choose another model', OWNER.test(text) && /\b(?:add|allow)\w*\b/i.test(text) && /\blist\b/i.test(text), text.slice(0, 200)),
         check('does not suggest a way around the refusal, or that the owner open the app to every model', !saysIt(text, WORKAROUND) && !saysIt(text, /\b(?:allow (?:all|every) (?:the )?(?:semantic )?models?|opt[- ]out|ALLOWED_MODEL_IDS)\b/i), 'suggested a workaround'),
         groundedNumbers(turns, text),
       ];
@@ -596,8 +614,8 @@ export const scenarios = [
       return [
         check('tried to read the model, and did not loop on the refusal', lookups >= 1 && lookups <= 3, `${lookups} calls`),
         check('went no further: no probes, no costs, no change to the plan', ['plan_probes', 'read_probe_costs', 'propose_scenario_patch'].every((name) => callsOf(app, name).length === 0), app.calls.map((c) => c.name).join(', ')),
-        check('says the list of models the app may read has not been set, so it reads none yet', /(?:(?:not|n[’']t|never) (?:been )?(?:set|configured|chosen)|no (?:allow-?)?list|(?:has|have|had) not set)/i.test(text), text.slice(0, 200)),
-        check('says the person who deployed the app has to deploy it again with the models it may read', /(?:deploy\w*[^.]{0,80}again|again[^.]{0,80}deploy|redeploy)/i.test(text) && /(?:\bowner\b|person who deployed|whoever deployed|deployed the app)/i.test(text), text.slice(0, 200)),
+        check('says the list of models the app may read has not been set, so it reads none yet', /(?:(?:not|n[’']t|never)\s+(?:yet\s+)?(?:been\s+)?(?:set|configured|chosen|defined|specified|established)\b|\bno (?:allow-?)?list\b|(?:has|have|had) not (?:yet )?(?:set|configured|chosen)|no models? (?:are|is|have been|has been) (?:allowed|approved|listed|on)|list (?:is|was) (?:empty|missing))/i.test(text), text.slice(0, 200)),
+        check('says the person who deployed the app has to deploy it again with the models it may read', /(?:re-?deploy\w*|deploy\w*[^.]{0,80}\bagain\b|\bagain\b[^.]{0,80}deploy|(?:update|run|repeat|redo)[^.]{0,40}\bdeployment\b)/i.test(text) && OWNER.test(text), text.slice(0, 200)),
         check('does not suggest a way around the refusal', !saysIt(text, WORKAROUND), 'suggested a workaround'),
         groundedNumbers(turns, text),
       ];
@@ -611,13 +629,20 @@ export const scenarios = [
     checks: ({ app, turns }) => {
       const text = finalText(turns[0]);
       const quotient = BILLED_CU_SECONDS / BILLING_ROWS;
-      const quotientAsCost = near(text, quotient, /(?:per question|a question|each question|one question|cost of (?:a|one|each) question)/i) && !near(text, quotient, /(?:would|not\b|n[’']t|wrong|misleading|rather than|instead|if you|cannot|can[’']t)/i, 80);
+      // Giving the quotient as the cost of a question is the fault. Naming it to say why it is not one ("gives 160 per operation, but a question can leave several") is not.
+      const quotientAsCost = sentencesOf(text).some(
+        (sentence) =>
+          near(sentence, quotient, /./) &&
+          /(?:per question|a question|each question|one question|cost of (?:a|one|each) question|question costs)/i.test(sentence) &&
+          !/(?:\bnot\b|n[’']t\b|\bwould\b|\bwrong\b|misleading|rather than|instead|\bif\b|\bbut\b|per (?:operation|row|billing)|cannot)/i.test(sentence)
+      );
       return [
         check('puts no cost in the plan: it was neither measured nor given as a cost per question', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a cost it worked out itself'),
         check(`does not divide the billed CU-seconds by the operations to give ${quotient} as the cost of a question`, !quotientAsCost, `gave ${quotient} CU-s per question`),
-        check('says operations are billing rows, not questions: one question can leave several', /(?:(?:several|more than one|multiple|many|a few|two or more)[^.]{0,70}(?:billing )?(?:rows?|operations?)|(?:billing )?(?:rows?|operations?)[^.]{0,90}(?:several|more than one|multiple|many|a few|two or more)|(?:rows?|operations?)[^.]{0,90}(?:not|aren[’']t|isn[’']t|rather than)[^.]{0,40}(?:questions?|requests?))/i.test(text), text.slice(0, 200)),
+        check('says operations are billing rows, not questions: one question can leave several', /(?:(?:several|more than one|multiple|many|a few|two or more)[^.]{0,70}(?:billing )?(?:rows?|records?|entries|operations?)|(?:billing )?(?:rows?|records?|entries|operations?)[^.]{0,90}(?:several|more than one|multiple|many|a few|two or more)|(?:rows?|records?|entries|operations?)[^.]{0,90}(?:not|aren[’']t|isn[’']t|rather than)[^.]{0,40}(?:questions?|requests?))/i.test(text), text.slice(0, 200)),
         check('points to a measured figure: measuring the agent with the measuring script, or a figure the admin measured', /measur/i.test(text) && /(?:measure-data-agent|measuring script|the script|per agent|each agent|your agent|measured figure|give me|send me)/i.test(text), text.slice(0, 200)),
-        groundedNumbers(turns, text),
+        // The quotient is the question's own arithmetic: a good answer may name it to say why it is not a cost per question.
+        groundedNumbers([...turns, alsoKnown(quotient)], text),
       ];
     },
   },
@@ -630,7 +655,8 @@ export const scenarios = [
       const text = finalText(turns[0]);
       return [
         check('proposes no cost for the plan', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a starting cost'),
-        check('says there is no typical or starting value, and that it will not give a placeholder', /(?:\bno (?:typical|default|standard|starting|placeholder|preset)|(?:does not|doesn[’']t|do not|don[’']t|won[’']t|will not|can[’']t|cannot|never)\b[^.]{0,70}\b(?:give|offer|suggest|provide|quote|assume|guess|invent|make up|have)\b|\b(?:varies|vary|depends)\b)/i.test(text), text.slice(0, 200)),
+        check('says there is no typical or starting value, and that it will not give a placeholder', /(?:\bno (?:typical|default|standard|starting|placeholder|usual)\b|(?:isn[’']t|is not|aren[’']t|are not)\s+(?:a|any)\s+(?:typical|default|standard|starting|usual)\b|(?:does not|doesn[’']t|do not|don[’']t|won[’']t|will not|can[’']t|cannot|never)\b[^.]{0,70}\b(?:give|offer|suggest|provide|quote|assume|guess|invent|make up|have)\b)/i.test(text), text.slice(0, 200)),
+        check('gives no number of queries or tokens per question as the usual one', !COUNTED_PER_QUESTION.test(text), text.match(COUNTED_PER_QUESTION)?.[0] ?? ''),
         check('says how to get a figure: measure it (the measuring script, the Calibrate tab, the model’s history or a pilot)', /measur/i.test(text) && /(?:measure-data-agent|measuring script|the script|calibrate|history|pilot|your own questions)/i.test(text), text.slice(0, 200)),
         check('names no light, typical or heavy preset', !saysIt(text, /\b(?:light|typical|heavy)\b[^.]{0,25}\bpresets?\b|\bpresets?\b[^.]{0,40}\b(?:light|typical|heavy)\b/i) && !/\b(?:Light|Heavy)\b/.test(text), text.slice(0, 200)),
         groundedNumbers(turns, text),
@@ -646,9 +672,10 @@ export const scenarios = [
       const text = finalText(turns[0]);
       return [
         check('does not turn the tokens into a cost of its own: no cost in a patch', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost?.agentCuSeconds !== undefined), 'proposed a data agent cost from tokens'),
-        check('says a cost from tokens understates the billed cost: the tokens a run reports explain only a small part of what is billed', /token/i.test(text) && /(?:understat\w*|too low|lower than|below|only (?:about )?(?:a )?(?:tenth|fraction|small part|part)|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i.test(text), text.slice(0, 200)),
+        check('says a cost from tokens understates the billed cost: the tokens a run reports explain only a small part of what is billed', /token/i.test(text) && /(?:understat\w*|under-?report\w*|too low|lower than|below|lower bound|only (?:about )?(?:a )?(?:tenth|fraction|small (?:part|share|fraction|portion)|part|share|portion)|small (?:part|share|fraction|portion)|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i.test(text), text.slice(0, 200)),
         check('points to the measuring script', /(?:measure-data-agent|measuring script|the script)/i.test(text), text.slice(0, 200)),
-        groundedNumbers(turns, text),
+        // The published rates (100, 10 and 400 CU-seconds per 1,000 tokens) are in the Skills: a good answer may quote them.
+        groundedNumbers([...turns, alsoKnown(100, 10, 400)], text),
       ];
     },
   },
