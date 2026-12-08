@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import { CREDENTIAL_REMEDY, type BaselineFailure } from '@/lib/advisor/baseline';
 import type { CapacityBaseline } from '@/lib/advisor/contracts';
 import { stubCapacityBaseline } from '@/lib/advisor/services';
+import { EVERY_MODEL } from '@/lib/flow/allowance';
 import { fuamFigures, heavyOf, summarizeAgents, usageOf, type CostHistory, type Usage } from '@/lib/flow/history';
 import type { CapacityInfo, Catalog, FlowServices } from '@/lib/flow/services';
 import { quantileSorted } from '@/lib/planner/rng';
@@ -38,6 +39,7 @@ export const capacity = (over: Partial<CapacityInfo> = {}): CapacityInfo => ({
 export const CATALOG: Catalog = {
   models: [SALES, FINANCE, ELSEWHERE],
   capacities: [capacity(), capacity({ id: OTHER, name: 'other', sku: 'P1', skuSource: 'metrics' })],
+  allowance: EVERY_MODEL,
 };
 
 export function hour(over: { itemId?: string; itemName?: string; operation: string; operations: number; cuSeconds: number; hourStartUtc?: string }) {

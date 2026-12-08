@@ -102,15 +102,18 @@ export function ResultsPanel({
           </div>
         </div>
         <SkuTable scenario={scenario} plan={plan} onFocus={onFocus} />
-        <div className="grid gap-400 2xl:grid-cols-2">
-          <SensitivityCard plan={plan} />
-          <AssumptionsCard
-            scenario={scenario}
-            plan={plan}
-            confidence={confidence}
-            onCalibrate={onCalibrate}
-            onMethod={onMethod}
-          />
+        {/* Two cards side by side only when the column is as wide as it is on a 1536 px screen; each keeps the height of its own content. */}
+        <div className="@container">
+          <div className="grid items-start gap-400 @min-[62rem]:grid-cols-2">
+            <SensitivityCard plan={plan} />
+            <AssumptionsCard
+              scenario={scenario}
+              plan={plan}
+              confidence={confidence}
+              onCalibrate={onCalibrate}
+              onMethod={onMethod}
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -119,6 +122,7 @@ export function ResultsPanel({
   if (preview === null) return forecast;
 
   // Inert keeps the placeholder numbers out of reach of the keyboard and of screen readers, not only out of sight.
+  // It is greyed, not faded: text drawn at half strength falls under the contrast a reader needs.
   return (
     <div className="flex flex-col gap-300">
       <div
@@ -135,7 +139,7 @@ export function ResultsPanel({
           </Button>
         ) : null}
       </div>
-      <div inert className="pointer-events-none opacity-50 grayscale select-none">
+      <div inert className="pointer-events-none grayscale select-none">
         {forecast}
       </div>
     </div>

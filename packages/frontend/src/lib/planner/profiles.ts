@@ -1,7 +1,7 @@
 import { rlsFactor } from './dax-cost';
 import { TOKEN_CU_SECONDS_PER_1K } from './constants';
 import { Sampler, sigmaFromMedianP95 } from './rng';
-import type { CostProfile } from './types';
+import type { CostProfile, ParametricProfile } from './types';
 
 export interface QuestionDraw {
   queries: number;
@@ -21,6 +21,28 @@ export interface CompiledProfile {
 
 /** Relative spread of the agent cost of one question around its mean. */
 const AGENT_COST_CV = 0.4;
+
+/** The four numbers of a cost per question that someone can set: the admin, a measurement, or the advisor with the admin's approval. */
+export type ProfileValues = Pick<ParametricProfile, 'queriesPerQuestion' | 'daxCuMedian' | 'daxCuP95' | 'agentCuSeconds'>;
+
+/** What a profile is called when nothing has set its cost yet. */
+export const UNMEASURED_NAME = 'Not measured yet';
+
+/** What a profile is called once its numbers were set by hand or by the advisor. */
+export const CUSTOM_NAME = 'Custom questions';
+
+/** Names the planner chose itself, as opposed to ones the user typed (the starter ones are the names plans saved earlier carry). */
+function isAutoName(name: string): boolean {
+  return name === CUSTOM_NAME || name === UNMEASURED_NAME || name === 'Starter assumptions' || name === 'Starter assumptions copy';
+}
+
+/** Applies edits to a profile and keeps an automatic name in step with it: a profile whose numbers were set is no longer "not measured yet". */
+export function applyValues(profile: ParametricProfile, change: Partial<ProfileValues>): ParametricProfile {
+  const next: ParametricProfile = { ...profile, ...change };
+  next.daxCuP95 = Math.max(next.daxCuP95, next.daxCuMedian);
+  if (isAutoName(profile.name)) next.name = CUSTOM_NAME;
+  return next;
+}
 
 export function tokenCuSeconds(
   inputTokens: number,

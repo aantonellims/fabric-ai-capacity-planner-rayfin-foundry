@@ -1,8 +1,7 @@
 import { presetHourly } from './baseline';
 import { AI_MARGIN, LIMITS, SKUS } from './constants';
 import { DAX_TAIL, MAX_RLS_EXTRA_PCT, daxFromMean } from './dax-cost';
-import { DEFAULT_PRESET, UNMEASURED_NAME, getPreset, matchPreset, presetName, type PresetId } from './presets';
-import { tokenCuSeconds } from './profiles';
+import { UNMEASURED_NAME, tokenCuSeconds } from './profiles';
 import type {
   AgentMode,
   Baseline,
@@ -28,46 +27,38 @@ export function newId(prefix: string): string {
 
 export const STARTER_PROFILE_ID = 'starter';
 
-/** Starter cost per question. Real values come from a pilot, see the Calibrate tab. */
-export function starterProfile(preset: PresetId = DEFAULT_PRESET): ParametricProfile {
-  return {
-    kind: 'parametric',
-    id: STARTER_PROFILE_ID,
-    name: presetName(preset),
-    ...getPreset(preset).values,
-  };
-}
+/** How many DAX queries a question runs until the model's history, a test, a pilot or the admin says otherwise. */
+export const DEFAULT_QUERIES_PER_QUESTION = 3;
 
 /**
- * What a model's cost profile starts as: nothing. What a query costs and what the data agent's own tokens cost are
- * zero until the model's history, test queries, a pilot or the admin gives them (a zero shows as an empty field, and the
- * forecast waits for it): the planner does not guess them. A question runs as many queries as a typical one until the
- * admin or a pilot says otherwise.
+ * What a cost profile starts as: nothing. What a query costs and what the data agent's own tokens cost are zero until
+ * the model's history, test queries, a pilot or the admin gives them (a zero shows as an empty field, and the forecast
+ * waits for it): the planner has no figure of its own for them. Only how many queries a question runs starts from an
+ * assumption, which the admin can change.
  */
 export function unmeasuredProfile(): ParametricProfile {
   return {
-    ...starterProfile(DEFAULT_PRESET),
+    kind: 'parametric',
+    id: STARTER_PROFILE_ID,
     name: UNMEASURED_NAME,
+    queriesPerQuestion: DEFAULT_QUERIES_PER_QUESTION,
     ...daxFromMean(0),
     agentCuSeconds: 0,
   };
 }
 
-/** The placeholder cost the planner starts with, which nobody chose: it stands for a preview, never for a measurement. */
-const isPlaceholder = (profile: ParametricProfile): boolean => profile.id === STARTER_PROFILE_ID && matchPreset(profile) !== null;
-
 /** What a query costs is known: a pilot measured questions, or the history, test queries or the admin gave a figure. */
 export function daxCostKnown(profile: CostProfile | undefined): boolean {
   if (!profile) return false;
   if (profile.kind === 'empirical') return profile.samples.length > 0;
-  return profile.daxCuMedian > 0 && !isPlaceholder(profile);
+  return profile.daxCuMedian > 0;
 }
 
 /** What the data agent's own tokens cost is known: a pilot measured it, or the admin or the capacity's agents gave a figure. */
 export function agentCostKnown(profile: CostProfile | undefined): boolean {
   if (!profile) return false;
   if (profile.kind === 'empirical') return profile.samples.some((s) => s.aiCuSeconds > 0);
-  return profile.agentCuSeconds > 0 && !isPlaceholder(profile);
+  return profile.agentCuSeconds > 0;
 }
 
 /** What stops a forecast from being a recommendation: a cost that counts and that nobody measured or typed. */
@@ -127,7 +118,7 @@ export function defaultScenario(): Scenario {
   return {
     version: 1,
     baseline: defaultBaseline(),
-    profiles: [starterProfile()],
+    profiles: [unmeasuredProfile()],
     workloads: [defaultWorkload()],
     usage: defaultUsage(),
     policy: defaultPolicy(),
@@ -246,7 +237,42 @@ function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-function normalizeProfile(value: unknown): CostProfile | null {
+/**
+ * The planner used to start every plan from one of three made-up costs per question, named Light, Typical and Heavy
+ * after their size. A file saved then holds one of them as the profile's numbers (named after it while they were
+ * unchanged), or names the starter in a `preset` field. They were never a measurement, so a plan that still carries one
+ * counts as having no cost: it is read as "not measured yet" and the admin is told.
+ */
+const RETIRED_STARTER_NAMES = ['Light questions', 'Typical questions', 'Heavy questions'] as const;
+/** Queries per question, DAX median, DAX P95 and agent CU-seconds of each retired starter, in the order of the names. */
+const RETIRED_STARTER_NUMBERS = [
+  [2, 1, 10, 1_500],
+  [3, 2, 30, 3_550],
+  [5, 5, 100, 8_050],
+] as const;
+const RETIRED_STARTER_IDS = ['light', 'typical', 'heavy'];
+
+/** The data agent's CU-seconds per question a file gives: the number, or, in files saved before it was one number, what the token counts come to. */
+function agentCuSecondsOf(value: Record<string, unknown>): number {
+  if ('agentCuSeconds' in value) return num(value.agentCuSeconds, 0, 0, 1e7);
+  return tokenCuSeconds(num(value.inputTokens, 0, 0, 5e6), num(value.cachedInputSharePct, 0, 0, 100) / 100, num(value.outputTokens, 0, 0, 5e6));
+}
+
+function isRetiredStarter(value: Record<string, unknown>, name: string): boolean {
+  const named = [value.preset, value.presetId].some((id) => typeof id === 'string' && RETIRED_STARTER_IDS.includes(id.trim().toLowerCase()));
+  if (named) return true;
+  const at = RETIRED_STARTER_NAMES.indexOf(name as (typeof RETIRED_STARTER_NAMES)[number]);
+  if (at < 0) return false;
+  const [queries, median, p95, agent] = RETIRED_STARTER_NUMBERS[at];
+  return value.queriesPerQuestion === queries && value.daxCuMedian === median && value.daxCuP95 === p95 && Math.abs(agentCuSecondsOf(value) - agent) < 1e-6;
+}
+
+/** What a file said, and what the planner could not take from it: the notes are for the admin, once, when it is loaded. */
+interface ProfileNotes {
+  retiredStarter: boolean;
+}
+
+function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | null {
   if (!isRecord(value)) return null;
   const id = str(value.id, newId('pr'));
   const name = str(value.name, 'Cost profile');
@@ -265,31 +291,33 @@ function normalizeProfile(value: unknown): CostProfile | null {
   }
 
   if (value.kind === 'parametric') {
+    if (isRetiredStarter(value, name)) {
+      notes.retiredStarter = true;
+      // The queries per question of a starter were part of it, like its costs: it goes back to where a plan starts.
+      return { ...unmeasuredProfile(), id };
+    }
     // A cost the file does not give stays empty (zero): the planner does not fill it in.
     const median = num(value.daxCuMedian, 0, 0, 1e6);
-    // Files saved before the agent cost became one number carry token counts instead.
-    const fromTokens = tokenCuSeconds(
-      num(value.inputTokens, 0, 0, 5e6),
-      num(value.cachedInputSharePct, 0, 0, 100) / 100,
-      num(value.outputTokens, 0, 0, 5e6)
-    );
     const rlsExtraPct = typeof value.rlsExtraPct === 'number' ? num(value.rlsExtraPct, 0, 0, MAX_RLS_EXTRA_PCT) : undefined;
     return {
       kind: 'parametric',
       id,
       name,
-      queriesPerQuestion: num(value.queriesPerQuestion, 3, 1, 100),
+      queriesPerQuestion: num(value.queriesPerQuestion, DEFAULT_QUERIES_PER_QUESTION, 1, 100),
       daxCuMedian: median,
       daxCuP95: Math.max(median, num(value.daxCuP95, median * DAX_TAIL, 0, 1e7)),
       ...(rlsExtraPct !== undefined ? { rlsExtraPct } : {}),
-      agentCuSeconds: 'agentCuSeconds' in value ? num(value.agentCuSeconds, 0, 0, 1e7) : fromTokens,
+      agentCuSeconds: agentCuSecondsOf(value),
     };
   }
   return null;
 }
 
+/** Said once, when a file that still carries one of the retired starter costs is loaded. */
+export const RETIRED_STARTER_NOTE = `This file used one of the planner’s former starter costs (Light, Typical or Heavy). They were never measurements and are not offered any more, so what a query costs and what the data agent costs are not set, and the queries per question is back to ${DEFAULT_QUERIES_PER_QUESTION}: measure them or type them in step 4.`;
+
 export type ScenarioParseResult =
-  | { ok: true; scenario: Scenario }
+  | { ok: true; scenario: Scenario; /** What the admin should be told about the file, if anything. */ notes: string[] }
   | { ok: false; error: string };
 
 /** Validates untrusted JSON and returns a safe scenario, clamping out-of-range numbers. */
@@ -306,14 +334,15 @@ export function parseScenario(text: string): ScenarioParseResult {
 
   const defaults = defaultScenario();
 
+  const notes: ProfileNotes = { retiredStarter: false };
   const profiles: CostProfile[] = [];
   if (Array.isArray(raw.profiles)) {
     for (const item of raw.profiles) {
-      const profile = normalizeProfile(item);
+      const profile = normalizeProfile(item, notes);
       if (profile && !profiles.some((p) => p.id === profile.id)) profiles.push(profile);
     }
   }
-  if (profiles.length === 0) profiles.push(starterProfile());
+  if (profiles.length === 0) profiles.push(unmeasuredProfile());
 
   const workloads: Workload[] = [];
   if (Array.isArray(raw.workloads)) {
@@ -370,6 +399,7 @@ export function parseScenario(text: string): ScenarioParseResult {
 
   return {
     ok: true,
+    notes: notes.retiredStarter ? [RETIRED_STARTER_NOTE] : [],
     scenario: {
       version: 1,
       baseline: {

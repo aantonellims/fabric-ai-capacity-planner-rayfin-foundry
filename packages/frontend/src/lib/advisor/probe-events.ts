@@ -1,12 +1,17 @@
 /**
  * What the test queries cost, read from the capacity events of the Fabric Platform Monitoring accelerator: one record
  * for each operation, with its own CU cost, a few seconds after it ended. The probes run one at a time and the app
- * knows when each started and ended, so each run is matched to the operation that started in its call; no hour of the
+ * knows when each started and ended, so each run is matched to the operations that started in its call; no hour of the
  * Capacity Metrics app has to be waited for, and no figure is spread over a mix of queries.
  *
  * The first probe after an idle spell makes the service load the model: the events hold that as an operation of the
- * same kind, a second or so before the query's own. The last operation that started in a run's call is its query and
- * the earlier ones are loads, which are taken out of the figures (a load is not what a query costs).
+ * same kind, a second or so before the query's own. The runs of a plan follow each other within seconds, so only the
+ * first run can follow an idle spell: of the operations that started in its call the last is its query and the earlier
+ * ones are loads, which are taken out of the figures (a load is not what a query costs). In every other run all the
+ * operations that started in the call are the query's own and are added up: a query that returned 5,000 rows made two
+ * operations in each of 20 runs of a test (0.256 and 1.248 CU seconds), and taking the last alone counted 17% too
+ * little. The events say nothing that tells a load from a second operation of the query, so a first run that made two
+ * operations of its own is still counted by its last one.
  */
 import { MAX_OPERATIONS_SPAN_MS } from '@rayfin-app/shared';
 
@@ -58,16 +63,19 @@ export function eventsProbeWindow(executions: readonly Pick<ProbeExecution, 'sta
 export interface EventsMatch {
   /** The CU of the query of each run, in the order of the runs; null when no operation was found for it. */
   cus: (number | null)[];
-  /** Operations that started in a call before the query that call ran: the service loading the model. */
+  /** Operations that started in the first call before the query that call ran: the service loading the model. */
   loads: EventOperation[];
+  /** How many runs after the first made more than one operation: all of them are the query's own, added up. */
+  multiple: number;
   /** Operations of the model in the window that no run claims: other people's queries. */
   others: number;
 }
 
 /**
- * Matches each run to the operation of its query. An operation belongs to the run in whose call it started, or else to the
- * nearest run within the tolerance of the clocks; of the operations of one run the last is the query and the earlier
- * ones are loads. The runs of a plan are sequential, so no two calls overlap.
+ * Matches each run to the operations of its query. An operation belongs to the run in whose call it started, or else to
+ * the nearest run within the tolerance of the clocks. In the run that started first the last operation is the query and
+ * the earlier ones are loads; in every other run the operations are all the query's and their CU is added up. The runs
+ * of a plan are sequential, so no two calls overlap.
  */
 export function matchEventOperations(runs: readonly Run[], operations: readonly EventOperation[]): EventsMatch {
   const spans = runs.map((run) => ({ from: run.startMs, to: run.endMs ?? run.startMs + OPEN_EXECUTION_MS }));
@@ -87,13 +95,19 @@ export function matchEventOperations(runs: readonly Run[], operations: readonly 
     else owned[best].push(operation);
   }
 
+  const first = runs.reduce((earliest, run, index) => (run.startMs < runs[earliest].startMs ? index : earliest), 0);
   const loads: EventOperation[] = [];
-  const cus = owned.map((own) => {
+  let multiple = 0;
+  const cus = owned.map((own, index) => {
     if (own.length === 0) return null;
-    loads.push(...own.slice(0, -1));
-    return own[own.length - 1].cuSeconds;
+    if (index === first) {
+      loads.push(...own.slice(0, -1));
+      return own[own.length - 1].cuSeconds;
+    }
+    if (own.length > 1) multiple += 1;
+    return round(own.reduce((total, operation) => total + operation.cuSeconds, 0));
   });
-  return { cus, loads, others };
+  return { cus, loads, multiple, others };
 }
 
 const NO_PLAN: ProbeCostResult = {
@@ -120,6 +134,11 @@ function eventsCaveats(input: { runs: number; matched: number; settled: boolean;
     const cost = round(match.loads.reduce((total, load) => total + load.cuSeconds, 0));
     caveats.push(
       `The service loaded the model before the first probe (${plural(match.loads.length, 'operation', 'operations')}, ${cost} CU seconds). That is a one-off after an idle spell, not a cost per query, so it was taken out.`
+    );
+  }
+  if (match.multiple > 0) {
+    caveats.push(
+      `${plural(match.multiple, 'probe query', 'probe queries')} made more than one operation (a query that returned thousands of rows did, in a test): their CU seconds are added up, so each figure is what the whole query cost.`
     );
   }
   if (settled && matched < runs) {

@@ -10,26 +10,27 @@ import {
 } from './constants';
 import { evaluateSku } from './evaluate';
 import { buildPlan, maxAdoptionScale, withAiMargin } from './plan';
-import {
-  PRESETS,
-  applyValues,
-  getPreset,
-  matchPreset,
-  profilesSummary,
-} from './presets';
-import { expectedQuestionCost, tokenCuSeconds } from './profiles';
+import { CUSTOM_NAME, UNMEASURED_NAME, applyValues, expectedQuestionCost, tokenCuSeconds } from './profiles';
 import { Sampler, createUniform, quantile, sigmaFromMedianP95 } from './rng';
 import {
+  DEFAULT_QUERIES_PER_QUESTION,
+  RETIRED_STARTER_NOTE,
+  agentCostKnown,
   buildSimulationRequest,
-  defaultScenario,
+  costIssues,
+  daxCostKnown,
+  defaultScenario as appDefaultScenario,
   parseScenario,
   scenarioIssues,
   serializeScenario,
-  starterProfile,
+  unmeasuredProfile,
   withMeasuredProfile,
 } from './scenario';
 import { effectiveRuns, sessionCumulative, simulate, simulateAll, smoothCircular } from './simulate';
-import type { CostProfile, EmpiricalProfile, ParametricProfile, Simulation } from './types';
+import type { EmpiricalProfile, ParametricProfile, Simulation } from './types';
+// The app starts with no cost per question, so the specs that need a forecast use a plan that has one (see test/costed.ts).
+import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
+import { isStarterScenario } from '@/lib/flow/readiness';
 
 const policy = { ceilingPct: 80, percentile: 0.95 };
 
@@ -115,7 +116,7 @@ describe('simulation', () => {
     expect(questions).toBeGreaterThan(1600 * 0.95);
     expect(questions).toBeLessThan(1600 * 1.05);
 
-    const expected = expectedQuestionCost(starterProfile(), {
+    const expected = expectedQuestionCost(costedProfile(), {
       countDax: true,
       countTokens: true,
     });
@@ -315,7 +316,7 @@ describe('plan', () => {
   });
 
   it('reports the average load the AI workload adds', () => {
-    const expected = expectedQuestionCost(starterProfile(), { countDax: true, countTokens: true });
+    const expected = expectedQuestionCost(costedProfile(), { countDax: true, countTokens: true });
     const questions = 200 * 8;
     const averageCu = (questions * (expected.daxCu + expected.aiCu)) / 86_400;
     expect(plan.added.averageCu).toBeGreaterThan(averageCu * 0.93);
@@ -625,77 +626,52 @@ describe('scenario files', () => {
   });
 });
 
-describe('starter presets', () => {
-  const costOf = (id: 'light' | 'typical' | 'heavy') =>
-    expectedQuestionCost(starterProfile(id), { countDax: true, countTokens: true });
+describe('the cost per question the app starts with', () => {
+  const costOf = (over: Partial<ParametricProfile>) => expectedQuestionCost(costedProfile(over), { countDax: true, countTokens: true });
 
-  it('start from Typical, which is the documented starter cost', () => {
-    const typical = starterProfile();
-    expect(typical.name).toBe('Typical questions');
-    expect(typical).toMatchObject({
-      queriesPerQuestion: 3,
-      daxCuMedian: 2,
-      daxCuP95: 30,
-      // 50,000 input tokens, half of them cached, and 2,000 output tokens, at the published rates.
-      agentCuSeconds: 3550,
-    });
-    expect(matchPreset(typical)).toBe('typical');
+  it('is none: nobody measured one, so the planner has no figure of its own for a query or for the data agent', () => {
+    const scenario = appDefaultScenario();
+    expect(scenario.profiles).toEqual([
+      { kind: 'parametric', id: 'starter', name: UNMEASURED_NAME, queriesPerQuestion: 3, daxCuMedian: 0, daxCuP95: 0, agentCuSeconds: 0 },
+    ]);
+    expect(daxCostKnown(scenario.profiles[0])).toBe(false);
+    expect(agentCostKnown(scenario.profiles[0])).toBe(false);
+    expect(costIssues(scenario)).toEqual(['The cost of a query on "Data agent on a semantic model" is not measured yet.']);
   });
 
-  it('derive the agent cost from token usage at the published rates', () => {
-    for (const preset of PRESETS) {
-      const { input, cachedSharePct, output } = preset.tokens;
-      expect(preset.values.agentCuSeconds).toBe(
-        tokenCuSeconds(input, cachedSharePct / 100, output)
-      );
-    }
-    expect(getPreset('light').values.agentCuSeconds).toBe(1500);
-    expect(getPreset('heavy').values.agentCuSeconds).toBe(8050);
+  it('counts the figures someone gives, whatever they are, and nothing else', () => {
+    const typed = costedProfile({ daxCuMedian: 0.4, daxCuP95: 3, agentCuSeconds: 0 });
+    expect(daxCostKnown(typed)).toBe(true);
+    expect(agentCostKnown(typed)).toBe(false);
+    expect(agentCostKnown(costedProfile({ agentCuSeconds: 12 }))).toBe(true);
+    expect(daxCostKnown(undefined)).toBe(false);
+    expect(agentCostKnown(undefined)).toBe(false);
   });
 
   it('cost more as the questions get heavier', () => {
-    expect(costOf('light').daxCu).toBeLessThan(costOf('typical').daxCu);
-    expect(costOf('typical').daxCu).toBeLessThan(costOf('heavy').daxCu);
-    expect(costOf('light').aiCu).toBeLessThan(costOf('typical').aiCu);
-    expect(costOf('typical').aiCu).toBeLessThan(costOf('heavy').aiCu);
+    const light = costOf({ daxCuMedian: 1, daxCuP95: 10, agentCuSeconds: 1_500 });
+    const typical = costOf({});
+    const heavy = costOf({ daxCuMedian: 5, daxCuP95: 100, agentCuSeconds: 8_050 });
+    expect(light.daxCu).toBeLessThan(typical.daxCu);
+    expect(typical.daxCu).toBeLessThan(heavy.daxCu);
+    expect(light.aiCu).toBeLessThan(typical.aiCu);
+    expect(typical.aiCu).toBeLessThan(heavy.aiCu);
   });
 
-  it('are told apart from edited values', () => {
-    const edited = applyValues(starterProfile(), { daxCuMedian: 3 });
-    expect(matchPreset(edited)).toBeNull();
-    expect(matchPreset(applyValues(edited, getPreset('light').values))).toBe('light');
+  it('names an unmeasured profile once someone sets a number on it, but never a name the user typed', () => {
+    const empty = unmeasuredProfile();
+    expect(applyValues(empty, { daxCuMedian: 3 }).name).toBe(CUSTOM_NAME);
+    expect(applyValues(empty, { agentCuSeconds: 500 }).name).toBe('Custom questions');
+    expect(applyValues({ ...empty, name: 'Sales agent' }, { daxCuMedian: 3 }).name).toBe('Sales agent');
   });
 
-  it('rename an automatic name but never one the user typed', () => {
-    const typical = starterProfile();
-    expect(applyValues(typical, getPreset('heavy').values).name).toBe('Heavy questions');
-    expect(applyValues(typical, { agentCuSeconds: 500 }).name).toBe('Custom questions');
-
-    const named = { ...typical, name: 'Sales agent' };
-    expect(applyValues(named, getPreset('heavy').values).name).toBe('Sales agent');
-  });
-
-  it('keep the costly query at or above the typical one', () => {
-    const edited = applyValues(starterProfile(), { daxCuMedian: 50 });
+  it('keeps the costly query at or above the median', () => {
+    const edited = applyValues(unmeasuredProfile(), { daxCuMedian: 50 });
     expect(edited.daxCuP95).toBe(50);
     expect(applyValues(edited, { daxCuP95: 10 }).daxCuP95).toBe(50);
   });
 
-  it('are summarised for the section header', () => {
-    expect(profilesSummary([starterProfile('heavy')])).toBe('heavy');
-    expect(profilesSummary([applyValues(starterProfile(), { daxCuMedian: 9 })])).toBe('custom');
-    expect(profilesSummary([starterProfile(), starterProfile('light')])).toBe('2 starter sets');
-    const measured: CostProfile = {
-      kind: 'empirical',
-      id: 'p',
-      name: 'Pilot',
-      samples: [{ queries: 3, daxCuSeconds: 4, aiCuSeconds: 500 }],
-    };
-    expect(profilesSummary([measured])).toBe('measured');
-    expect(profilesSummary([starterProfile(), measured])).toBe('partly measured');
-  });
-
-  it('are replaced when pilot measurements serve every workload', () => {
+  it('is replaced when pilot measurements serve every workload', () => {
     const pilot: EmpiricalProfile = {
       kind: 'empirical',
       id: 'pilot',
@@ -714,19 +690,94 @@ describe('starter presets', () => {
     expect(added.workloads).toEqual(scenario.workloads);
   });
 
-  it('raise the forecast when the questions get heavier', () => {
-    const forecast = (id: 'light' | 'typical' | 'heavy') => {
+  it('raises the forecast when the questions get heavier', () => {
+    const forecast = (over: Partial<ParametricProfile>) => {
       const scenario = {
         ...defaultScenario(),
-        profiles: [starterProfile(id)],
+        profiles: [costedProfile(over)],
         policy: { ...defaultScenario().policy, runs: 40 },
       };
       return buildPlan(scenario, simulateAll(buildSimulationRequest(scenario)));
     };
-    const light = forecast('light').added.averageCu;
-    const typical = forecast('typical').added.averageCu;
-    const heavy = forecast('heavy').added.averageCu;
+    const light = forecast({ daxCuMedian: 1, daxCuP95: 10, agentCuSeconds: 1_500 }).added.averageCu;
+    const typical = forecast({}).added.averageCu;
+    const heavy = forecast({ daxCuMedian: 5, daxCuP95: 100, agentCuSeconds: 8_050 }).added.averageCu;
     expect(light).toBeLessThan(typical);
     expect(typical).toBeLessThan(heavy);
+  });
+});
+
+describe('a scenario file that still carries one of the starter costs the planner used to offer', () => {
+  const RETIRED = {
+    light: { name: 'Light questions', queriesPerQuestion: 2, daxCuMedian: 1, daxCuP95: 10, agentCuSeconds: 1_500 },
+    typical: { name: 'Typical questions', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 3_550 },
+    heavy: { name: 'Heavy questions', queriesPerQuestion: 5, daxCuMedian: 5, daxCuP95: 100, agentCuSeconds: 8_050 },
+  } as const;
+
+  /** A file as the planner saved it, with the first profile replaced. */
+  const fileWith = (profile: Record<string, unknown>) => {
+    const file = JSON.parse(serializeScenario(appDefaultScenario()));
+    file.profiles = [{ kind: 'parametric', id: 'starter', ...profile }];
+    return JSON.stringify(file);
+  };
+
+  it.each(Object.entries(RETIRED))('loads safely with the %s cost ignored, so the cost is not set, and says so', (_id, retired) => {
+    const parsed = parseScenario(fileWith(retired));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    // The queries per question of a starter went with it: it is back to where a plan starts.
+    expect(parsed.scenario.profiles).toEqual([
+      { kind: 'parametric', id: 'starter', name: UNMEASURED_NAME, queriesPerQuestion: DEFAULT_QUERIES_PER_QUESTION, daxCuMedian: 0, daxCuP95: 0, agentCuSeconds: 0 },
+    ]);
+    expect(parsed.notes).toEqual([RETIRED_STARTER_NOTE]);
+    expect(costIssues(parsed.scenario)).toHaveLength(1);
+    // A file nobody changed otherwise is the plan the planner starts from, so it shows what an unchosen model shows, not a forecast.
+    expect(isStarterScenario(parsed.scenario)).toBe(true);
+  });
+
+  it('reads the older form of the same files, which gave the tokens of the data agent and not their sum', () => {
+    const { name, queriesPerQuestion, daxCuMedian, daxCuP95 } = RETIRED.typical;
+    const rest = { name, queriesPerQuestion, daxCuMedian, daxCuP95 };
+    // 50,000 input tokens, half of them cached, and 2,000 output come to 2,500 + 250 + 800 = 3,550 CU-seconds.
+    const parsed = parseScenario(fileWith({ ...rest, inputTokens: 50_000, cachedInputSharePct: 50, outputTokens: 2_000 }));
+    expect(parsed.ok && parsed.scenario.profiles[0]).toMatchObject({ name: UNMEASURED_NAME, agentCuSeconds: 0 });
+    expect(parsed.ok && parsed.notes).toEqual([RETIRED_STARTER_NOTE]);
+    // Other tokens are the admin's own: kept, with their sum.
+    const own = parseScenario(fileWith({ ...rest, inputTokens: 20_000, cachedInputSharePct: 50, outputTokens: 2_000 }));
+    expect(own.ok && own.scenario.profiles[0]).toMatchObject({ name: 'Typical questions', agentCuSeconds: 1_900 });
+    expect(own.ok && own.notes).toEqual([]);
+  });
+
+  it('says it once, however many profiles carry one', () => {
+    const file = JSON.parse(fileWith(RETIRED.typical));
+    file.profiles.push({ kind: 'parametric', id: 'second', ...RETIRED.heavy });
+    const parsed = parseScenario(JSON.stringify(file));
+    expect(parsed.ok && parsed.notes).toEqual([RETIRED_STARTER_NOTE]);
+  });
+
+  it('reads a preset id on a profile the same way, whatever numbers come with it', () => {
+    for (const preset of ['light', 'typical', 'heavy', 'Typical', 'heavy ']) {
+      const parsed = parseScenario(fileWith({ name: 'Sales questions', queriesPerQuestion: 4, daxCuMedian: 7, daxCuP95: 70, agentCuSeconds: 900, preset }));
+      expect(parsed.ok && parsed.scenario.profiles[0], preset).toMatchObject({ name: UNMEASURED_NAME, queriesPerQuestion: DEFAULT_QUERIES_PER_QUESTION, daxCuMedian: 0, agentCuSeconds: 0 });
+      expect(parsed.ok && parsed.notes, preset).toEqual([RETIRED_STARTER_NOTE]);
+    }
+    const byId = parseScenario(fileWith({ name: 'Custom questions', queriesPerQuestion: 3, daxCuMedian: 2, daxCuP95: 30, agentCuSeconds: 3_550, presetId: 'typical' }));
+    expect(byId.ok && byId.notes).toEqual([RETIRED_STARTER_NOTE]);
+  });
+
+  it('keeps a cost the admin typed, even when it is called Typical questions or has the same numbers as one', () => {
+    const edited = parseScenario(fileWith({ ...RETIRED.typical, agentCuSeconds: 2_100 }));
+    expect(edited.ok && edited.scenario.profiles[0]).toMatchObject({ name: 'Typical questions', daxCuMedian: 2, agentCuSeconds: 2_100 });
+    expect(edited.ok && edited.notes).toEqual([]);
+    const renamed = parseScenario(fileWith({ ...RETIRED.typical, name: 'Sales agent' }));
+    expect(renamed.ok && renamed.scenario.profiles[0]).toMatchObject({ name: 'Sales agent', daxCuMedian: 2, agentCuSeconds: 3_550 });
+    expect(renamed.ok && renamed.notes).toEqual([]);
+  });
+
+  it('says nothing about a file saved by this planner', () => {
+    const parsed = parseScenario(serializeScenario(appDefaultScenario()));
+    expect(parsed.ok && parsed.notes).toEqual([]);
+    const costed = parseScenario(serializeScenario(defaultScenario()));
+    expect(costed.ok && costed.notes).toEqual([]);
   });
 });

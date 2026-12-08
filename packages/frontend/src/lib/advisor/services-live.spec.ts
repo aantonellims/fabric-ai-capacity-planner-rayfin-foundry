@@ -476,11 +476,14 @@ describe('test queries read from the capacity events', () => {
     expect(fuamMetrics.queries).toHaveLength(0);
   });
 
-  it('say why the events cannot be used when the app refused the read, and never turn to the metrics for that', async () => {
-    const readEventOperations = vi.fn(async () => ({ ok: false as const, code: 'not-allowed', message: 'This semantic model is not on the list of models the app may read.' }));
+  it.each([
+    ['not-allowed', 'This semantic model is not on the list of models this app may read.'],
+    ['not-configured', 'The allow-list of this app is not set, so it reads no model. Ask the person who deployed the app to deploy it again with the allowed models.'],
+  ])('say why the events cannot be used when the app refused the read (%s), and never turn to the metrics for that', async (code, message) => {
+    const readEventOperations = vi.fn(async () => ({ ok: false as const, code, message }));
     const metrics = costExecutor({ itemCapacity: MSF1, hours: [hourRow('2026-01-19T10:00:00', 24, 2)] });
     const services = createLiveServices(scenario({ current: 'F8' }), deps({ metrics, eventsConnection: connected, readEventOperations, now: later }));
-    expect(await services.readProbeCosts(plan, run)).toMatchObject({ ok: false, code: 'error', source: 'events' });
+    expect(await services.readProbeCosts(plan, run)).toMatchObject({ ok: false, code: 'error', source: 'events', message });
     expect(metrics.queries).toHaveLength(0);
   });
 });

@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { averagePct, presetHourly } from '@/lib/planner/baseline';
 import { daxMean } from '@/lib/planner/dax-cost';
 import {
-  defaultScenario,
   defaultWorkload,
   parseScenario,
   serializeScenario,
-  starterProfile,
 } from '@/lib/planner/scenario';
 import type { Baseline, EmpiricalProfile, Scenario } from '@/lib/planner/types';
+// The app starts with no cost per question, so these specs start from a plan that has one (see test/costed.ts).
+import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
 
 import type { ScenarioPatch } from './contracts';
 import { applyScenarioPatch } from './patch';
@@ -240,7 +240,7 @@ describe('applyScenarioPatch: cost per question', () => {
 
   it('keeps a name the admin typed', () => {
     const scenario = base();
-    scenario.profiles = [{ ...starterProfile(), name: 'Finance questions' }];
+    scenario.profiles = [{ ...costedProfile(), name: 'Finance questions' }];
     const result = ok(apply(scenario, { cost: { daxCuAverage: 3 } }));
     expect(result.scenario.profiles[0].name).toBe('Finance questions');
   });
