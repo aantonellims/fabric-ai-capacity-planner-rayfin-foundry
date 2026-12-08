@@ -481,11 +481,12 @@ REACHABILITY = [
     ("PyPI", "https://pypi.org/simple/pip/"),
     ("PyPI files", "https://files.pythonhosted.org/"),
     ("azd downloads", "https://azuresdkartifacts.z5.web.core.windows.net/"),
-    ("npm packages of the app", "https://ms-feed-25.pkgs.visualstudio.com/"),
+    ("npm packages of the app", "https://registry.npmjs.org/"),
     ("Microsoft sign-in", "https://login.microsoftonline.com/"),
     ("Azure Resource Manager", "https://management.azure.com/"),
     ("Microsoft Graph", "https://graph.microsoft.com/"),
     ("Fabric API", "https://api.fabric.microsoft.com/"),
+    ("Power BI API (FUAM's data)", "https://api.powerbi.com/"),
     ("Microsoft Foundry", "https://ai.azure.com/"),
 ]
 PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model_capacity",

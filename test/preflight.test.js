@@ -157,8 +157,12 @@ const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamMod
 };
 // What Fabric IQ answers for an id: a semantic model in the Sales workspace.
 const resolveSales = async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: SALES_WS }]));
+// What the Power BI API answers for FUAM's newest reading, 2 hours before NOW: no test reaches the network.
+const NOW = Date.parse('2026-11-12T12:00:00Z');
+const newestReading = (time) => async () => ({ status: 200, json: { results: [{ tables: [{ rows: [{ '[newest]': time }] }] }] } });
+const freshFuam = newestReading('2026-11-12T10:00:00');
 const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
-  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, ...deps,
+  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, ...deps,
 });
 // A run that names FUAM's workspace, unless the test names FUAM itself or goes without it: a run that does not name it fails its check (the tests of that are below).
 const namesFuam = (args) => (args.some((arg) => arg === '--skip-fuam' || arg.startsWith('--fuam-')) ? args : ['--fuam-workspace', 'FUAM', ...args]);
@@ -170,7 +174,7 @@ const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [en
 test('everything in place: every check is ok and the run may go on', async () => {
   const result = await preflight([]);
   assert.equal(result.ok, true);
-  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok' });
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
   assert.equal(result.checks.find((entry) => entry.id === 'allowed-model-1').detail, `"Sales model" (${SALES}) in the workspace "Sales", on the capacity Cap One (F8, Active)`);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
@@ -337,9 +341,9 @@ test('a what-if checks Azure only, and each step checks what it needs', async ()
   const whatIf = await preflight(['--what-if']);
   assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
   const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
-    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales,
+    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW,
   });
-  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1']);
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
   const stepOne = await preflight(['--skip-rayfin']);
   assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
@@ -408,9 +412,74 @@ test('each check says so when it starts, so that a run that takes a minute is no
   assert.deepEqual(lines.slice(0, 4), ['  checking Node.js ...', '  checking Azure CLI ...', '  checking Azure sign-in ...', '  checking Subscription ...']);
   for (const label of ['Microsoft Entra', 'Model quota', 'Azure Developer CLI', 'Fabric access', 'Rayfin CLI', 'FUAM']) assert.ok(lines.includes(`  checking ${label} ...`), label);
   assert.ok(lines.some((line) => line.startsWith('  checking the allowed model ')), 'and each model');
+  assert.ok(lines.includes('  reading how recent FUAM\'s data is (capacity Cap One) ...'), 'and the data of FUAM, for the capacity of the model');
   const quiet = [];
   const original = console.log;
   console.log = (...args) => quiet.push(args.join(' '));
   try { await preflight([]); } finally { console.log = original; }
   assert.deepEqual(quiet, [], 'the preflight prints nothing by itself: the script that runs it does');
+});
+
+// The Fabric REST API with FUAM's refresh pipeline in it: `runs` are its job instances, `definition` the answer of Get Item Definition.
+const PIPE = '33333333-3333-4333-8333-333333333333';
+const withPipeline = ({ runs = [], definition = { status: 403, json: {} } } = {}) => async (method, route) => {
+  if (route === `/workspaces/${WS}/items?type=DataPipeline`) return { status: 200, json: { value: [{ id: PIPE, displayName: 'Load_Capacity_Metrics_E2E' }] } };
+  if (route === `/workspaces/${WS}/items/${PIPE}/jobs/instances`) return { status: 200, json: { value: runs } };
+  if (route === `/workspaces/${WS}/items/${PIPE}/getDefinition`) return definition;
+  return fabricStub()(method, route);
+};
+
+test('how recent FUAM\'s data is is read for the capacity of each model the app may read, as this account: an old reading is a warning with the remedy, and never stops the run', async () => {
+  const asked = [];
+  const reading = (time) => async (call) => { asked.push(call); return newestReading(time)(); };
+  const fresh = await preflight([], { executeQuery: reading('2026-11-12T10:00:00') });
+  assert.equal(statusOf(fresh)['fuam-data-1'], 'ok');
+  assert.equal(statusOf(fresh)['fuam-pipeline'], undefined, 'the pipeline is only looked at when the data is old');
+  assert.deepEqual({ workspaceId: asked[0].workspaceId, modelId: asked[0].modelId }, { workspaceId: WS, modelId: MODEL }, 'FUAM\'s core model, in its workspace');
+  assert.match(asked[0].dax, new RegExp(`CapacityId\\] IN \\{ "${CAP}" \\}`), 'the capacity that the Sales model is on');
+
+  const old = await preflight([], { executeQuery: reading('2026-11-11T09:00:00'), fabric: withPipeline({
+    runs: [{ status: 'Failed', invokeType: 'Manual', startTimeUtc: '2026-11-10T08:00:00', failureReason: { message: 'Capacity Metrics data structure is not compatible' } }],
+  }) });
+  assert.equal(old.ok, true, 'a warning does not stop the run');
+  assert.equal(statusOf(old)['fuam-data-1'], 'warn');
+  assert.equal(statusOf(old)['fuam-pipeline'], 'warn');
+  const shown = formatChecks(old.checks);
+  assert.match(shown, /\[warn\] FUAM data +the capacity "Cap One": the newest reading is 27 hours old \(2026-11-11 09:00 UTC\): older than 6 hours[^\n]*\n +-> Run Load_Capacity_Metrics_E2E in the FUAM workspace "FUAM"/);
+  assert.match(shown, /\[warn\] FUAM pipeline +Load_Capacity_Metrics_E2E in "FUAM": last run Failed on 2026-11-10 08:00 UTC: Capacity Metrics data structure is not compatible/);
+  assert.match(shown, /could not be read: its parameters \(HTTP 403: reading the definition needs read and write access to the pipeline/);
+  assert.match(shown, /Ready to deploy \(2 warnings\)\./);
+});
+
+test('with every model allowed FUAM\'s newest reading of any capacity is read, and without FUAM nothing is asked about it', async () => {
+  const asked = [];
+  const reading = async (call) => { asked.push(call); return freshFuam(); };
+  const everything = await preflight(['--allow-all-models'], { executeQuery: reading });
+  assert.equal(asked.length, 1);
+  assert.doesNotMatch(asked[0].dax, /CapacityId/, 'no capacity is known: the newest reading of all');
+  assert.match(everything.checks.find((entry) => entry.id === 'fuam-data-1').detail, /^FUAM \(any capacity\): the newest reading is 2 hours old/);
+
+  const never = async () => { throw new Error('FUAM must not be asked'); };
+  assert.equal(statusOf(await preflight(['--skip-fuam'], { executeQuery: never }))['fuam-data-1'], undefined);
+  const unnamed = await checksOf(['--subscription', SUB, '--allowed-models', SALES], { executeQuery: never });
+  assert.equal(statusOf(unnamed).fuam, 'fail');
+  assert.equal(statusOf(unnamed)['fuam-data-1'], undefined, 'FUAM that was not found is not asked');
+  const broken = await preflight([], { executeQuery: async () => { throw new Error('boom'); } });
+  assert.equal(statusOf(broken)['fuam-data-1'], 'warn', 'whatever goes wrong in the reading is a warning');
+  assert.equal(broken.ok, true);
+});
+
+test('the reading of FUAM uses a token for the Power BI API of the signed-in account, and a token that cannot be had is a warning', async () => {
+  const resources = [];
+  const sent = [];
+  const stub = async (url, init) => { sent.push({ url: String(url), auth: init.headers.Authorization }); return { status: 200, text: async () => JSON.stringify({ results: [{ tables: [{ rows: [{ '[newest]': '2026-11-12T10:00:00' }] }] }] }) }; };
+  const result = await preflight([], { executeQuery: undefined, fetch: stub, token: (resource) => { resources.push(resource); return 'a-token'; } });
+  assert.equal(statusOf(result)['fuam-data-1'], 'ok');
+  assert.ok(resources.includes('https://analysis.windows.net/powerbi/api'));
+  assert.deepEqual(sent, [{ url: `https://api.powerbi.com/v1.0/myorg/groups/${WS}/datasets/${MODEL}/executeQueries`, auth: 'Bearer a-token' }]);
+
+  const noToken = await preflight([], { executeQuery: undefined, fetch: stub, token: (resource) => { if (/powerbi/.test(resource)) throw new Error('no token'); return 'a-token'; } });
+  assert.equal(statusOf(noToken)['fuam-data-1'], 'warn');
+  assert.match(noToken.checks.find((entry) => entry.id === 'fuam-data-1').detail, /no token for the Power BI API can be issued for this sign-in/);
+  assert.equal(noToken.ok, true);
 });

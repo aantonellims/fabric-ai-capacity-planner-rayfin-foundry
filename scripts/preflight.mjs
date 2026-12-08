@@ -10,6 +10,7 @@ import { shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
+import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
@@ -414,6 +415,7 @@ export async function runPreflight(options, deps = {}) {
 
     // FUAM is the default source of the planner and is not deployed from here. It is checked where the options say it is: it is never looked for without being named, but a run that
     // did not name it is told where this account can read it.
+    let fuamModel;
     if (options.skipFuam) {
       checks.push(check('fuam', 'FUAM', 'warn', 'skipped (--skip-fuam): the app will not read FUAM', 'Without it the app reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'));
     } else {
@@ -424,6 +426,7 @@ export async function runPreflight(options, deps = {}) {
           return check('fuam', 'FUAM', 'fail', 'the workspace of FUAM is not given: the deployment does not look for FUAM by itself', `${fuamHint(where)} ${fix}`);
         }
         const found = await findFuam(options, request);
+        fuamModel = found.model;
         return found.model
           ? check('fuam', 'FUAM', 'ok', `${found.model.modelName} in "${found.model.workspaceName}" will be connected`)
           : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model. ${fix}`);
@@ -445,6 +448,22 @@ export async function runPreflight(options, deps = {}) {
       }
     } else if (options.allowedModels === undefined) {
       checks.push(check('allowed-models', 'Allowed models', 'warn', 'not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models', ALLOW_LIST_NOT_GIVEN.replace(/\n\s+/g, ' ')));
+    }
+
+    // How recent FUAM's data is for the capacities the app will serve (those of the models it may read, or any capacity when it may read every model), as this account reads it. An old or an
+    // unreadable reading is a warning with what to do, never a failure: the deployment does not need the data, the app's users do.
+    if (fuamModel) {
+      const served = checks.filter((entry) => entry.id.startsWith('allowed-model-') && entry.capacity).map((entry) => entry.capacity);
+      const execute = deps.executeQuery ?? (async (call) => {
+        let token;
+        try { token = (deps.powerBiToken ?? (() => (deps.token ?? azureToken)(POWER_BI_RESOURCE)))(); } catch { throw Object.assign(new Error('no token'), { code: 'NO_TOKEN' }); }
+        return executeQuery({ ...call, token, request: deps.fetch ?? fetch });
+      });
+      try {
+        checks.push(...await checkFuamFreshness({ fuam: fuamModel, capacities: served, execute, request, now: deps.now ?? Date.now(), pause, progress }));
+      } catch (error) {
+        checks.push(check('fuam-data-1', 'FUAM data', 'warn', `could not be read (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`, 'Run the check again. The deployment does not need this: it tells you how recent the data the app will show is.'));
+      }
     }
   }
 

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILD_INFO_FILE } from '../scripts/lib/build-info.mjs';
 import { SECRET_NAME } from '../scripts/lib/allowlist.mjs';
+import { FRESH_WITHIN_HOURS, FUAM_TABLE, STALE_AFTER_HOURS, newestTimepointQuery } from '../scripts/lib/fuam-freshness.mjs';
 
 // Contracts between the deployment scripts and the app: each test reads the source of the other side, so that a change on one side that the other does not follow fails here.
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -41,4 +42,32 @@ test('the version of the root package.json is the version in the build info of t
   assert.ok(built, `${file} has no version: it exports BUILD_INFO = { version, commit }`);
   assert.equal(built, JSON.parse(read('package.json')).version, 'the version of the app and of the package must be the same one');
   assert.match(source, /\bcommit\s*:\s*(['"])\$Format:%h\$\1/, 'the commit is the placeholder that git archive replaces');
+});
+
+// A number that the app names (a constant, in the file or the one that defines it) or writes out.
+const numberOf = (expression, source) => {
+  if (/^\d+$/.test(String(expression))) return Number(expression);
+  const named = new RegExp(`\\b(?:const|let)\\s+${expression}\\b[^=\\n]*=\\s*(\\d+)`).exec(source);
+  return named ? Number(named[1]) : undefined;
+};
+
+test('how recent FUAM\'s data is is judged with the thresholds of the app: up to date within 6 hours, stale after 48', () => {
+  const state = read('packages/frontend/src/lib/flow/fuam.ts');
+  const aggregate = read('packages/frontend/src/lib/advisor/baseline/aggregate.ts');
+  const body = /export function fuamState[\s\S]*?\n}/.exec(state)?.[0];
+  assert.ok(body, 'fuamState is in lib/flow/fuam.ts');
+  const fresh = /ageHours\s*<=\s*([A-Za-z_]\w*|\d+)/.exec(body)?.[1];
+  assert.equal(numberOf(fresh, `${state}\n${aggregate}`), FRESH_WITHIN_HOURS, 'the hours within which the app calls FUAM up to date (fuamState)');
+  assert.equal(numberOf('STALE_AFTER_HOURS', aggregate), STALE_AFTER_HOURS, 'the hours after which the app calls a reading stale (aggregate.ts)');
+  const chip = read('packages/frontend/src/components/inputs/LoadView.tsx');
+  for (const [, hours] of chip.matchAll(/ageHours\s*(?:<=|>)\s*(\d+)/g)) assert.equal(Number(hours), FRESH_WITHIN_HOURS, 'the chip of the load view says the same hours as fuamState');
+});
+
+test('the newest reading of a capacity is asked for with the query of the app, word for word, from the same table', () => {
+  const spec = read('packages/frontend/src/lib/advisor/baseline/queries.spec.ts');
+  const expected = /newestTimepointQuery\(ID\)\)\.toBe\(`([\s\S]*?)`\)/.exec(spec)?.[1];
+  const id = /const ID = '([^']+)'/.exec(spec)?.[1];
+  assert.ok(expected && id, 'queries.spec.ts states the query of the newest timepoint');
+  assert.equal(newestTimepointQuery(id), expected, 'the query of the preflight is the query of the app');
+  assert.ok(read('packages/frontend/src/lib/advisor/baseline/queries.ts').includes(`const FUAM = '${FUAM_TABLE}'`), 'and the table is the one the app reads');
 });

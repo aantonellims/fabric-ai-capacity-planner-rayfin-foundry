@@ -175,7 +175,10 @@ export async function fabric(method, route, body, { token = azureToken('https://
     }
     const text = await response.text();
     let json; try { json = JSON.parse(text); } catch { json = text; }
-    return { status: response.status, json };
+    // A long-running operation (202) says where to ask about it and when: kept only when the answer carries them.
+    const operationId = response.headers.get('x-ms-operation-id');
+    const retryAfter = Number(response.headers.get('retry-after'));
+    return { status: response.status, json, ...(operationId ? { operationId } : {}), ...(Number.isFinite(retryAfter) && response.headers.get('retry-after') ? { retryAfter } : {}) };
   }
 }
 

@@ -110,6 +110,15 @@ test('the catalog search is a POST that only reads, so a dropped connection is r
   });
 });
 
+test('an operation that Fabric starts in the background is returned with where to ask about it and when, and an answer without those headers is as it was', async () => {
+  await withFetch([{ status: 202, headers: { 'x-ms-operation-id': 'op-1', 'retry-after': '3' } }], async () => {
+    assert.deepEqual(await fabric('POST', '/workspaces/w/items/i/getDefinition', undefined, { token: 't', wait: noWait }), { status: 202, json: '', operationId: 'op-1', retryAfter: 3 });
+  });
+  await withFetch([{ status: 200, body: '{}' }], async () => {
+    assert.deepEqual(await fabric('GET', '/x', undefined, { token: 't', wait: noWait }), { status: 200, json: {} });
+  });
+});
+
 test('a command whose path contains spaces runs, with arguments that contain spaces', () => {
   // "C:\Program Files\nodejs\node.exe" is how most Windows machines start every deployment script.
   const dir = mkdtempSync(join(tmpdir(), 'cup exec '));

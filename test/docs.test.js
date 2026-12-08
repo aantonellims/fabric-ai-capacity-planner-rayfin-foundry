@@ -127,3 +127,14 @@ test('the documentation does not promise more than has been done: what ran end t
   assert.match(notebook, /treat a first run in another tenant as a test/);
   for (const doc of DOCS) assert.doesNotMatch(read(doc), /\b(100 ?%|perfectly|fully) (tested|verified|validated)\b/i, doc);
 });
+
+test('the npm packages come from registry.npmjs.org: the guides and the notebook name that address and say how a mirror is used, and nothing names the Azure DevOps feed or its redirect hosts any more', () => {
+  const sources = { 'the cells of the notebook': readFileSync(SOURCE, 'utf8'), 'the generated notebook': read('deploy/Deploy_AI_Capacity_Planner.ipynb') };
+  for (const [name, text] of Object.entries(sources)) assert.match(text, /\(\\?"npm packages of the app\\?", \\?"https:\/\/registry\.npmjs\.org\/\\?"\)/, `${name} tests that the packages can be reached at registry.npmjs.org`);
+  for (const guide of ['docs/deployment.md', 'docs/deploy-from-notebook.md']) {
+    const text = read(guide);
+    assert.match(text, /registry\.npmjs\.org/, `${guide} names where the packages come from`);
+    assert.match(text, /npm config set registry <url>/, `${guide} says how a registry or mirror is configured`);
+  }
+  for (const [name, text] of [...Object.entries(sources), ...DOCS.map((doc) => [doc, read(doc)])]) assert.doesNotMatch(text, /ms-feed|vsblob|vsassets|pkgs\.visualstudio/i, name);
+});
