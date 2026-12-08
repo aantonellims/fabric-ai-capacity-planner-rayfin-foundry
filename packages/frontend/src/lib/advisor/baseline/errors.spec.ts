@@ -39,7 +39,7 @@ describe('error mapping', () => {
   });
 
   it('tells a capacity over its limits from an expired sign-in, though the engine answers with the same code', () => {
-    // Read on 2026-11-15 from capacity001 (F8), which hosts the Capacity Metrics model, while it was throttled.
+    // Read on 2026-11-15 from a test capacity (F8) that hosts the Capacity Metrics model, while it was throttled.
     const throttled = {
       category: 'api',
       code: 'DatasetExecuteQueriesError',
@@ -57,7 +57,7 @@ describe('error mapping', () => {
   });
 
   it('tells a model that could not be opened from an expired sign-in', () => {
-    // Read on 2026-11-16 from the Capacity Metrics model of capacity001, once its throttling had cleared and before the model answered again.
+    // Read on 2026-11-16 from the Capacity Metrics model of a test capacity, once its throttling had cleared and before the model answered again.
     const notOpened = {
       category: 'api',
       code: 'DatasetExecuteQueriesError',

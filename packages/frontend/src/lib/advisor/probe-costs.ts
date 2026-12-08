@@ -194,8 +194,8 @@ export function firstWholeDay(fromUtc: Date, modelOffsetHours = 0): string {
  * The days of the item history that count queries with no user (the app does not record why: answers from a cache
  * or work the service started). One row per item, day, operation and user: the app's daily item history
  * (the key joins the capacity, workspace and item ids, the item kind, the operation, the user and the utilization
- * type, so a `Query` with no user is a key that ends in `DatasetQueryInteractive`). Read on 2026-11-15 against the
- * live model: of 9,774 rows and 643,045 operations on capacity001 in two weeks, four such rows, one of them 692
+ * type, so a `Query` with no user is a key that ends in `DatasetQueryInteractive`). Read on 2026-11-15 against a
+ * live model: of 9,774 rows and 643,045 operations on a test capacity in two weeks, four such rows, one of them 692
  * queries of one model on one evening that cost 0 CU seconds, which the hourly table counts as queries like any
  * other. The items are asked for by a search on the key, in both letter cases, as `buildHeavyQuery` does, so the
  * answer is a handful of rows however large the capacity is; `fromDay` is the first whole day on the model's clock

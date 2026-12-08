@@ -287,7 +287,7 @@ describe('get_scenario', () => {
   it('gives the id of the model a workload stands for, so the model is reached without a search by name', async () => {
     const scenario = smallScenario();
     scenario.workloads = [
-      { ...scenario.workloads[0], id: modelWorkloadId('FAB1C003-0000-4000-8000-000000000003'), name: 'ManufacturingOps' },
+      { ...scenario.workloads[0], id: modelWorkloadId('FAB1C003-0000-4000-8000-000000000003'), name: 'Reference model' },
       scenario.workloads[0],
     ];
     const { ctx } = setup({ scenario });

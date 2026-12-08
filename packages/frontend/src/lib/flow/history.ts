@@ -12,7 +12,7 @@
  *   mean was 1.25 CU-s, 0.61 for the demo model.
  * - **Data agent**: the operation `AI Query` on items of kind LlmPlugin, billed by the token as a background
  *   operation (docs: 100 CU-s per 1K input tokens, 10 cached, 400 per 1K output; the DAX the agent runs is billed
- *   separately as `Query` on the model). Read on capacity001 on 2026-11-14: 4 agents, 205 requests, 1,677 to 8,817
+ *   separately as `Query` on the model). Read on a test capacity on 2026-11-14: 4 agents, 205 requests, 1,677 to 8,817
  *   CU-s each, mean 4,389. It is kept as a reference for the admin who chooses to count the data agent too: the
  *   agents of a capacity are not the ones of the model being planned.
  *
@@ -490,7 +490,7 @@ const idList = (ids: readonly string[]): string =>
  * ended (succeeded, failed, cancelled, rejected, invalid), their CU seconds and the users of the day, with no row per
  * query. `fromUtc` is the first day, `toUtc` the day after the last.
  *
- * Read live on 2026-11-16 on capacity001: `Query` on the semantic model ManufacturingOps, 3 to 14 November, 838
+ * Read live on 2026-11-16 on a test capacity: `Query` on one semantic model, 3 to 14 November, 838
  * operations of which 692 were rejected, and 226.6 CU seconds; `XMLA Read Operation` on the same model, 3,047
  * operations and 2,132 CU seconds; `AI Query`, 205 operations and 899,830 CU seconds on the capacity.
  */
