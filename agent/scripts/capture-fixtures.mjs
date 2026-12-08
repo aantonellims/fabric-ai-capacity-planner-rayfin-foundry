@@ -1,16 +1,13 @@
 // Captures real Fabric IQ MCP outputs as text fixtures (the same text the app's fabricIq function returns).
 // Usage: node scripts/capture-fixtures.mjs <outDir>
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { azToken } from './az-token.mjs';
 
 const outDir = resolve(process.argv[2] ?? './fixtures');
 mkdirSync(outDir, { recursive: true });
 const url = 'https://api.fabric.microsoft.com/v1/mcp/fabriciq';
-const token = execFileSync('az', ['account', 'get-access-token', '--resource', 'https://api.fabric.microsoft.com', '--query', 'accessToken', '-o', 'tsv'], {
-  encoding: 'utf8',
-  shell: process.platform === 'win32',
-}).trim();
+const token = azToken('fabric');
 
 let session;
 async function rpc(method, params, id) {
