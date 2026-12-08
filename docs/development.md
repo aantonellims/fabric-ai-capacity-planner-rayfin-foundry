@@ -24,6 +24,10 @@ npm run dev           # Rayfin services, local functions and the frontend
 
 Do not run the type-check and the build at the same time: they share a build-info file.
 
+**The allow-list in development.** The functions read the secret `ALLOWED_MODEL_IDS` (a list of semantic-model ids, or `*` for every model; `packages/functions/src/allow-list.ts`) and refuse every model while it is missing, blank or holds no valid id. A development session where it is not set therefore shows "not set up to read any semantic model" in step 1, and the Advisor's Fabric IQ calls answer `not-configured`: that is the intended state, not a bug. Set it the way the other secrets are set (`echo "<model-guid>" | npx rayfin secret set ALLOWED_MODEL_IDS --stdin`; `*` on a development workspace only).
+
+**The version.** `packages/shared/src/build-info.ts` holds the version and the short commit of the build. The commit is the placeholder `$Format:%h$`, which `git archive` replaces (the file is marked `export-subst` in `.gitattributes`), so a clone shows the version alone and a downloaded archive shows both; a build can give the commit by the environment variable `APP_COMMIT`. The version must equal the one in the `package.json` of `packages/frontend`, `packages/functions` and `packages/shared`: a test fails when it does not, so change them together. The Method tab, the copied summary and the `buildInfo` function (which the deployment's smoke check calls) all read it.
+
 **Connectors and `npm run dev`.** Starting `npx rayfin dev` clears the connector settings on the app's backend, so the browser's connector calls answer 404 ("not declared in this project's rayfin.config.yaml") until you run `npx rayfin up --workspace-id <guid> --item-name <name> --exclude-services staticHosting,functions`. It also means that a dev session on a deployed app removes the connectors from that deployed app: finish with a full `npx rayfin up`, or run the deployment again ([Deployment](deployment.md)).
 
 **`rayfin/rayfin.yml` and the connectors.** The committed file declares no connector: the ids of FUAM (and of the Capacity Metrics model) belong to one tenant. The app is wired to both connectors by name in `packages/frontend/src/lib/connectors.ts`, which holds no id. The deployment (`scripts/deploy-rayfin.mjs`) writes the connectors of the tenant it deploys to into `rayfin/rayfin.yml`, and `rayfin up` deploys from that file. In a clone that you will push, do not commit those lines.
@@ -38,7 +42,7 @@ Three files are generated and committed; a test of `npm run test:deploy` fails w
 | `deploy/Deploy_AI_Capacity_Planner.ipynb` | `scripts/build-deploy-notebook.mjs`, from `deploy/notebook/deploy.cells.py` (the readable source of the notebook) | `node scripts/build-deploy-notebook.mjs` |
 | `docs/img/architecture.svg` | `scripts/build-architecture-diagram.mjs`, from the agent, the functions of the app and the default model (the icons are in `docs/img/icons`) | `node scripts/build-architecture-diagram.mjs` |
 
-Change the source, build, and commit both.
+Change the source, build, and commit both. The diagram counts the functions of the app, so adding or removing one changes it (and the picture's text in the README and in [Architecture](architecture.md), which a test keeps equal to the diagram's own description).
 
 ## Project layout
 
@@ -59,7 +63,8 @@ packages/frontend/src/
 ├── hooks/                  use-planner, use-advisor, use-flow
 ├── components/             `flow/` (the four steps), inputs, results, Calibrate, Method, and `advisor/` (panel and cards)
 └── queries/                Vega-Lite specs for the day chart and the sensitivity chart
-packages/functions/src/     agentTurn, fabricIq, listCapacities, capacityEventsStatus and capacityEventOperations (Rayfin functions)
+packages/functions/src/     agentTurn, fabricIq, allowedModels, buildInfo, listCapacities, capacityEventsStatus and capacityEventOperations (Rayfin functions)
+packages/shared/src/        What the browser and the functions share: contracts, limits, and the build (version and short commit) in build-info.ts
 agent/                      The Foundry agent: instructions, skills, agent.json, azure.yaml, eval harness
 demo-model/                 A demo semantic model and the scripts that create it
 rayfin/                     Rayfin project settings (rayfin.yml)

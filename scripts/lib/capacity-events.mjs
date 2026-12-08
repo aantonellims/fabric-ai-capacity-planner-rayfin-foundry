@@ -34,6 +34,33 @@ export function capacityEventsProblems(options) {
   return problems;
 }
 
+// The accelerator's Eventstream only receives the operation events of capacities in the region of its own workspace: Fabric answers "Cross-region is not supported for
+// Microsoft.Fabric.CapacityOperationEvents" (seen live: capacityRegion=francecentral, subscriberRegion=westus3, the source failed while the Overview source of the same capacity kept running).
+// The query address of the database does not say which region the accelerator is in, so what the check can say is which regions the capacities of the app are in: { status, detail, fix },
+// or undefined when no capacity of the app is known with its region. `served` is [{ id, name, region }].
+export const ACCELERATOR_REGION_RULE = 'The workspace of the accelerator has to be on a capacity in the same region as the capacities it watches: Fabric refuses the operation events of a capacity in another region ("Cross-region is not supported for Microsoft.Fabric.CapacityOperationEvents").';
+export function acceleratorRegionCheck(served) {
+  const byRegion = new Map();
+  for (const capacity of Array.isArray(served) ? served : []) {
+    const region = String(capacity?.region ?? '').trim();
+    if (!region) continue;
+    const key = region.toLowerCase().replace(/\s+/g, '');
+    const entry = byRegion.get(key) ?? { region, names: [] };
+    const name = capacity.name ?? capacity.id;
+    if (name && !entry.names.includes(name)) entry.names.push(name);
+    byRegion.set(key, entry);
+  }
+  if (!byRegion.size) return undefined;
+  const regions = [...byRegion.values()];
+  if (regions.length === 1) return { status: 'ok', detail: `the capacities the app serves are in ${regions[0].region}: the workspace of the accelerator has to be on a capacity in the same region` };
+  const list = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+  return {
+    status: 'warn',
+    detail: `the capacities the app serves are in ${regions.length} regions: ${regions.map((entry) => `${list(entry.names)} (${entry.region})`).join(', ')}`,
+    fix: `${ACCELERATOR_REGION_RULE} One accelerator serves one region: the events of the capacities of the other regions do not reach it.`,
+  };
+}
+
 // The control command that gives the principal the Viewer role on the database and nothing else. Adding a principal that is already a viewer changes nothing.
 export function viewerCommand({ database, clientId, tenantId }) {
   if (!DATABASE_NAME.test(database)) throw new Error('The database name has a character that cannot be put in a KQL command.');

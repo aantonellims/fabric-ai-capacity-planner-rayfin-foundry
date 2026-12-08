@@ -1,6 +1,7 @@
 import { NumberField, SelectField } from '@/components/ui';
 import { explainPolicyField, explainUsageField } from '@/lib/explain/usage';
 import type { CostNote } from '@/lib/flow/cost-checks';
+import { peakNoisePts } from '@/lib/planner/constants';
 import { formatHour } from '@/lib/planner/format';
 import { peakHourApplies } from '@/lib/planner/simulate';
 import type { Baseline, Policy, UsagePattern } from '@/lib/planner/types';
@@ -171,11 +172,13 @@ const PERCENTILES = [
   { value: 0.99, label: 'P99 · 1 busy day in 100' },
 ];
 
-const PRECISION = [
-  { value: 40, label: 'Fast · 40 days · about ±3 pts' },
-  { value: 100, label: 'Standard · 100 days · about ±2 pts' },
-  { value: 300, label: 'Precise · 300 days · about ±1 pt' },
-];
+/** One choice of the forecast precision: the error it states is the one the engine works with (`peakNoisePts`). */
+const precision = (name: string, runs: number) => {
+  const points = Math.round(peakNoisePts(runs));
+  return { value: runs, label: `${name} · ${runs} days · about ±${points} ${points === 1 ? 'pt' : 'pts'}` };
+};
+
+const PRECISION = [precision('Fast', 40), precision('Standard', 100), precision('Precise', 300)];
 
 /** How the capacity is sized from the simulated days: how full it may get, which busy day of the AI to plan for, how many days to simulate. */
 export function PolicySection({

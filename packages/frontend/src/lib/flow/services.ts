@@ -22,6 +22,7 @@ import { capacityOfItem, defaultLiveDeps, type FabricCapacity, type LiveDeps } f
 
 import { readCostHistory, type CostHistory } from './history';
 import { listModels, type ModelChoice } from './models';
+import type { ModelAllowance } from './allowance';
 
 /** A capacity as the admin sees it: the source's name and state, with Fabric's own size when known. */
 export interface CapacityInfo {
@@ -39,6 +40,8 @@ export interface CapacityInfo {
 export interface Catalog {
   models: ModelChoice[];
   capacities: CapacityInfo[];
+  /** Which models the app may read (its allow-list). The flow lists only those; step 1 says when the app may read none. */
+  allowance: ModelAllowance;
 }
 
 export interface LoadRequest {
@@ -104,14 +107,16 @@ export function createLiveFlowServices(overrides: Partial<LiveDeps> = {}): FlowS
   return {
     async loadCatalog(signal, source) {
       const run = deps.executor(source);
-      const [models, capacities, fabric] = await Promise.all([
+      const [models, capacities, fabric, allowance] = await Promise.all([
         listModels(run, signal, source),
         listMetricsCapacities(run, source, signal),
         deps.fabricCapacities(),
+        deps.allowedModels(),
       ]);
       if (!models.ok) return models;
       if (!capacities.ok) return capacities;
-      return { ok: true, catalog: { models: models.models, capacities: mergeCapacities(capacities.capacities, fabric) } };
+      if (!allowance.ok) return allowance;
+      return { ok: true, catalog: { models: models.models, capacities: mergeCapacities(capacities.capacities, fabric), allowance: allowance.allowance } };
     },
 
     findModel: (query) => findModels(deps.inspectCall, { query }),

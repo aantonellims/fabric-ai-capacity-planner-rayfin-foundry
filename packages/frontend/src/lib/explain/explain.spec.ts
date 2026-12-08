@@ -19,9 +19,12 @@ import {
   explainThrottled,
 } from './capacity';
 import {
+  MEASURE_ADVICE,
+  TOKEN_BASIS_WARNING,
   atMeteringFloor,
   basisLine,
   basisName,
+  explainAgentBasis,
   explainAgentCost,
   explainAgentToken,
   explainBases,
@@ -712,6 +715,9 @@ describe('the explanations of the cost of a query', () => {
 
     expect(explainModelCount({ listed: 10, matching: 10, shown: 10 }).source).toContain('FUAM');
     expect(explainModelCount({ listed: 10, matching: 10, shown: 10 }, 'capacity-metrics').source).toContain('{Source}');
+    // With an allow-list the count is of the models the app may read, and the tip says how many the list names.
+    expect(explainModelCount({ listed: 10, matching: 10, shown: 10 }).source).not.toContain('allow-list');
+    expect(explainModelCount({ listed: 2, matching: 2, shown: 2, allowed: 3 }).source).toContain('Only the ones this app may read are kept: its allow-list names 3.');
   });
 
   it('says when the sample is too thin to rely on', () => {
@@ -838,7 +844,7 @@ describe('the explanations of the data agent’s cost', () => {
   const typed = { input: 50_000, cachedPct: 50, output: 2_000 };
   const empty = { input: 0, cachedPct: 0, output: 0 };
 
-  it('spells out the tokens at the published rates, and says the token counts are the admin’s', () => {
+  it('spells out the tokens at the published rates, says the token counts are the admin’s, and warns that they understate the cost', () => {
     const tip = explainAgentCost({ basis: 'tokens', cuSeconds: 3_550, tokens: typed });
     complete(tip);
     expect(tip.kind).toBe('input');
@@ -846,17 +852,46 @@ describe('the explanations of the data agent’s cost', () => {
     expect(tip.source).toContain('which you typed');
     expect(tip.how).toBe('25,000 × 100 ÷ 1,000 + 25,000 × 10 ÷ 1,000 + 2,000 × 400 ÷ 1,000 = 2,500 + 250 + 800 = about 3,550 CU-s.');
     expect(tip.note).toContain('the token counts are yours');
+    expect(tip.note).toContain(TOKEN_BASIS_WARNING);
+    expect(tip.note).toContain('scripts/measure-data-agent.mjs');
+    expect(tip.note).toContain('docs/measuring-data-agents.md');
     expect(tokensArithmetic(typed).total).toBe(3_550);
   });
 
-  it('does not guess the tokens: when none are given it says so, and gives only a sense of scale', () => {
+  it('does not guess the tokens: when none are given it says so, and warns instead of giving a figure to lean on', () => {
     const tip = explainAgentCost({ basis: 'tokens', cuSeconds: 0, tokens: empty });
     complete(tip);
     expect(tip.kind).toBe('input');
     expect(tip.source).toContain('Not set, and the planner does not guess it');
     expect(tip.how).toContain('the forecast stays a preview');
-    expect(tip.note).toContain('For a sense of scale');
-    expect(tip.note).toContain('294 requests from 6 data agents averaged 3,504 CU-s');
+    expect(tip.note).toContain(TOKEN_BASIS_WARNING);
+    expect(tip.note).toContain('about a tenth of the billed CU-s');
+    // No figure from any capacity stands in for the tokens of a question.
+    expect(tip.note).not.toMatch(/sense of scale|294 requests|3,504|tens of thousands/);
+  });
+
+  it('says the same on every token field and on the choice of basis, whatever is typed', () => {
+    for (const tokens of [empty, typed]) {
+      for (const field of ['input', 'cached', 'output'] as const) {
+        const tip = explainAgentToken(field, tokens);
+        expect(tip.note, field).toContain(TOKEN_BASIS_WARNING);
+        expect(tip.note, field).toContain(MEASURE_ADVICE);
+      }
+    }
+    const basis = explainAgentBasis({ tokensCuSeconds: 3_550, summary: sales().agent, days: 14 });
+    expect(basis.how).toContain(TOKEN_BASIS_WARNING);
+    expect(basis.note).toContain(MEASURE_ADVICE);
+  });
+
+  it('does not say a figure for a question’s queries that nothing supports: no “may be low”, and it says what was checked and what varies', () => {
+    for (const value of [3, 5]) {
+      const tip = explainQueriesPerQuestion(value);
+      const text = [tip.source, tip.how, tip.note].join(' ');
+      expect(text).not.toMatch(/may be low|1,251|144 requests|5 to 9/);
+      expect(tip.note).toContain('scripts/measure-data-agent.mjs');
+    }
+    expect(explainQueriesPerQuestion(3).source).toContain('a question made one call to its tool, and that call ran a few DAX queries');
+    expect(explainQueriesPerQuestion(3).source).toContain('varies from agent to agent');
   });
 
   it('says the capacity’s agents are a reference, and a typed number the admin’s own', () => {

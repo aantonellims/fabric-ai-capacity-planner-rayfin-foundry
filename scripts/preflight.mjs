@@ -4,8 +4,17 @@
 // It accepts the options of scripts/deploy.mjs (see its --help), which cover both steps (scripts/provision.mjs and scripts/deploy-rayfin.mjs), and only reads: it never creates or changes a resource.
 import fs from 'node:fs';
 import path from 'node:path';
-import { azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, movesToAnotherDeployment } from './lib/model.mjs';
+import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
+import { acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-events.mjs';
+import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
+import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
+import { checkAllowedModels } from './lib/allowed-models-check.mjs';
+import { resolveFabricItems } from './lib/fabric-iq.mjs';
+import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
+import {
+  DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS, RETIREMENT_WARNING_DAYS, deploymentNameFor, isListedModel, modelsWithQuota, movesToAnotherDeployment, quotaWays, regionsWithQuota, retirementOf,
+  unlistedModelProblem,
+} from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
 
 export const MIN_AZD = [1, 37, 0];
@@ -14,7 +23,16 @@ export const MIN_AZ = [2, 50, 0];
 // are not declared to support them, but they have not been seen to fail.
 export const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 // Vite 8, which builds the app, declares ^20.19.0 || >=22.12.0: an older 20.x or 22.x passes the CLI's own engines check and then fails in the build.
-const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
+// NODE_FLOORS of the notebook repeats these floors (test/deploy-notebook.test.js keeps the two equal).
+export const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
+
+// How to get a Node.js that the project supports, said when the one found is older. docs/deployment.md#tools says the same (a test keeps them equal).
+export const NODE_HELP = [
+  'Install Node.js 24 (or 22.12 or newer, or 20.19 or newer), open a new terminal and check it with: node --version',
+  '  Windows: the installer for v24 from https://nodejs.org/en/download, or: winget install OpenJS.NodeJS.LTS (the current LTS, which can be newer than 24: that works, with a warning)',
+  '  macOS:   the installer for v24 from https://nodejs.org/en/download, or: brew install node@24 (then put "$(brew --prefix node@24)/bin" first on your PATH)',
+  '  Linux:   the binaries for v24 from https://nodejs.org/en/download, or nvm (https://github.com/nvm-sh/nvm): nvm install 24, or the NodeSource packages of your distribution',
+].join('\n');
 // Fabric capacities that can host Fabric items: F (and trial) SKUs and P1-P5. Power BI Embedded (A, EM) and Premium Per User (PP) cannot.
 export const ELIGIBLE_SKU = /^(F\d+|FT\d+|P[1-5])$/i;
 
@@ -102,11 +120,30 @@ export function lookUpResourceGroup(run, name, subscription) {
 }
 
 // ---------- model quota ----------
+// What is worth saying about the model before its quota: that it is not one the project deploys (deploy.mjs refuses it before this runs; the preflight on its own says so), that its
+// validation is pending, and that its retirement is near or past (the date is from lib/model.mjs; Azure serves a retired version with 410 Gone).
+export function modelNotes(model, now = Date.now()) {
+  if (!isListedModel(model)) return [check('model', 'Model', 'fail', `${model} is not a model this project deploys`, unlistedModelProblem(model))];
+  const notes = [];
+  if (!MODELS[model].validated) {
+    notes.push(check('model', 'Model', 'warn', `${model}: its validation is pending, the evals of this repository were run on ${DEFAULT_MODEL}, not on it`,
+      `Use --model ${DEFAULT_MODEL} (notebook: model = "${DEFAULT_MODEL}") for the behavior that was validated, or go on and read the Advisor's answers with that in mind.`));
+  }
+  const retirement = retirementOf(model, now);
+  if (retirement && retirement.daysLeft <= RETIREMENT_WARNING_DAYS) {
+    notes.push(check('model-retirement', 'Model', 'warn',
+      retirement.daysLeft < 0 ? `${model} was retired on ${retirement.date}: Azure no longer serves it` : `${model} retires on ${retirement.date} (in ${retirement.daysLeft} days)`,
+      'After that date the deployment answers 410 Gone and the Advisor stops answering. Plan the move to another model: docs/deployment.md#model-retirement.'));
+  }
+  return notes;
+}
+
+// ---------- model quota ----------
 // A capacity that was not chosen (adjustable) is lowered to the quota that is free, as long as the app still works with it; a capacity that was chosen is never changed,
 // and a refusal says what to do. The result of a lowered one carries the capacity to deploy.
 // `existing` is the capacity of the model deployment that this run updates, when it is already in Azure: the usage counts it, so it is free for this run, and a capacity
 // that was not chosen stays what it is, as a rerun with the local record does.
-export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', location, adjustable = false, existing = 0 }) {
+export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', location, adjustable = false, existing = 0, others }) {
   const row = (usages ?? []).find((usage) => usage?.name?.value === `OpenAI.${sku}.${model}`);
   if (!row) {
     return check('quota', 'Model quota', 'warn', `no ${sku} quota is listed for ${model} in ${location}; the deployment fails if the model is not offered there`,
@@ -135,12 +172,12 @@ export function quotaCheck(usages, { model, capacity, sku = 'GlobalStandard', lo
       capacity: free,
     };
   }
+  const ways = quotaWays({ model, location, others });
   if (adjustable) {
     return check('quota', 'Model quota', 'fail', detail,
-      `${free} is free and the advisor needs at least ${MIN_CAPACITY}: ask for more quota in the Azure portal (Quotas), or use another --location${free > 0 ? `. Or accept that a busy minute is turned away (the harness does not repeat the call) with --model-capacity ${free}` : ''}.`);
+      `${free} is free and the advisor needs at least ${MIN_CAPACITY}. ${ways}${free > 0 ? ` Or accept that a busy minute is turned away (the harness does not repeat the call) with --model-capacity ${free}.` : ''}`);
   }
-  return check('quota', 'Model quota', 'fail', detail,
-    free > 0 ? `Use --model-capacity ${free} (or less), another --location, or ask for more quota in the Azure portal (Quotas).` : 'Use another --location, or ask for more quota in the Azure portal (Quotas).');
+  return check('quota', 'Model quota', 'fail', detail, `${free > 0 ? `Use --model-capacity ${free} (or less). ` : ''}${ways}`);
 }
 
 // The model deployment of this run in the list that Azure gives for a Foundry account: the one with its name, when it runs the model asked for. Its capacity is in thousand
@@ -181,6 +218,8 @@ export async function runPreflight(options, deps = {}) {
   const request = deps.fabric ?? fabric;
   const pause = deps.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const nodeVersion = deps.nodeVersion ?? process.versions.node;
+  // A line for each check as it starts: some of them take a minute (the first call to Microsoft Graph, the quota of a region), and a run that says nothing looks stuck.
+  const progress = deps.progress ?? (() => {});
   const checks = [];
   const phases = {
     azure: !options.skipAzure,
@@ -188,6 +227,7 @@ export async function runPreflight(options, deps = {}) {
     rayfin: !options.skipRayfin && !options.whatIf,
   };
   const attempt = async (id, label, body) => {
+    progress(`  checking ${label} ...`);
     try {
       checks.push(await body());
     } catch (error) {
@@ -213,8 +253,12 @@ export async function runPreflight(options, deps = {}) {
     const shown = `v${nodeVersion.replace(/^v/, '')}`;
     if (nodeSupported(nodeVersion)) return check('node', 'Node.js', 'ok', shown);
     if (nodeNewer(nodeVersion)) return check('node', 'Node.js', 'warn', `${shown} is newer than the versions the Rayfin CLI declares support for (20, 22, 24)`, 'Continue; if the Rayfin step fails, install Node.js 24 LTS from https://nodejs.org and run again.');
-    return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, 'Install Node.js 24 LTS from https://nodejs.org and open a new terminal.');
+    return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, NODE_HELP);
   });
+
+  // A line only when there is something to say: every step runs from the project folder through cmd.exe on Windows, and some folders break that (see projectFolderProblem).
+  const folderProblem = projectFolderProblem(deps.projectDir ?? root, deps.platform);
+  if (folderProblem) checks.push(check('folder', 'Project folder', 'fail', folderProblem.problem, folderProblem.fix));
 
   let account;
   await attempt('az', 'Azure CLI', async () => {
@@ -286,20 +330,33 @@ export async function runPreflight(options, deps = {}) {
 
   if (phases.azure) {
     const recorded = options.environment ? deps.state?.azure : undefined;
+    // A model that is not validated, or that retires soon, is said first: it is the reason for a choice, not an obstacle, so it is a warning.
+    checks.push(...modelNotes(options.model ?? DEFAULT_MODEL, deps.now ?? Date.now()));
     // An environment that already holds the deployment this run would use has its quota counted in the usage; one that would get another model is a new deployment.
     if (recorded && !movesToAnotherDeployment({ model: options.model ?? DEFAULT_MODEL, modelDeployment: options.modelDeployment }, deps.state)) {
       checks.push(check('quota', 'Model quota', 'ok', 'this environment is already deployed; its model deployment is part of the current usage'));
     } else {
       await attempt('quota', 'Model quota', async () => {
         const location = options.location ?? 'swedencentral';
-        const usages = json('az', ['cognitiveservices', 'usage', 'list', '--location', location, ...(options.subscription ? ['--subscription', options.subscription] : [])]);
+        const usageOf = (region) => json('az', ['cognitiveservices', 'usage', 'list', '--location', region, ...(options.subscription ? ['--subscription', options.subscription] : [])]);
+        const usages = usageOf(location);
         const model = options.model ?? DEFAULT_MODEL;
         // Without the local record (a new notebook session, another machine) the deployment may still be in Azure: its capacity is part of the usage, and a rerun keeps it.
         const held = options.environment ? lookUpModelDeployment(run, {
           subscription: options.subscription, resourceGroup: options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`,
           foundryName: options.foundryName, deployment: deploymentNameFor({ model, modelDeployment: options.modelDeployment }), model,
         }) : undefined;
-        return quotaCheck(usages, { model, capacity: options.modelCapacity ?? String(DEFAULT_CAPACITY), location, adjustable: options.modelCapacityAuto === true, existing: held?.capacity ?? 0 });
+        const asked = { model, capacity: options.modelCapacity ?? String(DEFAULT_CAPACITY), location, adjustable: options.modelCapacityAuto === true, existing: held?.capacity ?? 0 };
+        const result = quotaCheck(usages, asked);
+        if (result.status !== 'fail') return result;
+        // Not enough: what else could be done is looked at from the same listing (the other models of the list), and in a few other regions, so that the advice names a region only
+        // when one has quota, and says so when none does.
+        progress('  the quota falls short: looking at the other models and at a few other regions ...');
+        const others = {
+          models: modelsWithQuota(usages, { except: model }),
+          regions: regionsWithQuota({ model, location, usageOf: (region) => { progress(`  looking at the quota in ${region} ...`); try { return usageOf(region); } catch { return undefined; } } }),
+        };
+        return quotaCheck(usages, { ...asked, others });
       });
     }
   }
@@ -324,11 +381,15 @@ export async function runPreflight(options, deps = {}) {
     if (options.foundryName) {
       await attempt('foundry-name', 'Foundry name', async () => {
         if (deps.state?.azure?.accountName === options.foundryName) return check('foundry-name', 'Foundry name', 'ok', `${options.foundryName} is this environment's own account`);
-        const answered = run('az', ['rest', '--method', 'post', '--url',
-          `https://management.azure.com/subscriptions/${options.subscription}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
-          '--headers', 'Content-Type=application/json', '--body', JSON.stringify({ subdomainName: options.foundryName, type: 'Microsoft.CognitiveServices/accounts' }), '-o', 'json']);
-        if (answered.status !== 0) return check('foundry-name', 'Foundry name', 'warn', `could not ask Azure whether ${options.foundryName} is free`, 'Azure refuses a name that is taken when it creates the account.');
-        const answer = JSON.parse(answered.stdout || '{}');
+        let answered;
+        try {
+          answered = await (deps.arm ?? arm)('POST', `https://management.azure.com/subscriptions/${options.subscription}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
+            { subdomainName: options.foundryName, type: 'Microsoft.CognitiveServices/accounts' });
+        } catch {
+          answered = undefined;
+        }
+        if (answered?.status !== 200) return check('foundry-name', 'Foundry name', 'warn', `could not ask Azure whether ${options.foundryName} is free`, 'Azure refuses a name that is taken when it creates the account.');
+        const answer = answered.json ?? {};
         if (answer.isSubdomainAvailable === true) return check('foundry-name', 'Foundry name', 'ok', `${options.foundryName} is free`);
         // Taken, but perhaps by this deployment's own account: a rerun, a run from another machine, or one whose state was not saved. It is then in the group the deployment uses.
         const groupName = options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`;
@@ -402,6 +463,7 @@ export async function runPreflight(options, deps = {}) {
 
     // FUAM is the default source of the planner and is not deployed from here. It is checked where the options say it is: it is never looked for without being named, but a run that
     // did not name it is told where this account can read it.
+    let fuamModel;
     if (options.skipFuam) {
       checks.push(check('fuam', 'FUAM', 'warn', 'skipped (--skip-fuam): the app will not read FUAM', 'Without it the app reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'));
     } else {
@@ -412,10 +474,49 @@ export async function runPreflight(options, deps = {}) {
           return check('fuam', 'FUAM', 'fail', 'the workspace of FUAM is not given: the deployment does not look for FUAM by itself', `${fuamHint(where)} ${fix}`);
         }
         const found = await findFuam(options, request);
+        fuamModel = found.model;
         return found.model
           ? check('fuam', 'FUAM', 'ok', `${found.model.modelName} in "${found.model.workspaceName}" will be connected`)
           : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model. ${fix}`);
       });
+    }
+
+    // The models the app may read: every id of a list is looked up as the app's functions will (name, workspace, capacity), and --allow-all-models is said for what it is. Run on its
+    // own, without a deployment in mind, the preflight is only told that a deployment will need the choice.
+    const listed = options.allowedModels !== undefined ? parseAllowedModels(options.allowedModels) : undefined;
+    if (options.allowAllModels) {
+      checks.push(check('allowed-models', 'Allowed models', 'warn', describeAllowList(options), ALLOW_ALL_WARNING.replace(/^WARNING: /, '')));
+    } else if (listed?.ids.length && !listed.bad.length) {
+      progress('  checking the allowed models ...');
+      try {
+        const resolveItems = deps.resolveItems ?? ((ids) => resolveFabricItems(ids, { token: (deps.token ?? azureToken)('https://api.fabric.microsoft.com'), request: deps.fetch ?? fetch }));
+        checks.push(...await checkAllowedModels(listed.ids, { resolveItems, request, capacities: () => listCapacities(request), progress }));
+      } catch (error) {
+        checks.push(check('allowed-models', 'Allowed models', 'warn', `the models could not be looked up (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`, 'Run the check again.'));
+      }
+    } else if (options.allowedModels === undefined) {
+      checks.push(check('allowed-models', 'Allowed models', 'warn', 'not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models', ALLOW_LIST_NOT_GIVEN.replace(/\n\s+/g, ' ')));
+    }
+
+    // The capacities the app will serve: those of the models it may read.
+    const served = checks.filter((entry) => entry.id.startsWith('allowed-model-') && entry.capacity).map((entry) => entry.capacity);
+    // The accelerator only receives the operation events of the capacities in its own region: said when it is connected, for the capacities whose region is known.
+    const events = options.capacityEventsUri ? acceleratorRegionCheck(served) : undefined;
+    if (events) checks.push(check('capacity-events-region', 'Accelerator region', events.status, events.detail, events.fix));
+
+    // How recent FUAM's data is for the capacities the app will serve (those of the models it may read, or any capacity when it may read every model), as this account reads it. An old or an
+    // unreadable reading is a warning with what to do, never a failure: the deployment does not need the data, the app's users do.
+    if (fuamModel) {
+      const execute = deps.executeQuery ?? (async (call) => {
+        let token;
+        try { token = (deps.powerBiToken ?? (() => (deps.token ?? azureToken)(POWER_BI_RESOURCE)))(); } catch { throw Object.assign(new Error('no token'), { code: 'NO_TOKEN' }); }
+        return executeQuery({ ...call, token, request: deps.fetch ?? fetch });
+      });
+      try {
+        checks.push(...await checkFuamFreshness({ fuam: fuamModel, capacities: served, execute, request, now: deps.now ?? Date.now(), pause, progress }));
+      } catch (error) {
+        checks.push(check('fuam-data-1', 'FUAM data', 'warn', `could not be read (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`, 'Run the check again. The deployment does not need this: it tells you how recent the data the app will show is.'));
+      }
     }
   }
 
@@ -431,7 +532,7 @@ export function formatChecks(checks, { skipFuam = false } = {}) {
   const width = Math.max(...checks.map((entry) => entry.label.length));
   const lines = checks.map((entry) => {
     const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
-    return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix}` : head;
+    return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix.replace(/\n/g, '\n            ')}` : head;
   });
   const failed = checks.filter((entry) => entry.status === 'fail').length;
   const warned = checks.filter((entry) => entry.status === 'warn').length;
@@ -445,10 +546,16 @@ async function main() {
   const { parseArgs } = await import('./deploy.mjs');
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM.');
+    console.log('Usage: node scripts/preflight.mjs --subscription <id> [--fuam-workspace <name|id> | --skip-fuam] [--allowed-models <ids> | --allow-all-models] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [--location <region>] [--model <name>] [--model-capacity <n>] [--azd-path <path>]\nSame options as scripts/deploy.mjs; nothing is created. Without --fuam-workspace it says where this account can read FUAM_Core_SM. With --allowed-models it looks up each model (name, workspace, capacity).');
     return;
   }
-  const result = await runPreflight(options);
+  const problems = [...shapeProblems(options), ...capacityEventsProblems(options), ...allowListProblems(options, { required: false })];
+  if (problems.length) {
+    console.error(problems.join('\n'));
+    process.exitCode = 1;
+    return;
+  }
+  const result = await runPreflight(options, { progress: log });
   log(formatChecks(result.checks, { skipFuam: options.skipFuam }));
   process.exitCode = result.ok ? 0 : 1;
 }

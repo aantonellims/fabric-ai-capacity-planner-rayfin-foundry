@@ -56,6 +56,11 @@ export default defineConfig({
     rayfinLocalDev({ autoLogin: true }),
     localNetworkAccessPlugin,
   ],
+  define: {
+    // The short commit of the build, when the deployment gives it (APP_COMMIT): the UI shows it beside the version.
+    // Empty means the commit that packages/shared/src/build-info.ts holds, which a downloaded archive carries.
+    __APP_COMMIT__: JSON.stringify(process.env.APP_COMMIT ?? ''),
+  },
   resolve: {
     alias: {
       // Read the shared package from its source, so tests and the build never wait for its compiled output.

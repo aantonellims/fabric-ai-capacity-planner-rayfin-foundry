@@ -20,6 +20,7 @@ export { fieldsOf, toNumber, toTimeMs } from './parse';
 export { toBaselineToolResult, toPlannerBaseline, baselineCaveat, describeAge, type BaselineMode } from './mapping';
 export {
   DEFAULT_DAY_CHOICE,
+  MATERIAL_SPIKE_SHARE_PCT,
   THIN_DAYS,
   WEEKDAY_SHORT,
   busiestDay,
@@ -32,12 +33,15 @@ export {
   missingDates,
   monthDay,
   readDays,
+  readingSpikes,
   sameDates,
   weekdayOf,
   type DayChoice,
   type DayRule,
   type LoadProfile,
   type ReadDay,
+  type SpikeMode,
+  type SpikeReport,
   type Weekday,
 } from './days';
 export { BASELINE_SOURCES, DEFAULT_SOURCE, SOURCE_CHOICE_LABELS, SOURCE_LABELS, UNSUPPORTED_NOTICE, modelLabel, skuByName, sourceName, toFabricSku } from './sources';

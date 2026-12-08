@@ -5,7 +5,8 @@ import type { FabricIqFailure } from './caller';
 /** What the admin can do next, by failure code. One sentence each. */
 const REMEDIES = new Map<string, string>([
   ['no-permission', 'Ask the capacity admin to give the app owner access to Fabric IQ and to the workspace that holds the model.'],
-  ['not-allowed', 'Ask the app owner to add the model to the list of models the app may read, or choose another model.'],
+  ['not-allowed', 'Ask the app owner to add the model to the list of models this app may read, or choose another model.'],
+  ['not-configured', 'Ask the person who deployed the app to deploy it again with the models it may read, or with every model if that is what is meant. Until then the app reads no model.'],
   ['not-found', 'Check the id or the link, and that the app owner has access to the model.'],
   ['rate_limited', 'Wait a few seconds and try again.'],
   ['bad_request', 'Check the model id and try again.'],

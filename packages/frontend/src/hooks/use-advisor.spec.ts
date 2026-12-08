@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { forgetEventsConnection } from '@/hooks/use-events-connection';
-import { defaultScenario, starterProfile } from '@/lib/planner/scenario';
+import { costedProfile, costedScenario as defaultScenario } from '@/test/costed';
 import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { withModelWorkloads } from '@/lib/flow/workloads';
 import { getEventsConnection } from '@/lib/flow/events-connection';
@@ -761,7 +761,7 @@ describe('useAdvisor', () => {
 
         it('gives the workload of the model its cost, and leaves the others alone', async () => {
           const base = defaultScenario();
-          const planned = withModelWorkloads(base, [{ id: STUB_MODEL_ID, name: 'Sales model' }, { id: 'ffffffff-0000-0000-0000-000000000001', name: 'Finance model' }], starterProfile());
+          const planned = withModelWorkloads(base, [{ id: STUB_MODEL_ID, name: 'Sales model' }, { id: 'ffffffff-0000-0000-0000-000000000001', name: 'Finance model' }], costedProfile());
           const t = setupRun({}, planned);
           const costs = await readyCosts(t);
           const others = planned.profiles.filter((p) => !p.id.endsWith(STUB_MODEL_ID));

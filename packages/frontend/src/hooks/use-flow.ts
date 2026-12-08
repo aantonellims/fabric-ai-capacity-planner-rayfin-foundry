@@ -37,6 +37,7 @@ import type { CapacityBaseline, FindModelsResult } from '@/lib/advisor/contracts
 import { probeQualityOf as probeQuality } from '@/lib/advisor/probe-apply';
 import { costSignature } from '@/lib/advisor/tools';
 import { confidenceOf, type Confidence, type ProbeQuality } from '@/lib/flow/confidence';
+import { isAllowed, restrictToAllowed } from '@/lib/flow/allowance';
 import { daxSourceOf, evidenceFor, sameDax, type CostValues, type DaxSource, type ImportedLoad, type ModelCost } from '@/lib/flow/evidence';
 import {
   calibrationFor,
@@ -294,7 +295,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
     services()
       .loadCatalog(controller.signal, source)
       .then(
-        (result) => settle(result.ok ? { status: 'ready', catalog: result.catalog } : { status: 'failed', failure: result }),
+        (result) => settle(result.ok ? { status: 'ready', catalog: restrictToAllowed(result.catalog) } : { status: 'failed', failure: result }),
         () => settle({ status: 'failed', failure: UNEXPECTED })
       );
     return () => controller.abort();
@@ -420,6 +421,9 @@ export function useFlow(options: UseFlowOptions): FlowApi {
   const addFound = useCallback(
     async (found: FoundModel) => {
       const id = found.artifactId.toLowerCase();
+      // The lookup only offers models the app may read; a model it may not is not added, whatever the lookup said.
+      const allowance = catalogRef.current?.allowance;
+      if (allowance && !isAllowed(allowance, id)) return;
       const listed = catalogRef.current?.models.find((m) => m.id === id);
       if (listed) {
         select(listed);
@@ -927,6 +931,7 @@ export function useFlow(options: UseFlowOptions): FlowApi {
       loadBaseline: load.status === 'ready' ? load.baseline : null,
       imported,
       loadDays: profile?.selectable && profile.days > 0 ? { used: profile.days, label: profile.label } : null,
+      baselineSpikes: scenario.baseline.spikes ?? null,
       evidence: advisor.evidenceLevel,
       advisorMark,
       acceptThin: cost.acceptThin,

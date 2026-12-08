@@ -1,0 +1,5 @@
+/// Optional row-level security role of the demo model: deploy.mjs puts it in the model only with --with-rls. It keeps the stores of one region, Europe, and through the relationship Sales_Store only the sales of those stores.
+role 'Single region'
+	modelPermission: read
+
+	tablePermission Store = Store[Region] = "Europe"

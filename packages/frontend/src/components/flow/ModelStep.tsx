@@ -37,7 +37,15 @@ type ModelFlow = Pick<
 
 const matches = (text: string, query: string) => text.toLowerCase().includes(query);
 
-function ModelLookup({ flow }: { flow: Pick<ModelFlow, 'findModel' | 'addFound' | 'selected'> }) {
+/** What step 1 says when the app has no list of models it may read: it reads none, and who can change that. */
+const NOT_CONFIGURED_NOTICE = {
+  code: 'error' as const,
+  message: 'This app is not set up to read any semantic model.',
+  remedy:
+    'The person who deployed it has not said which models it may read, so it reads none. Ask them to deploy it again with the models it may read (--allowed-models in a terminal, allowed_model_ids in the notebook), or with every model if that is what is meant (--allow-all-models, or allow_all_models in the notebook).',
+};
+
+function ModelLookup({ flow, restricted }: { flow: Pick<ModelFlow, 'findModel' | 'addFound' | 'selected'>; restricted: boolean }) {
   const inputId = useId();
   const [text, setText] = useState('');
   const [lookup, setLookup] = useState<Lookup>({ status: 'idle' });
@@ -65,6 +73,11 @@ function ModelLookup({ flow }: { flow: Pick<ModelFlow, 'findModel' | 'addFound' 
         Not in the list? Look it up by link or name
       </summary>
       <div className="flex flex-col gap-200 border-t border-border p-300">
+        {restricted ? (
+          <p className="text-200 leading-300 text-muted-foreground">
+            This app may read only the models its owner allowed: another model is refused, whether it is looked up by link, id or name.
+          </p>
+        ) : null}
         <form onSubmit={(event) => void find(event)} className="flex flex-col gap-100">
           <label htmlFor={inputId} className="text-200 leading-200 font-medium text-foreground">
             Link, id or name of the semantic model
@@ -135,9 +148,14 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
   const From = sourceName(source, true);
 
   const data = catalog.status === 'ready' ? catalog.catalog : null;
+  const allowance = data?.allowance ?? null;
+  // The app reads no model while its allow-list is not set: there is nothing to list, search or look up.
+  const readsNone = allowance?.mode === 'not-configured';
+  const allowedCount = allowance?.mode === 'list' ? allowance.ids.size : null;
   const capacityNames = useMemo(() => new Map((data?.capacities ?? []).map((c) => [c.id, c.name])), [data]);
   const capacityName = (id: string) => capacityNames.get(id) ?? 'unknown capacity';
   const established = selected.find((m) => m.capacityId !== '')?.capacityId;
+  const unplaced = selected.filter((m) => m.capacityId === '');
 
   const wanted = query.trim().toLowerCase();
   const visible = useMemo(() => {
@@ -163,6 +181,8 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
       ) : null}
 
       {catalog.status === 'failed' ? <FailureNotice failure={catalog.failure} actions={<RetryButton onClick={flow.retryCatalog} />} /> : null}
+
+      {readsNone ? <FailureNotice failure={NOT_CONFIGURED_NOTICE} /> : null}
 
       {selected.length > 0 ? (
         <ul aria-label="Chosen models" className="flex flex-wrap gap-100">
@@ -199,23 +219,41 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
       ) : null}
 
       {needsCapacity && data ? (
-        <SelectField
-          label={`${From} does not list this model. Which capacity does it run on?`}
-          value=""
-          onChange={(id) => {
-            if (id !== '') flow.setCapacity(id);
-          }}
-          options={[
-            { value: '', label: 'Choose a capacity…' },
-            ...data.capacities
-              .filter((c) => established === undefined || c.id === established)
-              .map((c) => ({ value: c.id, label: `${c.name}${c.sku ? ` · ${c.sku}` : ''}` })),
-          ]}
-        />
+        <div className="flex flex-col gap-200">
+          <div className="flex flex-col gap-200 rounded-lg border border-warning/40 bg-warning/10 p-300 text-200 leading-300 text-foreground">
+            <p>
+              <strong className="font-semibold">The planner sizes Fabric capacities.</strong> If this model’s workspace is on Premium Per User or on shared
+              capacity, there is no Fabric capacity to size here: take the model out. Otherwise {from} has not seen it yet: say which Fabric capacity it runs on.
+            </p>
+            <div>
+              <Button size="sm" onClick={() => unplaced.forEach((model) => flow.deselect(model.id))}>
+                {unplaced.length > 1 ? 'Remove these models' : 'Remove this model'}
+              </Button>
+            </div>
+          </div>
+          <SelectField
+            label={`${From} does not list this model. Which capacity does it run on?`}
+            value=""
+            onChange={(id) => {
+              if (id !== '') flow.setCapacity(id);
+            }}
+            options={[
+              { value: '', label: 'Choose a capacity…' },
+              ...data.capacities
+                .filter((c) => established === undefined || c.id === established)
+                .map((c) => ({ value: c.id, label: `${c.name}${c.sku ? ` · ${c.sku}` : ''}` })),
+            ]}
+          />
+        </div>
       ) : null}
 
-      {data ? (
+      {data && !readsNone ? (
         <div className="flex flex-col gap-100">
+          {allowedCount !== null ? (
+            <p className="text-200 leading-300 text-muted-foreground">
+              This app may read only the {allowedCount === 1 ? 'model' : `${allowedCount} models`} its owner allowed. Only {allowedCount === 1 ? 'that one is' : 'those are'} listed.
+            </p>
+          ) : null}
           <label htmlFor={filterId} className="text-200 leading-200 font-medium text-foreground">
             Find a model
           </label>
@@ -233,15 +271,20 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
           <div data-explains="" className="flex items-start gap-100">
             <p aria-live="polite" className="min-w-0 flex-1 text-200 leading-200 text-muted-foreground">
               {data.models.length === 0
-                ? `${From} lists no semantic models.`
+                ? allowedCount !== null
+                  ? `${From} lists none of the ${allowedCount} ${allowedCount === 1 ? 'model' : 'models'} this app may read. If one was only just created, look it up by link or id below.`
+                  : `${From} lists no semantic models.`
                 : visible.length === 0
                   ? 'No model matches.'
                   : visible.length > shown.length
                     ? `Showing ${shown.length} of ${visible.length} models. Type to narrow the list.`
                     : `${visible.length} ${visible.length === 1 ? 'model' : 'models'}`}
             </p>
-            {data.models.length > 0 ? <InfoTip tip={explainModelCount({ listed: data.models.length, matching: visible.length, shown: shown.length }, source)} /> : null}
+            {data.models.length > 0 ? (
+              <InfoTip tip={explainModelCount({ listed: data.models.length, matching: visible.length, shown: shown.length, allowed: allowedCount }, source)} />
+            ) : null}
           </div>
+
           {!canSelectMore ? (
             <p role="status" className="text-200 leading-200 text-muted-foreground">
               The plan holds up to {LIMITS.maxWorkloads} models. Remove one to add another. <InfoTip tip={explainModelLimit()} />
@@ -257,7 +300,7 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
                 return (
                   <li key={model.id}>
                     <label
-                      className={`flex items-start gap-200 rounded-md px-200 py-100 ${blocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-hover'}`}
+                      className={`flex items-start gap-200 rounded-md px-200 py-100 ${blocked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-hover'}`}
                       title={
                         otherCapacity
                           ? 'This model runs on another capacity. Plan one capacity at a time.'
@@ -274,7 +317,7 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
                         className="icon-size-200 mt-100 shrink-0 accent-primary"
                       />
                       <span className="min-w-0 text-300 leading-300">
-                        <span className="block truncate font-medium text-foreground">{model.name}</span>
+                        <span className={`block truncate font-medium ${blocked ? 'text-muted-foreground' : 'text-foreground'}`}>{model.name}</span>
                         <span className="block truncate text-200 leading-200 text-muted-foreground">
                           {model.workspaceName} · {capacityName(model.capacityId)}
                           {otherCapacity ? ' · another capacity' : ''}
@@ -289,7 +332,7 @@ export function ModelStep({ flow, onEnterByHand }: { flow: ModelFlow; onEnterByH
         </div>
       ) : null}
 
-      <ModelLookup flow={flow} />
+      {readsNone ? null : <ModelLookup flow={flow} restricted={allowedCount !== null} />}
 
       <p className="text-200 leading-300 text-muted-foreground">
         No access to {from}, or planning a new setup?{' '}

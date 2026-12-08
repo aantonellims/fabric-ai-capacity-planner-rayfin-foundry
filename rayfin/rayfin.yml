@@ -40,6 +40,8 @@ secrets:
     description: Address of the Microsoft Foundry project that holds the advisor agent (not a credential)
   - name: FOUNDRY_AGENT_NAME
     description: Name of the advisor agent in that project, cu-planner-advisor when unset (not a credential)
+  - name: ALLOWED_MODEL_IDS
+    description: The semantic models the app may read, as a comma-separated list of model ids, or * for every model the app owner can read (not a credential; every deployment sets it)
   - name: CAPACITY_EVENTS_QUERY_URI
     description: Query URI of the accelerator's Capacity Utilization KQL database (not a credential)
   - name: CAPACITY_EVENTS_DATABASE

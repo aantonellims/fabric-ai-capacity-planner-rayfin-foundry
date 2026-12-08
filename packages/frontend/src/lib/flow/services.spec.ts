@@ -4,6 +4,7 @@ import { BaselineQueryError, CREDENTIAL_REMEDY, type DaxExecutor, type DaxTable 
 import type { FabricIqCall } from '@/lib/advisor/fabric-iq';
 import type { FabricCapacity } from '@/lib/advisor/services-live';
 
+import { EVERY_MODEL } from './allowance';
 import { createLiveFlowServices, mergeCapacities } from './services';
 
 const F8 = 'FAB1C015-0000-4000-8000-000000000015';
@@ -90,9 +91,11 @@ describe('mergeCapacities', () => {
 });
 
 describe('createLiveFlowServices', () => {
+  const allowing = async () => ({ ok: true as const, allowance: EVERY_MODEL });
+
   it('loads the models, the capacities and Fabric’s sizes together', async () => {
     const { execute, seen } = model();
-    const services = createLiveFlowServices({ executor: () => execute, fabricCapacities: async () => [fabric()], now: () => NOW });
+    const services = createLiveFlowServices({ executor: () => execute, fabricCapacities: async () => [fabric()], allowedModels: allowing, now: () => NOW });
     const result = await services.loadCatalog(new AbortController().signal, 'capacity-metrics');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -101,15 +104,36 @@ describe('createLiveFlowServices', () => {
     expect(seen).toHaveLength(2);
   });
 
+  it('carries what the app may read with the catalog, as the app’s own function says it', async () => {
+    const allowedModels = vi.fn(async () => ({ ok: true as const, allowance: { mode: 'list' as const, ids: new Set([MODEL.toLowerCase()]) } }));
+    const services = createLiveFlowServices({ executor: () => model().execute, fabricCapacities: async () => null, allowedModels, now: () => NOW });
+    const result = await services.loadCatalog(new AbortController().signal, 'capacity-metrics');
+    expect(result.ok && result.catalog.allowance).toEqual({ mode: 'list', ids: new Set([MODEL.toLowerCase()]) });
+    expect(allowedModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not list models it cannot say the app may read: a failed read of the allow-list fails the catalog, with what to do', async () => {
+    const failed = { ok: false as const, code: 'unavailable' as const, message: 'The app could not read which semantic models it may use.', remedy: 'Check the connection and try again.' };
+    const services = createLiveFlowServices({ executor: () => model().execute, fabricCapacities: async () => null, allowedModels: async () => failed, now: () => NOW });
+    expect(await services.loadCatalog(new AbortController().signal, 'capacity-metrics')).toEqual(failed);
+  });
+
+  it('says what is wrong with the source first, when both it and the allow-list cannot be read', async () => {
+    const fail = new BaselineQueryError({ kind: 'unavailable', message: 'The sign-in has expired.', remedy: CREDENTIAL_REMEDY });
+    const failed = { ok: false as const, code: 'unavailable' as const, message: 'The app could not read which semantic models it may use.', remedy: null };
+    const services = createLiveFlowServices({ executor: () => model({ fail }).execute, fabricCapacities: async () => null, allowedModels: async () => failed, now: () => NOW });
+    expect(await services.loadCatalog(new AbortController().signal, 'capacity-metrics')).toMatchObject({ ok: false, message: 'The sign-in has expired.' });
+  });
+
   it('still lists models when Fabric cannot list capacities', async () => {
-    const services = createLiveFlowServices({ executor: () => model().execute, fabricCapacities: async () => null, now: () => NOW });
+    const services = createLiveFlowServices({ executor: () => model().execute, fabricCapacities: async () => null, allowedModels: allowing, now: () => NOW });
     const result = await services.loadCatalog(new AbortController().signal, 'capacity-metrics');
     expect(result.ok && result.catalog.capacities[0].skuSource).toBe('metrics');
   });
 
   it('explains why the catalog could not be read', async () => {
     const fail = new BaselineQueryError({ kind: 'unavailable', message: 'The sign-in has expired.', remedy: CREDENTIAL_REMEDY });
-    const services = createLiveFlowServices({ executor: () => model({ fail }).execute, fabricCapacities: async () => null, now: () => NOW });
+    const services = createLiveFlowServices({ executor: () => model({ fail }).execute, fabricCapacities: async () => null, allowedModels: allowing, now: () => NOW });
     expect(await services.loadCatalog(new AbortController().signal, 'capacity-metrics')).toMatchObject({ ok: false, code: 'unavailable', remedy: CREDENTIAL_REMEDY });
   });
 
@@ -163,6 +187,7 @@ describe('createLiveFlowServices', () => {
           return fuam().execute;
         },
         fabricCapacities: async () => null,
+        allowedModels: allowing,
         now: () => NOW,
       });
       await services.loadCatalog(new AbortController().signal, 'fuam');
@@ -175,7 +200,7 @@ describe('createLiveFlowServices', () => {
 
     it('loads the models and the capacities from FUAM, and nothing from the Capacity Metrics model', async () => {
       const { execute, seen } = fuam();
-      const services = createLiveFlowServices({ executor: () => execute, fabricCapacities: async () => null, now: () => NOW });
+      const services = createLiveFlowServices({ executor: () => execute, fabricCapacities: async () => null, allowedModels: allowing, now: () => NOW });
       const result = await services.loadCatalog(new AbortController().signal, 'fuam');
       expect(result.ok).toBe(true);
       if (!result.ok) return;

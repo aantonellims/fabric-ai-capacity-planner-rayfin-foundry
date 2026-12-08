@@ -82,8 +82,9 @@ function DayCell({
       />
       <span
         className={clsx(
-          'flex h-full flex-col items-center justify-center rounded-md px-100 py-100 text-center transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-sm peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-ring',
-          day.whole ? 'text-muted-foreground hover:text-foreground' : 'text-muted-foreground opacity-50'
+          'flex h-full flex-col items-center justify-center rounded-md border px-100 py-100 text-center text-muted-foreground transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-sm peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-ring',
+          // A day that was only partly read cannot be picked: a dashed edge says so, and its text keeps the contrast a reader needs.
+          day.whole ? 'border-transparent hover:text-foreground' : 'border-dashed border-border'
         )}
       >
         <span className="text-300 leading-300 font-medium">

@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release check: both jobs on Linux, Windows and macOS (Actions > CI > Run workflow > full matrix).
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: Run both jobs on ubuntu, windows and macos (the push and pull-request runs keep the smaller matrix)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The Node.js lines the documentation names (20, 22 and 24), on Linux and on Windows, where the deployment is also run from a terminal.
-        os: [ubuntu-latest, windows-latest]
+        # The Node.js lines the documentation names (20, 22 and 24), on Linux and on Windows, where the deployment is also run from a terminal (macOS too for the release check).
+        os: ${{ fromJSON(inputs.full_matrix && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
@@ -28,8 +35,12 @@ jobs:
       - run: npm run test:deploy
 
   app:
-    name: Rayfin app
-    runs-on: ubuntu-latest
+    name: Rayfin app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.full_matrix && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

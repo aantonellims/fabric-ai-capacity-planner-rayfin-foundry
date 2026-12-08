@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, networkCause, runSmoke, secretNames } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, allowListVerdict, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, networkCause, runSmoke, secretNames, versionVerdict } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -24,7 +24,7 @@ test('the secrets of the app are read from whatever shape the Rayfin CLI lists t
   assert.deepEqual(secretNames('{ broken "name": "F_SIX", "value": "x" }'), ['F_SIX']);
   assert.deepEqual(secretNames(''), []);
   assert.deepEqual(secretNames('no json here'), []);
-  assert.deepEqual(REQUIRED_SECRETS, ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME']);
+  assert.deepEqual(REQUIRED_SECRETS, ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME', 'ALLOWED_MODEL_IDS'], 'every deployment sets the models the app may read: without them the app refuses every model');
   assert.equal(APP_LOGIN, 'npx rayfin login');
   assert.match(APP_SCOPE, /Item\.Execute\.All$/);
 });
@@ -89,12 +89,23 @@ const fabricStub = ({ capacityState = 'Active', item = { status: 200, json: { di
 };
 const fetchStub = ({ agentAnswer = { status: 200, json: async () => published() }, site = { status: 200 } } = {}) => async (url) => (String(url).startsWith(ENDPOINT) ? agentAnswer : site);
 const secretsOutput = (names) => ({ status: 0, stdout: JSON.stringify({ secrets: names.map((name) => ({ name })) }) });
+// What the deployed functions answer, by name; a test changes one of them.
+const SOURCE = { version: '1.0.0', commit: 'abc1234', commitKnown: true, commitFromGit: false };
+const answersOf = (changes = {}) => async (name) => {
+  const table = {
+    capacityEventsStatus: { configured: false }, buildInfo: { version: '1.0.0', commit: 'abc1234' }, allowedModels: { mode: 'list', ids: [WS, ITEM] },
+    agentTurn: { status: 'completed', inputTokens: 12 }, ...changes,
+  };
+  const answer = typeof table[name] === 'function' ? table[name]() : table[name];
+  if (answer instanceof Error) throw answer;
+  return answer;
+};
 function depsFor(overrides = {}) {
   const slept = [];
   const deps = {
     state: stateOf(), az: azRun(), fabric: fabricStub(), fetch: fetchStub(), token: () => 'tok', sleep: async (ms) => { slept.push(ms); }, agentAnswers: async () => ({ ok: true, seconds: 4.6 }),
-    cli: () => 'rayfin.js', exec: () => secretsOutput([...REQUIRED_SECRETS, 'OTHER']), env: {}, appToken: async () => 'app-token',
-    caller: async (name) => (name === 'capacityEventsStatus' ? { configured: false } : { status: 'completed', inputTokens: 12 }), ...overrides,
+    cli: () => 'rayfin.js', exec: () => secretsOutput([...REQUIRED_SECRETS, 'OTHER']), env: {}, appToken: async () => 'app-token', source: () => SOURCE,
+    caller: answersOf(), ...overrides,
   };
   return { deps, slept };
 }
@@ -104,11 +115,60 @@ test('a healthy deployment passes every check, including the call of the deploye
   const { deps } = depsFor();
   const result = await runSmoke({ environment: 'cuplanner' }, deps);
   assert.equal(result.ok, true);
-  assert.deepEqual(idsOf(result), { state: 'ok', azure: 'ok', role: 'ok', agent: 'ok', 'agent-answers': 'ok', fabric: 'ok', hosting: 'ok', secrets: 'ok', app: 'ok' });
+  assert.deepEqual(idsOf(result), { state: 'ok', azure: 'ok', role: 'ok', agent: 'ok', 'agent-answers': 'ok', fabric: 'ok', hosting: 'ok', secrets: 'ok', app: 'ok', version: 'ok', 'allowed-models': 'ok' });
+  assert.match(result.checks.find((entry) => entry.id === 'version').detail, /the deployed app is v1\.0\.0 \(abc1234\), the same as this source/);
+  assert.match(result.checks.find((entry) => entry.id === 'allowed-models').detail, /may read 2 semantic models/);
   assert.match(result.checks.find((entry) => entry.id === 'agent-answers').detail, /was answered in 5 s/);
   assert.match(result.checks.find((entry) => entry.id === 'app').detail, /advisor answered \(12 input tokens\).*not connected \(optional\)/);
   assert.match(result.checks.find((entry) => entry.id === 'agent').detail, /cu-planner-advisor version 7 on gpt-5\.5, 3 Skills/);
   assert.match(formatSmoke(result.checks), /No problem found\./);
+});
+
+test('the version of the deployed app is compared with this source: the same one passes, another one fails and names both, and an app that cannot say is a warning', () => {
+  assert.equal(versionVerdict(SOURCE, { version: '1.0.0', commit: 'abc1234def' }).status, 'ok', 'an abbreviation of another length is the same commit');
+  assert.equal(versionVerdict(SOURCE, { version: 'v1.0.0', commit: 'ABC1234' }).status, 'ok');
+  const otherVersion = versionVerdict(SOURCE, { version: '0.9.0', commit: 'abc1234' });
+  assert.equal(otherVersion.status, 'fail');
+  assert.match(otherVersion.detail, /the deployed app is v0\.9\.0 \(abc1234\), but this source is v1\.0\.0 \(abc1234\)/);
+  assert.match(otherVersion.fix, /node scripts\/deploy-rayfin\.mjs/);
+  const otherCommit = versionVerdict(SOURCE, { version: '1.0.0', commit: 'fedcba9' });
+  assert.equal(otherCommit.status, 'fail', 'the same version from another commit is another build');
+  assert.match(otherCommit.detail, /v1\.0\.0 \(fedcba9\), but this source is v1\.0\.0 \(abc1234\)/);
+  const noCommit = versionVerdict({ ...SOURCE, commit: '', commitKnown: false }, { version: '1.0.0', commit: 'fedcba9' });
+  assert.equal(noCommit.status, 'ok', 'a source whose commit nothing tells is compared by version only');
+  assert.match(noCommit.detail, /commit could not be compared/);
+  for (const answer of [undefined, null, {}, { version: '' }, { version: 7 }, { error: 'HTTP 404 FunctionNotFound' }]) {
+    const verdict = versionVerdict(SOURCE, answer);
+    assert.equal(verdict.status, 'warn', JSON.stringify(answer));
+    assert.match(verdict.fix, /deploy this version again/);
+  }
+});
+
+test('what the app says about the models it may read is told plainly, and an app with no usable list is a warning with what to do', () => {
+  assert.equal(allowListVerdict({ mode: 'list', ids: [WS, ITEM] }).status, 'ok');
+  assert.match(allowListVerdict({ mode: 'list', ids: [WS, ITEM] }).detail, /may read 2 semantic models$/);
+  assert.match(allowListVerdict({ mode: 'list', ids: [WS] }).detail, /may read 1 semantic model$/);
+  assert.match(allowListVerdict({ mode: 'all' }).detail, /every semantic model.*--allow-all-models/);
+  const none = allowListVerdict({ mode: 'not-configured' });
+  assert.equal(none.status, 'warn');
+  assert.match(none.detail, /refuses every model/);
+  assert.match(none.fix, /--allowed-models <ids> or --allow-all-models/);
+  assert.equal(allowListVerdict(undefined), undefined, 'a function that is not there says nothing');
+  assert.equal(allowListVerdict({ mode: 'something else' }), undefined);
+});
+
+test('a deployed app of another version than this source fails the check, and one that cannot say its version or its models is a warning or says nothing', async () => {
+  const other = await runSmoke({ environment: 'cuplanner' }, depsFor({ caller: answersOf({ buildInfo: { version: '0.9.0', commit: 'abc1234' } }) }).deps);
+  assert.equal(idsOf(other).version, 'fail');
+  assert.equal(other.ok, false);
+  assert.match(formatSmoke(other.checks), /v0\.9\.0.*v1\.0\.0/s);
+  const older = await runSmoke({ environment: 'cuplanner' }, depsFor({ caller: answersOf({ buildInfo: new Error('HTTP 404 FunctionNotFound'), allowedModels: new Error('HTTP 404 FunctionNotFound') }) }).deps);
+  assert.equal(idsOf(older).version, 'warn');
+  assert.equal('allowed-models' in idsOf(older), false, 'a function that is not there says nothing about the models');
+  assert.equal(older.ok, true, 'a warning does not fail the check');
+  const unreadable = await runSmoke({ environment: 'cuplanner' }, depsFor({ source: () => { throw new Error('The root package.json has no version'); } }).deps);
+  assert.equal(idsOf(unreadable).version, 'warn');
+  assert.match(unreadable.checks.find((entry) => entry.id === 'version').detail, /could not be read/);
 });
 
 test('the advisor is asked the way the function takes its argument: one parameter named request (the deployed function answers MissingInput otherwise)', async () => {

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, RENEW_BEFORE_DAYS, SECRET_DAYS, SETTLE_SECONDS, capacityEventsProblems, connectCapacityEvents, daysLeft, ensureReaderApp, isViewer, kustoManagement,
-  needsNewSecret, principalsQuery, viewerCommand,
+  CAPACITY_EVENTS_SECRETS, DEFAULT_DATABASE, RENEW_BEFORE_DAYS, SECRET_DAYS, SETTLE_SECONDS, acceleratorRegionCheck, capacityEventsProblems, connectCapacityEvents, daysLeft, ensureReaderApp, isViewer,
+  kustoManagement, needsNewSecret, principalsQuery, viewerCommand,
 } from '../scripts/lib/capacity-events.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from '../scripts/lib/model.mjs';
 import { nameProblems } from '../scripts/lib/names.mjs';
@@ -25,6 +25,20 @@ test('the accelerator is named by the query address of a Fabric KQL database, an
     assert.match(capacityEventsProblems({ capacityEventsUri: uri }).join(), /not the query address of a Fabric KQL database/, uri);
   }
   assert.match(capacityEventsProblems({ capacityEventsUri: URI, capacityEventsDatabase: "bad'name" }).join(), /is not a database name/);
+});
+
+test('the accelerator receives the operation events of the capacities in the region of its own workspace only: the check says which regions the app serves, and what has to hold', () => {
+  const one = acceleratorRegionCheck([{ id: 'c1', name: 'Cap One', region: 'West Europe' }, { id: 'c2', name: 'Cap Two', region: 'west europe' }]);
+  assert.equal(one.status, 'ok');
+  assert.equal(one.detail, 'the capacities the app serves are in West Europe: the workspace of the accelerator has to be on a capacity in the same region');
+  assert.equal(one.fix, undefined);
+  const two = acceleratorRegionCheck([{ id: 'c1', name: 'Cap One', region: 'West Europe' }, { id: 'c2', name: 'Cap Two', region: 'France Central' }, { id: 'c3', name: 'Cap Three', region: 'France Central' }]);
+  assert.equal(two.status, 'warn');
+  assert.equal(two.detail, 'the capacities the app serves are in 2 regions: Cap One (West Europe), Cap Two and Cap Three (France Central)');
+  assert.match(two.fix, /^The workspace of the accelerator has to be on a capacity in the same region as the capacities it watches: Fabric refuses the operation events of a capacity in another region \("Cross-region is not supported for Microsoft\.Fabric\.CapacityOperationEvents"\)\. One accelerator serves one region: the events of the capacities of the other regions do not reach it\.$/);
+  assert.equal(acceleratorRegionCheck([]), undefined, 'nothing is said when no capacity of the app is known');
+  assert.equal(acceleratorRegionCheck([{ id: 'c1' }, { id: 'c2', name: 'x' }]), undefined, 'nor when no region is readable');
+  assert.equal(acceleratorRegionCheck(undefined), undefined);
 });
 
 test('the command gives the principal the Viewer role on one database and nothing else, and the name cannot break out of the command', () => {
@@ -230,7 +244,8 @@ test('the default model, its version and its quota are the ones the template car
   assert.equal(parameter('environmentName'), 'cuplanner');
   assert.equal(parameter('location'), 'swedencentral');
   assert.ok(MIN_CAPACITY < DEFAULT_CAPACITY);
-  assert.equal(versionOf('gpt-5.5'), '2026-04-24');
+  assert.equal(versionOf('gpt-6.1-sol'), '2026-09-29');
+  assert.equal(versionOf('gpt-5.5'), undefined, 'a model that is not in the list has no version of ours');
   assert.equal(versionOf('nope'), undefined);
   assert.equal(deploymentNameFor({ model: 'gpt-5.5' }), 'gpt-5.5');
   assert.equal(deploymentNameFor({ model: 'gpt-5.5', modelDeployment: 'mine' }), 'mine');

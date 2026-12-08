@@ -9,7 +9,7 @@ import { averagePct, presetHourly } from '@/lib/planner/baseline';
 import { AI_MARGIN, LIMITS, SKUS } from '@/lib/planner/constants';
 import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { formatHour, formatInt, formatPct } from '@/lib/planner/format';
-import { applyValues, type ProfileValues } from '@/lib/planner/presets';
+import { applyValues, type ProfileValues } from '@/lib/planner/profiles';
 import { newId, scenarioIssues } from '@/lib/planner/scenario';
 import type {
   Baseline,
@@ -115,6 +115,14 @@ function describeBaseline(before: Baseline, after: Baseline, curveReplaced: bool
   return lines;
 }
 
+/**
+ * What was said of the hours of a load that was read (the share of each that is background use, and what its spikes hold):
+ * it no longer describes them once the hours are made again.
+ */
+function withoutNotes(baseline: Baseline): Baseline {
+  return { ...baseline, spikes: undefined, backgroundSharePct: undefined };
+}
+
 /** Changes the average and/or peak like the Capacity section does, regenerating the hourly curve. */
 function reshape(
   current: Baseline,
@@ -133,7 +141,7 @@ function reshape(
 
   const { preset } = current;
   if (preset === 'business' || preset === 'night' || preset === 'flat') {
-    return { ...current, avgPct: avg, peakPct: peak, hourlyPct: presetHourly(preset, avg, peak) };
+    return withoutNotes({ ...current, avgPct: avg, peakPct: peak, hourlyPct: presetHourly(preset, avg, peak) });
   }
 
   // A hand-made or imported curve keeps its shape when only one of the two values changes.
@@ -142,15 +150,15 @@ function reshape(
     if (reference > 0) {
       const factor = (avgPct ?? peakPct ?? 0) / reference;
       const hourlyPct = current.hourlyPct.map((value) => round1(clamp(value * factor, 0, 1000)));
-      return {
+      return withoutNotes({
         ...current,
         hourlyPct,
         avgPct: round1(averagePct(hourlyPct)),
         peakPct: Math.max(...hourlyPct),
-      };
+      });
     }
   }
-  return { ...current, preset: 'business', avgPct: avg, peakPct: peak, hourlyPct: presetHourly('business', avg, peak) };
+  return withoutNotes({ ...current, preset: 'business', avgPct: avg, peakPct: peak, hourlyPct: presetHourly('business', avg, peak) });
 }
 
 function patchBaseline(
@@ -183,13 +191,13 @@ function patchBaseline(
   }
   if (hourlyPct !== undefined) {
     const curve = hourlyPct.map((value) => round1(clamp(value, 0, 1000)));
-    next = {
+    next = withoutNotes({
       ...next,
       preset: 'custom',
       hourlyPct: curve,
       avgPct: avgPct !== undefined ? round1(clamp(avgPct, 0, 1000)) : round1(averagePct(curve)),
       peakPct: peakPct !== undefined ? round1(clamp(peakPct, 0, 1000)) : Math.max(...curve),
-    };
+    });
   } else if (avgPct !== undefined || peakPct !== undefined) {
     const shaped = reshape(next, avgPct, peakPct);
     if ('reason' in shaped) return shaped;

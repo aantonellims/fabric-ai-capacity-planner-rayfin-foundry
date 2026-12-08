@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { confidenceOf } from '@/lib/flow/confidence';
 import type { PlanResult } from '@/lib/planner/plan';
-import { defaultScenario } from '@/lib/planner/scenario';
+import { costedScenario as defaultScenario } from '@/test/costed';
 import type { Scenario } from '@/lib/planner/types';
 
 import { EVIDENCE_RANK, computePlan, evidenceSentence, isAbortError, summarizePlan } from './forecast';
@@ -170,6 +170,40 @@ describe('summarizePlan', () => {
     expect(decimals(summary.pDelayOnCurrentPct)).toBeLessThanOrEqual(1);
     expect(decimals(summary.addedAverageCu)).toBeLessThanOrEqual(2);
     expect(Number.isInteger(summary.dailyQuestions)).toBe(true);
+  });
+});
+
+describe('summarizePlan: a borderline recommendation', () => {
+  const edge = { sku: 'F128', planningPeakPct: 77.34, ceilingPct: 80, errorPts: 2.4, withinPts: 4.8, saferSku: 'F256', saferPeakPct: 38.67 };
+  const borderlinePlan = (): PlanResult => ({ ...plan, recommended: plan.metrics.find((m) => m.sku === 'F128') ?? null, borderline: edge });
+
+  it('carries the marker the contract accepts: the size, its peak, the ceiling, the error and the safer size, rounded', () => {
+    const summary = summarizePlan(scenario, borderlinePlan(), evidence());
+    expect(ForecastSummarySchema.safeParse(summary).success).toBe(true);
+    expect(summary.borderline).toEqual({ sku: 'F128', planningPeakPct: 77.3, ceilingPct: 80, errorPts: 2.4, saferSku: 'F256', saferPeakPct: 38.7 });
+  });
+
+  it('says it in the headline, so an answer that quotes the headline says it, and in the caveats, in full', () => {
+    const summary = summarizePlan(scenario, borderlinePlan(), evidence());
+    expect(summary.headline).toBe('Move from F64 to F128 to keep the planned AI workload within the 80% ceiling. Borderline: F256 is the safer choice.');
+    const caveat = summary.caveats.find((c) => c.startsWith('Borderline. '));
+    expect(caveat).toContain('within 4.8 points of your 80% ceiling');
+    expect(caveat).toContain('F256 is the safer choice (P95 peak 38.7%)');
+  });
+
+  it('names no size up for the largest capacity, and says so', () => {
+    const largest: PlanResult = { ...plan, recommended: plan.metrics.find((m) => m.sku === 'F2048') ?? null, borderline: { ...edge, sku: 'F2048', saferSku: null, saferPeakPct: null } };
+    const summary = summarizePlan(scenario, largest, evidence());
+    expect(ForecastSummarySchema.safeParse(summary).success).toBe(true);
+    expect(summary.borderline).toMatchObject({ sku: 'F2048', saferSku: null, saferPeakPct: null });
+    expect(summary.headline).toMatch(/Borderline: there is no larger capacity to name\.$/);
+  });
+
+  it('has no marker for a recommendation with room, and the headline is the plain one', () => {
+    const summary = summarizePlan(scenario, { ...plan, borderline: null }, evidence());
+    expect(summary).not.toHaveProperty('borderline');
+    expect(summary.headline).not.toMatch(/Borderline/);
+    expect(summary.caveats.join(' ')).not.toMatch(/Borderline/);
   });
 });
 

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { averagePct, presetHourly } from '@/lib/planner/baseline';
 import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
-import { defaultScenario, defaultWorkload, parseScenario, serializeScenario } from '@/lib/planner/scenario';
+import { defaultWorkload, parseScenario, serializeScenario } from '@/lib/planner/scenario';
 import type { Baseline, EmpiricalProfile, Scenario } from '@/lib/planner/types';
+// The app starts with no cost per question, so these specs start from a plan that has one (see test/costed.ts).
+import { costedScenario as defaultScenario } from '@/test/costed';
 
 import type { ScenarioPatch } from './contracts';
 import { applyScenarioPatch } from './patch';

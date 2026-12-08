@@ -12,9 +12,11 @@ import type { ImportedLoad } from '@/components/inputs/CapacitySection';
 import { GrowthSection, PolicySection, UsageSection } from '@/components/inputs/PlanningSections';
 import { MethodView } from '@/components/MethodView';
 import { ResultsPanel } from '@/components/results/ResultsPanel';
+import { ChooseModelCard } from '@/components/results/ChooseModelCard';
 import { Button, Collapsible, TabPanel, Tabs } from '@/components/ui';
 import { useAdvisor } from '@/hooks/use-advisor';
 import { useFlow } from '@/hooks/use-flow';
+import { useMediaQuery } from '@/hooks/use-media-query';
 import { DataSourceContext } from '@/hooks/source.context';
 import { useTheme } from '@/hooks/theme.context';
 import { usePlanner } from '@/hooks/use-planner';
@@ -25,12 +27,13 @@ import { questionsMessage, EMPTY_DRAFT, type CalibrateDraft } from '@/lib/adviso
 import { createLiveServices } from '@/lib/advisor/services-live';
 import type { AppliedPatch } from '@/lib/advisor/tools';
 import { createRayfinTransport } from '@/lib/advisor/transport';
+import { withBuildLine } from '@/lib/build';
 import type { Confidence } from '@/lib/flow/confidence';
 import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepKey } from '@/lib/flow/readiness';
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
 import { withAgentCost, withHandStarter } from '@/lib/flow/workloads';
 import { daxFromMean } from '@/lib/planner/dax-cost';
-import { defaultScenario, parseScenario, serializeScenario } from '@/lib/planner/scenario';
+import { checkScenarioFile, defaultScenario, parseScenario, serializeScenario, type ScenarioParseResult } from '@/lib/planner/scenario';
 import { buildSummary } from '@/lib/planner/summary';
 import type { Baseline, Policy, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
 
@@ -103,6 +106,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   const [tab, setTab] = useState<TabId>('plan');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [advisorOpen, setAdvisorOpen] = useState(false);
+  // The widths at which the open advisor slides over the page, and what is left of it is too narrow for the steps and the forecast side by side.
+  const forecastFirst = useMediaQuery('(min-width: 1024px) and (max-width: 1719.98px)') && advisorOpen;
   const [importOpen, setImportOpen] = useState(false);
   // What the admin typed on the Calibrate tab: kept here, because the tab is left whenever they look at the plan.
   const [calibrateDraft, setCalibrateDraft] = useState<CalibrateDraft>(EMPTY_DRAFT);
@@ -190,7 +195,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   }
   useEffect(() => {
     if (!notice) return undefined;
-    const timer = setTimeout(() => setNotice(null), 3500);
+    // A notice with more to read than a few words stays longer.
+    const timer = setTimeout(() => setNotice(null), notice.text.length > 120 ? 12_000 : 3500);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -203,11 +209,18 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
 
   const readScenario = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 20_000_000) {
-      setNotice({ tone: 'danger', text: 'That file is too large to be a scenario.' });
+    const tooLarge = checkScenarioFile(file);
+    if (tooLarge !== null) {
+      setNotice({ tone: 'danger', text: tooLarge });
       return;
     }
-    const result = parseScenario(await file.text());
+    let result: ScenarioParseResult;
+    try {
+      result = parseScenario(await file.text());
+    } catch {
+      setNotice({ tone: 'danger', text: 'The file could not be read.' });
+      return;
+    }
     if (result.ok) {
       setScenario(result.scenario);
       scenarioRef.current = result.scenario;
@@ -215,7 +228,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       setLastImport(null);
       // A plan from a file is the admin's own, unless it is only the placeholders saved as they were.
       flow.loadedFromFile(isStarterScenario(result.scenario));
-      setNotice({ tone: 'success', text: 'Scenario loaded.' });
+      setNotice({ tone: 'success', text: ['Scenario loaded.', ...result.notes].join(' ') });
     } else {
       setNotice({ tone: 'danger', text: result.error });
     }
@@ -223,7 +236,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
 
   const copySummary = async () => {
     if (!planner.plan) return;
-    const summary = buildSummary(scenario, planner.plan, flow.confidence);
+    const summary = withBuildLine(buildSummary(scenario, planner.plan, flow.confidence));
     try {
       await navigator.clipboard.writeText(summary);
       setNotice({ tone: 'success', text: 'Summary copied. Paste it into a ticket or an email.' });
@@ -246,6 +259,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   const previewText = waitingOn ?? (settling ? 'Working out the forecast from your numbers…' : null);
   const preview = previewText !== null;
   if (preview !== showingPreview) setShowingPreview(preview);
+  // With no model chosen and nothing entered by hand there is nothing of the admin's to forecast from: no forecast is shown, not even a greyed one.
+  const chooseModel = flow.selected.length === 0 && !byHand && !flow.readiness.ready;
 
   // The dialog reads from the chosen source (FUAM to start) or takes hourly values by hand. What it applies stands in for the flow's own reading.
   const applyImportedLoad = (next: Baseline, info: BaselineImportInfo) => {
@@ -345,7 +360,10 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       className="min-h-full"
       style={headerHeight === null ? undefined : ({ '--app-header-h': `${headerHeight}px` } as CSSProperties)}
     >
-      <header ref={header} className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur">
+      <header
+        ref={header}
+        className={`sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur${advisorOpen ? ' min-[1800px]:pr-[calc(26rem+1.5rem)]' : ''}`}
+      >
         <DisclaimerBar />
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-600 gap-y-200 px-600 pt-300">
           <div className="flex items-center gap-300 pb-300">
@@ -445,14 +463,27 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
         ) : null}
       </div>
 
-      {/* Wide screens dock the advisor beside the planner; narrower ones slide it over the page. */}
+      {/*
+        Wide screens (1800 px and up) dock the advisor beside the planner, and the header keeps the width the page has. Narrower ones slide it over the page:
+        while it is open the page makes room for it, so no forecast is hidden behind it, and stacks its columns when what is left is too narrow for two.
+      */}
       <div className="min-[1800px]:flex min-[1800px]:items-start">
-        <main className="mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1">
+        <main
+          className={`mx-auto w-full max-w-[1600px] px-600 py-600 min-[1800px]:min-w-0 min-[1800px]:flex-1${advisorOpen ? ' min-[1024px]:max-[1799.98px]:pr-[calc(26rem+1.5rem)]' : ''}`}
+        >
           <TabPanel value="plan" active={tab === 'plan'}>
-            <div className="grid grid-cols-1 gap-600 lg:grid-cols-[460px_minmax(0,1fr)]">
+            <div className={`grid grid-cols-1 gap-600 ${advisorOpen ? 'min-[1720px]:grid-cols-[460px_minmax(0,1fr)]' : 'lg:grid-cols-[460px_minmax(0,1fr)]'}`}>
+              {/* The room around the steps keeps the focus rings of the controls at the edge of the column from being cut by its scrolling. While the advisor is open beside a page too narrow for two columns, the forecast comes first: it is what the advisor's answers change, and the order of the page follows the order on the screen. */}
+              {(forecastFirst ? (['forecast', 'rail'] as const) : (['rail', 'forecast'] as const)).map((part) =>
+                part === 'rail' ? (
               <aside
+                key="rail"
                 aria-label="Scenario inputs"
-                className="flex flex-col gap-300 lg:sticky lg:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] lg:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] lg:self-start lg:overflow-y-auto lg:pr-200"
+                className={`flex flex-col gap-300 ${
+                  advisorOpen
+                    ? 'min-[1720px]:sticky min-[1720px]:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] min-[1720px]:-ml-200 min-[1720px]:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] min-[1720px]:self-start min-[1720px]:overflow-y-auto min-[1720px]:px-200 min-[1720px]:pb-200'
+                    : 'lg:sticky lg:top-[calc(var(--app-header-h,4.3125rem)+1.5rem)] lg:-ml-200 lg:max-h-[calc(100dvh-var(--app-header-h,4.3125rem)-3rem)] lg:self-start lg:overflow-y-auto lg:px-200 lg:pb-200'
+                }`}
               >
                 <FlowSteps
                   flow={flow}
@@ -518,27 +549,34 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
                   />
                 </div>
               </aside>
-
-              <section id="forecast" tabIndex={-1} aria-label="Forecast" className="min-w-0">
-                <ResultsPanel
-                  scenario={scenario}
-                  planner={planner}
-                  preview={previewText}
-                  previewAction={previewAction}
-                  confidence={flow.confidence}
-                  onFocus={setFocusSku}
-                  onCalibrate={() => setTab('calibrate')}
-                  onMethod={() => setTab('method')}
-                  onCountAgent={showAgentCost}
-                  loadMode={flow.load.status === 'ready' && flow.imported === null ? flow.mode : null}
-                  loadDay={flow.load.status === 'ready' && flow.imported === null && flow.profile?.days === 1 ? flow.profile.label : null}
-                />
+                ) : (
+              <section key="forecast" id="forecast" tabIndex={-1} aria-label="Forecast" className="min-w-0">
+                {chooseModel ? (
+                  <ChooseModelCard />
+                ) : (
+                  <ResultsPanel
+                    scenario={scenario}
+                    planner={planner}
+                    preview={previewText}
+                    previewAction={previewAction}
+                    confidence={flow.confidence}
+                    onFocus={setFocusSku}
+                    onCalibrate={() => setTab('calibrate')}
+                    onMethod={() => setTab('method')}
+                    onCountAgent={showAgentCost}
+                    loadMode={flow.load.status === 'ready' && flow.imported === null ? flow.mode : null}
+                    loadDay={flow.load.status === 'ready' && flow.imported === null && flow.profile?.days === 1 ? flow.profile.label : null}
+                  />
+                )}
               </section>
+                )
+              )}
             </div>
           </TabPanel>
 
           <TabPanel value="calibrate" active={tab === 'calibrate'}>
             <CalibrateView
+              squeezed={advisorOpen}
               models={flow.selected}
               available={flow.testQueries}
               advisor={advisor}
@@ -551,7 +589,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
           </TabPanel>
 
           <TabPanel value="method" active={tab === 'method'}>
-            <MethodView />
+            <MethodView squeezed={advisorOpen} />
           </TabPanel>
         </main>
         {advisorOpen ? <AdvisorPanel advisor={advisor} onClose={closeAdvisor} /> : null}

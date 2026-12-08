@@ -4,8 +4,8 @@
  * workloads the flow makes are told apart by their id, so anything the admin added by hand is left alone.
  */
 import { daxFromMean } from '@/lib/planner/dax-cost';
-import { UNMEASURED_NAME } from '@/lib/planner/presets';
-import { STARTER_PROFILE_ID, defaultWorkload, starterProfile } from '@/lib/planner/scenario';
+import { UNMEASURED_NAME } from '@/lib/planner/profiles';
+import { STARTER_PROFILE_ID, defaultWorkload, unmeasuredProfile } from '@/lib/planner/scenario';
 import type { ParametricProfile, Scenario, Workload } from '@/lib/planner/types';
 
 const WORKLOAD_PREFIX = 'wl-model-';
@@ -129,7 +129,7 @@ export function withModelWorkloads(
       have.add(id);
     }
   }
-  if (used.has(STARTER_PROFILE_ID) && !have.has(STARTER_PROFILE_ID)) profiles.push(starterProfile());
+  if (used.has(STARTER_PROFILE_ID) && !have.has(STARTER_PROFILE_ID)) profiles.push(unmeasuredProfile());
   return { ...scenario, workloads, profiles };
 }
 
