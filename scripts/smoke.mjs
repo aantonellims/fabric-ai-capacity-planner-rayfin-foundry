@@ -3,8 +3,9 @@
 //   node scripts/smoke.mjs [--environment <name>] [--skip-app]
 // It reads infra/.deployment/<environment>/state.json (written by scripts/provision.mjs and scripts/deploy-rayfin.mjs), looks at the Azure resources, the agent in the Foundry project, the
 // Fabric workspace and app, and the web site, and reads which secrets the app has (names only). Then, when a token that carries the Item.Execute.All permission can be had (see below),
-// it asks the deployed app itself: it opens a session on the app, the token exchange the Fabric portal makes for a user, and calls two read-only functions, one of which sends one
-// short message to the advisor. That proves what no other check can: the secrets reached the functions, the person who owns the app can call the agent, and the agent answers.
+// it asks the deployed app itself: it opens a session on the app, the token exchange the Fabric portal makes for a user, and calls its read-only functions (the version it was built from,
+// the models it may read, whether the accelerator is connected), and sends one short message to the advisor. That proves what no other check can: the secrets reached the functions,
+// the app is the version of this source, the person who owns the app can call the agent, and the agent answers.
 // scripts/deploy-rayfin.mjs runs this at the end.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { DEFAULT_ENVIRONMENT, PROJECT_ENDPOINT, agentName } from './deploy.mjs';
 import { rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
 import { harnessAdvice } from './lib/model.mjs';
+import { buildInfoLine, commitsMatch, readBuildInfo } from './lib/build-info.mjs';
 
 // The app's token exchange accepts a delegated Power BI token that carries this permission (or AppBackend.Execute.All). The Azure CLI cannot issue it (Microsoft Entra answers
 // AADSTS65002: the Azure CLI is not pre-authorized for that permission), so the sign-in that does is the Rayfin CLI's own.
@@ -20,8 +22,8 @@ export const APP_SCOPE = 'https://analysis.windows.net/powerbi/api/Item.Execute.
 export const APP_LOGIN = 'npx rayfin login';
 // The code of the error that says the app refused the token it was given (HTTP 401 or 403 on the token exchange).
 export const TOKEN_REFUSED = 'TOKEN_EXCHANGE_REFUSED';
-// The secrets the functions read to reach the advisor (the others are optional).
-export const REQUIRED_SECRETS = ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME'];
+// The secrets every deployment sets: where the advisor is, and the models the app may read (without the last one the app refuses every model).
+export const REQUIRED_SECRETS = ['FOUNDRY_PROJECT_ENDPOINT', 'FOUNDRY_AGENT_NAME', 'ALLOWED_MODEL_IDS'];
 const AZURE_AI_USER = '53ca6127-db72-4b80-b1b0-d745d6d5456d';
 
 const HELP = `Usage: node scripts/smoke.mjs [--environment <name>] [--skip-app]
@@ -32,8 +34,8 @@ Checks a deployed environment from the outside, with your own sign-ins, and says
   --skip-app             Do not ask the deployed app itself (no session is opened on it); check the cloud resources only.
 
 It checks the Azure resource group, the Foundry account and model deployment, the role of the person who owns the app, the agent in the Foundry project, the Fabric workspace and
-app, the web site, and that the app has the secrets the functions need (names only; values are never read). Then it opens a session on the app and calls two read-only functions,
-one of them sending one short message to the advisor. Opening that session needs a token with the Item.Execute.All permission. The Azure CLI cannot issue it, so sign in once with
+app, the web site, and that the app has the secrets the functions need (names only; values are never read). Then it opens a session on the app and calls its read-only functions
+(its version against this source, the models it may read, the accelerator), and one of them sends one short message to the advisor. Opening that session needs a token with the Item.Execute.All permission. The Azure CLI cannot issue it, so sign in once with
 the Rayfin CLI:  ${APP_LOGIN} --tenant <tenant id>   The smoke test reads that sign-in silently: it never opens a browser, and without it that check is a warning.
 
 The address of the app is behind Azure Front Door. A new one can take several minutes to start answering, so for 15 minutes after a deployment an address that does not answer is
@@ -80,6 +82,38 @@ export function hostingVerdict({ status, error }, deployedAt, now = Date.now()) 
   return young
     ? { status: 'warn', detail: `${what}, but the app was deployed less than 15 minutes ago: a new address can take that long`, fix: 'Check again in a few minutes: node scripts/smoke.mjs' }
     : { status: 'fail', detail: what, fix: status === 404 ? 'A 404 from a Fabric app usually means its capacity is paused: resume it in the Azure portal.' : 'Open the app from its item in Fabric, and check the capacity is Active.' };
+}
+
+// The version of the deployed app against the version of this source: the same version (and, when both commits are known, the same commit) is ok, another one is a failure that names
+// both, and an app that could not be asked is a warning. `deployed` is what the function buildInfo answered, or { error } when it could not be asked.
+const COMMIT = /^[0-9a-f]{7,40}$/i;
+export function versionVerdict(source, deployed, rerun = 'node scripts/deploy-rayfin.mjs') {
+  const here = buildInfoLine(source).replace(/^AI Capacity Planner /, '');
+  if (!deployed || deployed.error !== undefined || typeof deployed.version !== 'string' || !deployed.version.trim()) {
+    return { status: 'warn', detail: `not asked: the app did not answer buildInfo (${deployed?.error ?? 'no version in its answer'})`, fix: 'An app deployed from an earlier version has no such function: deploy this version again, and run this check again.' };
+  }
+  const version = deployed.version.trim().replace(/^v/i, '');
+  const commit = COMMIT.test(String(deployed.commit ?? '').trim()) ? String(deployed.commit).trim().toLowerCase() : undefined;
+  const theirs = `v${version}${commit ? ` (${commit})` : ''}`;
+  const compared = Boolean(source.commitKnown && commit);
+  if (version === String(source.version).trim() && (!compared || commitsMatch(source.commit, commit))) {
+    return { status: 'ok', detail: compared ? `the deployed app is ${theirs}, the same as this source` : `the deployed app is ${theirs}, the same version as this source (a commit could not be compared on both sides)` };
+  }
+  return { status: 'fail', detail: `the deployed app is ${theirs}, but this source is ${here}`, fix: `Deploy this version (${rerun}), or check out the version that is deployed and check again.` };
+}
+
+// What the app says about the models it may read (the function allowedModels): undefined when it did not say.
+export function allowListVerdict(answer) {
+  if (!['list', 'all', 'not-configured'].includes(answer?.mode)) return undefined;
+  if (answer.mode === 'all') return { status: 'ok', detail: 'the app may read every semantic model its owner can read (the deployment was made with --allow-all-models)' };
+  if (answer.mode === 'list') {
+    const count = Array.isArray(answer.ids) ? answer.ids.length : 0;
+    return { status: 'ok', detail: `the app may read ${count} semantic model${count === 1 ? '' : 's'}` };
+  }
+  return {
+    status: 'warn', detail: 'the app refuses every model: it does not have a usable list of the models it may read',
+    fix: 'A secret that was set a moment ago takes a few minutes to reach the functions: run this again. If it persists, run step 2 again with --allowed-models <ids> or --allow-all-models.',
+  };
 }
 
 // What the two calls of the app answered: capacityEventsStatus must answer, and the advisor must reach a Foundry agent (its own errors are told apart).
@@ -223,22 +257,39 @@ export async function runSmoke(options, deps = {}) {
       if (result.status !== 0 || /"status"\s*:\s*"error"/.test(result.stdout)) return check('secrets', 'Rayfin secrets', 'warn', `the secrets of the app could not be listed: ${first(result) || String(result.stdout).slice(0, 200)}`, 'The app may be paused or still starting.');
       const names = secretNames(result.stdout);
       const missing = REQUIRED_SECRETS.filter((name) => !names.includes(name));
+      const again = `node scripts/deploy-rayfin.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
       return missing.length
-        ? check('secrets', 'Rayfin secrets', 'fail', `the app has no ${missing.join(', ')}`, `Run node scripts/deploy-rayfin.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}.`)
+        ? check('secrets', 'Rayfin secrets', 'fail', `the app has no ${missing.join(', ')}`, missing.includes('ALLOWED_MODEL_IDS')
+          ? `Run ${again} --allowed-models <ids> (or --allow-all-models): without ALLOWED_MODEL_IDS the app refuses every model.`
+          : `Run ${again}.`)
         : check('secrets', 'Rayfin secrets', 'ok', `${names.length} set (${REQUIRED_SECRETS.join(', ')} among them; values are not read)`);
     });
   }
 
   if (!options.skipApp && rayfin.apiUrl && rayfin.publishableKey && rayfin.itemId) {
+    let more = [];
     await attempt('app', 'The app itself', async () => {
       const tenant = state.azure?.tenantId;
       const login = `${APP_LOGIN}${tenant ? ` --tenant ${tenant}` : ''}`;
       const rerun = `node scripts/smoke.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
       const token = await (deps.appToken ?? appToken)(state);
-      if (!token) return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun} (a notebook session cannot open a browser: open the app in Fabric and send the Advisor one message instead)`);
+      if (!token) {
+        more = [check('version', 'App version', 'warn', 'not asked: the app itself could not be asked (see the line above)')];
+        return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun} (a notebook session cannot open a browser: open the app in Fabric and send the Advisor one message instead)`);
+      }
       const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
       try {
         const status = await caller('capacityEventsStatus', {});
+        // Which version the app is, and which models it may read: two functions that an app deployed from an earlier version may not have, so a failure to answer is a warning here.
+        const redeploy = `node scripts/deploy-rayfin.mjs${options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`}`;
+        let source;
+        try { source = (deps.source ?? (() => readBuildInfo(root)))(); } catch (error) { source = error; }
+        const deployed = await caller('buildInfo', {}).catch((error) => ({ error: error instanceof Error ? error.message : String(error) }));
+        const versionEntry = source instanceof Error
+          ? { status: 'warn', detail: `not compared: the version of this source could not be read (${source.message.split('\n')[0]})` }
+          : versionVerdict(source, deployed, redeploy);
+        const allowed = allowListVerdict(await caller('allowedModels', {}).catch(() => undefined));
+        more = [check('version', 'App version', versionEntry.status, versionEntry.detail, versionEntry.fix), ...(allowed ? [check('allowed-models', 'Allowed models', allowed.status, allowed.detail, allowed.fix)] : [])];
         let advisor;
         // A role assigned a moment ago, or a secret set a moment ago, takes a few minutes to reach the function: the advisor is asked again.
         for (let attemptNumber = 1; attemptNumber <= 8; attemptNumber++) {
@@ -253,9 +304,11 @@ export async function runSmoke(options, deps = {}) {
       } catch (error) {
         // The Rayfin CLI can hold the sign-in of another account or tenant than the one that deployed the app: the app refuses it, which says nothing about the deployment.
         if (error?.code !== TOKEN_REFUSED) throw error;
+        more = [check('version', 'App version', 'warn', 'not asked: the app itself could not be asked (see the line above)')];
         return check('app', 'The app itself', 'warn', `not asked: the app did not accept the sign-in of the Rayfin CLI (HTTP ${error.status}), which is probably another account or tenant than the one that deployed it`, `Sign in with the account that deployed the app (npx rayfin login status shows the current one): ${login}, then: ${rerun}`);
       }
     });
+    checks.push(...more);
   }
   return { checks, ok: checks.every((entry) => entry.status !== 'fail') };
 }

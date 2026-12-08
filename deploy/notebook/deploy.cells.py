@@ -27,7 +27,8 @@
 # 1. **Check what you need** (the list is below, and in the README). This notebook uses the Python runtime (not Spark) and needs no lakehouse.
 # 2. **Get the project.** A public repository needs nothing: the notebook downloads it. For a private one, choose **Code, Download ZIP** on GitHub, open
 #    **Resources** in this notebook (the left pane), choose **Built-in** and upload the zip there.
-# 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself) and, for a private
+# 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself), the models the app may read
+#    (`allowed_model_ids`, the ids of the semantic models, or `allow_all_models = True`: see "Which models the app may read" below) and, for a private
 #    repository, `source_zip = "builtin/<the name of the zip>"`. Leave `mode = "check"` the first time: it also tells where your account can read FUAM's core model.
 # 4. **Select Run all.** The notebook installs the tools it needs in this session and asks you to sign in: it prints a code and an address; open the
 #    address in a browser, enter the code and sign in. Read the result of the check. When it is clean, set `mode = "deploy"` and select **Run all** again.
@@ -38,10 +39,10 @@
 #
 # | `mode` | What it does | Creates something |
 # |---|---|---|
-# | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank) and a preview of the Azure part (`--what-if`). | no |
-# | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`. | yes |
+# | `check` | The prerequisite checks of both steps (FUAM included, which says where your account can read FUAM's core model when `fuam_workspace` is blank; and a look-up of every id of `allowed_model_ids`) and a preview of the Azure part (`--what-if`). It needs `allowed_model_ids` or `allow_all_models = True`. | no |
+# | `deploy` | The checks, then step 1, then step 2. It refuses to start while `fuam_workspace` is blank, unless `skip_fuam = True`, and while neither `allowed_model_ids` nor `allow_all_models = True` is set. | yes |
 # | `update-agents` | Only the Foundry Skills and agent (`scripts/deploy-agents.mjs`). It needs the state of a deployment made in this session. | yes |
-# | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report and ends the run with it when everything passes, or with an error when something does not. | no |
+# | `selftest` | Installs the tools, downloads the project and tests that everything starts, without a sign-in. It shows a report: the run ends normally when everything passes, and with an error (so a job fails) when something does not. | no |
 #
 # **What you need**
 #
@@ -52,6 +53,20 @@
 #   workspace and a Rayfin app, with read access to FUAM's core model. Enough model quota in the region.
 # - For the optional connection to the Capacity Events accelerator (`capacity_events_uri`): administrator of its KQL database, and permission to create a Microsoft Entra
 #   app registration.
+#
+# **Which models the app may read**
+#
+# The app's functions run as the person who deploys, so without a limit every person who can open the app could run model inspection, value look-ups and test queries on every semantic model that you can read.
+# A deployment therefore always says which models the app may read, and `mode = "check"` and `mode = "deploy"` stop, before anything is done, until it does:
+#
+# - `allowed_model_ids`: the ids of the semantic models, separated by commas (recommended). Open a model in Fabric: its id is the GUID after `/semanticmodels/` (or `/datasets/`) in the address; the GUID after
+#   `/groups/` is its workspace. The check looks up every id (the model's name, its workspace, the name and state of its capacity) and refuses one that your account cannot read.
+# - `allow_all_models = True` instead: the app may read every semantic model that you can read. Use it only when every person who can open the app may see all of them.
+#
+# **Which model the Advisor runs on**
+#
+# `model` is `gpt-6.1-terra` (the default: the evals of this repository were run on it) or `gpt-6.1-sol` (its validation is pending). Any other model is refused: to run one, deploy it in your own Foundry
+# project, publish the agent there and set `foundry_endpoint`. `model_version` stays blank unless you want another version of that model. The guide says when each model retires and what to do then.
 #
 # **Security**
 #
@@ -69,7 +84,7 @@
 # would be owned by the service principal.
 
 # %% tags=["parameters"]
-# Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace and, for a private repository, source_zip need your attention at first.
+# Edit these values, then select Run all. Only mode, subscription_id, fuam_workspace, allowed_model_ids (or allow_all_models) and, for a private repository, source_zip need your attention at first.
 
 # ---- What to do ---------------------------------------------------------------------------------------------------------------------------
 mode = "check"                  # "check" (reads only), "deploy", "update-agents" or "selftest"
@@ -78,12 +93,15 @@ subscription_id = ""            # the Azure subscription that will hold the Foun
 # ---- Where the project comes from ---------------------------------------------------------------------------------------------------------
 source_zip = ""                 # blank: download the project from GitHub (public). Private: the zip (Code, Download ZIP) uploaded to the Resources of this notebook, e.g. "builtin/fabric-ai-capacity-planner-rayfin-foundry-main.zip"
 repo = "aantonellims/fabric-ai-capacity-planner-rayfin-foundry"   # the GitHub download: owner/name
-ref = "main"                    # the GitHub download: a branch, a tag or a commit of the repository
+DEFAULT_REF = "main"            # the one place that says which version of the project the notebook downloads when ref is left as it is: "main" while the project is developed, the tag of the release (such as "v1.0.0") in a release
+ref = DEFAULT_REF               # the GitHub download: a branch, a tag or a commit of the repository
 github_token_secret = ""        # a private repository without a zip: the Azure Key Vault secret URL of a GitHub token that can read it
 
 # ---- What is deployed, and where ----------------------------------------------------------------------------------------------------------
 environment = "cuplanner"       # 3 to 20 lowercase letters or digits; every name the deployment creates starts from it
 location = "swedencentral"      # Azure region of the Foundry resources
+model = "gpt-6.1-terra"         # the model of the Foundry deployment: "gpt-6.1-terra" (validated) or "gpt-6.1-sol" (validation pending); the guide says which and when each retires. Blank: gpt-6.1-terra
+model_version = ""              # blank: the version this project deploys for that model; set it only to deploy another version of it
 model_capacity = ""             # blank: 600 thousand tokens per minute for the model deployment, or what is free when that is less (200 at least); a number sets it exactly
 fabric_capacity_name = ""       # blank: the only active Fabric capacity you can use (with several, the run stops and lists them)
 workspace_name = ""             # blank: the workspace "AI Capacity Planner" (created when it does not exist, used as it is when it does); name another one for a second environment
@@ -96,7 +114,8 @@ capacity_metrics_workspace_id = ""   # optional, and not supported by Microsoft:
 capacity_metrics_model_id = ""  # the id of the Capacity Metrics semantic model (with capacity_metrics_workspace_id)
 capacity_events_uri = ""        # optional: the query address of the "Capacity Utilization" KQL database of the Capacity Events accelerator (lets the planner read the cost of its test queries)
 capacity_events_database = ""   # blank: "Capacity Utilization"
-allowed_model_ids = ""          # optional: comma-separated semantic model ids, the only models the app may read
+allowed_model_ids = ""          # needed to check or deploy, unless allow_all_models: comma-separated semantic model ids, the only models the app may read (the id is the GUID after /semanticmodels/ in the model's address)
+allow_all_models = False        # True instead of allowed_model_ids: the app may read EVERY model that you can read. Every user of the app can then run inspection, value look-ups and test queries on all of them, as you
 
 # ---- Using a Foundry project you already have ---------------------------------------------------------------------------------------------
 foundry_endpoint = ""           # with mode "deploy" only the Fabric app is deployed, against this project (https://<account>.services.ai.azure.com/api/projects/<project>) whose agent you deployed yourself
@@ -132,10 +151,15 @@ WORK = Path(tempfile.gettempdir()) / "cuplanner-deploy"   # everything this note
 TOOLS = WORK / "tools"
 REPO_DIR = WORK / "repo"
 MODES = ("check", "deploy", "update-agents", "selftest")
-NODE_MAJORS = (20, 22, 24)      # the Node.js lines the project supports
+NODE_FLOORS = {20: (20, 19, 0), 22: (22, 12, 0), 24: (24, 0, 0)}   # the Node.js the project supports: the oldest of each line (Vite 8, which builds the app, needs 20.19 and 22.12); the same as scripts/preflight.mjs
 NODE_INSTALL_MAJOR = 24         # the line that is downloaded when none of them is installed
 MIN_AZ = (2, 50, 0)
 MIN_AZD = (1, 37, 0)
+# The tools this notebook installs when the session has none that is recent enough (MIN_AZ, MIN_AZD): the versions the deployment was validated with, in one place. The Azure CLI is installed
+# from PyPI at that version. azd is downloaded from the archive of that release, and checked against its SHA-256: the GitHub release of azd lists the same digest for each archive.
+AZ_PIN = "2.94.1"
+AZD_PIN = "1.40.1"
+AZD_SHA256 = {"x64": "ad3efa62f949487b86cfb06dee54c7514438565e0575ebb65b67616bb27613ff", "arm64": "5e1813cb8b7a36311c531b2f81f8b077b10f46534e98340b78005993c759b4eb"}
 GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 STARTED = time.time()
 RESULTS = []                    # what each step found; the self-test report is made from it
@@ -303,7 +327,7 @@ def platform_tags():
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
     if system != "linux" or arch is None:
         raise RuntimeError(f"This notebook installs tools only on Linux (x86-64 or arm64), the system of Fabric notebooks; this is {platform.system()} "
-                           f"{platform.machine()}. Install Node.js 20, 22 or 24, the Azure CLI 2.50+ and azd 1.37+ yourself.")
+                           f"{platform.machine()}. Install Node.js 20.19+, 22.12+ or 24, the Azure CLI 2.50+ and azd 1.37+ yourself.")
     return system, arch
 
 
@@ -354,8 +378,10 @@ def unpack_tar(archive, destination):
 
 
 def supported_node(text):
+    """Whether this is a Node.js of a line the project supports and at least the oldest of that line (an older 20.x or 22.x passes the Rayfin CLI's own check and then fails in the build)."""
     version = parse_version(text)
-    return version is not None and version[0] in NODE_MAJORS
+    floor = NODE_FLOORS.get(version[0]) if version else None
+    return floor is not None and version >= floor
 
 
 def pick_node_archive(shasums, arch):
@@ -393,7 +419,7 @@ def ensure_node():
             source = "downloaded"
     version = probe("node", ["--version"]).strip()
     if not supported_node(version):
-        raise RuntimeError(f"Node.js {version or 'is not working'}; the project needs Node.js 20, 22 or 24.")
+        raise RuntimeError(f"Node.js {version or 'is not working'}; the project needs Node.js 20.19 or newer 20.x, 22.12 or newer 22.x, or 24.")
     return f"Node.js {version} ({source})"
 
 
@@ -403,11 +429,11 @@ def az_version():
 
 
 def install_azure_cli():
-    """Installs the Azure CLI with pip into an environment of its own (so that it cannot disturb the packages of this notebook) and links it as TOOLS/bin/az."""
+    """Installs the Azure CLI (AZ_PIN) with pip into an environment of its own (so that it cannot disturb the packages of this notebook) and links it as TOOLS/bin/az."""
     venv = TOOLS / "azure-cli-venv"
     run([sys.executable, "-m", "venv", str(venv)], "create a Python environment for the Azure CLI", quiet=True)
-    run([str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", "azure-cli"],
-        "pip install azure-cli (a few minutes)", quiet=True)
+    run([str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", f"azure-cli=={AZ_PIN}"],
+        f"pip install azure-cli=={AZ_PIN} (a few minutes)", quiet=True)
     (TOOLS / "bin").mkdir(parents=True, exist_ok=True)
     link = TOOLS / "bin" / "az"
     if link.is_symlink() or link.exists():
@@ -431,12 +457,18 @@ def ensure_azure_cli():
     return f"Azure CLI {'.'.join(map(str, version))} ({source})"
 
 
-def install_azd(folder):
-    """Downloads the stable azd (the same archive that https://aka.ms/install-azd.sh installs, but into a folder of this session) as folder/azd."""
-    _, arch = platform_tags()
+def azd_archive(arch):
+    """The address and the SHA-256 of the azd archive of AZD_PIN for this architecture ("x64" or "arm64"): the archive of that release, not "stable", which moves."""
     name = f"azd-linux-{'amd64' if arch == 'x64' else 'arm64'}"
+    return name, f"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/{AZD_PIN}/{name}.tar.gz", AZD_SHA256[arch]
+
+
+def install_azd(folder):
+    """Downloads azd at AZD_PIN (the archive of that release that https://aka.ms/install-azd.sh --version also installs, checked against its SHA-256, into a folder of this session) as folder/azd."""
+    _, arch = platform_tags()
+    name, url, checksum = azd_archive(arch)
     archive = TOOLS / f"{name}.tar.gz"
-    download(f"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/stable/{name}.tar.gz", archive)
+    download(url, archive, sha256=checksum)
     folder.mkdir(parents=True, exist_ok=True)
     unpack_tar(archive, folder)
     archive.unlink()
@@ -470,22 +502,25 @@ REACHABILITY = [
     ("PyPI", "https://pypi.org/simple/pip/"),
     ("PyPI files", "https://files.pythonhosted.org/"),
     ("azd downloads", "https://azuresdkartifacts.z5.web.core.windows.net/"),
-    ("npm packages of the app", "https://ms-feed-25.pkgs.visualstudio.com/"),
+    ("npm packages of the app", "https://registry.npmjs.org/"),
     ("Microsoft sign-in", "https://login.microsoftonline.com/"),
     ("Azure Resource Manager", "https://management.azure.com/"),
     ("Microsoft Graph", "https://graph.microsoft.com/"),
     ("Fabric API", "https://api.fabric.microsoft.com/"),
+    ("Power BI API (FUAM's data)", "https://api.powerbi.com/"),
     ("Microsoft Foundry", "https://ai.azure.com/"),
 ]
-PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model_capacity",
+PARAMETER_NAMES = ("mode", "environment", "repo", "ref", "github_token_secret", "subscription_id", "tenant_id", "location", "model", "model_version", "model_capacity",
                    "fabric_capacity_name", "workspace_name", "fuam_workspace", "fuam_model", "capacity_metrics_workspace_id", "capacity_metrics_model_id",
-                   "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "foundry_endpoint", "source_zip",
+                   "capacity_events_uri", "capacity_events_database", "allowed_model_ids", "allow_all_models", "foundry_endpoint", "source_zip",
                    "sp_client_id_secret", "sp_client_secret_secret")
 # The options of the project's scripts that a parameter sets: (parameter, option, the scripts that take it). An empty parameter leaves the option out.
 VALUE_OPTIONS = [
     ("subscription_id", "--subscription", ("preflight", "provision", "deploy-rayfin")),
     ("environment", "--environment", ("preflight", "provision", "deploy-rayfin", "deploy-agents")),
     ("location", "--location", ("preflight", "provision")),
+    ("model", "--model", ("preflight", "provision")),
+    ("model_version", "--model-version", ("preflight", "provision")),
     ("model_capacity", "--model-capacity", ("preflight", "provision")),
     ("fabric_capacity_name", "--capacity-name", ("preflight", "deploy-rayfin")),
     ("workspace_name", "--workspace-name", ("deploy-rayfin",)),
@@ -495,13 +530,20 @@ VALUE_OPTIONS = [
     ("capacity_metrics_model_id", "--capacity-metrics-model-id", ("deploy-rayfin",)),
     ("capacity_events_uri", "--capacity-events-uri", ("preflight", "deploy-rayfin")),
     ("capacity_events_database", "--capacity-events-database", ("deploy-rayfin",)),
-    ("allowed_model_ids", "--allowed-models", ("deploy-rayfin",)),
+    ("allowed_model_ids", "--allowed-models", ("preflight", "deploy-rayfin")),
     ("foundry_endpoint", "--foundry-endpoint", ("deploy-rayfin",)),
 ]
 # The switches of the project's scripts that a True parameter turns on: (parameter, option, the scripts that take it).
 FLAG_OPTIONS = [
     ("skip_fuam", "--skip-fuam", ("preflight", "deploy-rayfin")),
+    ("allow_all_models", "--allow-all-models", ("preflight", "deploy-rayfin")),
 ]
+MAX_ALLOWED_MODELS = 100        # the most ids the scripts accept (scripts/lib/allowlist.mjs)
+MODEL_NAMES = ("gpt-6.1-terra", "gpt-6.1-sol")   # the models the scripts deploy (scripts/lib/model.mjs); the first is the default
+ALLOW_LIST_NOT_GIVEN = ("the app has to be told which semantic models it may read: set allowed_model_ids to the ids of the models, separated by commas, or set allow_all_models = True. "
+                        "A model's id is the GUID after /semanticmodels/ (or /datasets/) in the address that the Fabric portal shows when you open the model; the GUID after /groups/ is its workspace. "
+                        "allow_all_models = True lets every user of the app run model inspection, value look-ups and test queries on every semantic model that you, the person who deploys, can read: "
+                        "the app's functions run as you")
 
 
 def parse_secret_url(url):
@@ -549,7 +591,7 @@ def read_parameters(values):
     """Takes the variables of the parameters cell (a dict such as globals()), checks them and returns them as one clean dict. A wrong value stops the
     notebook before anything is done."""
     p = {name: str(values.get(name, "") if values.get(name) is not None else "").strip() for name in PARAMETER_NAMES}
-    for name in ("skip_fuam",):
+    for name in ("skip_fuam", "allow_all_models"):
         p[name] = str(values.get(name, False)).strip().lower() in ("true", "1", "yes")
     problems = []
     if p["mode"] not in MODES:
@@ -570,6 +612,11 @@ def read_parameters(values):
         problems.append("location must be an Azure region name such as swedencentral")
     if p["model_capacity"] and not re.fullmatch(r"[1-9][0-9]*", p["model_capacity"]):
         problems.append("model_capacity must be blank or a whole number greater than 0")
+    if p["model"] and p["model"] not in MODEL_NAMES and not p["foundry_endpoint"]:
+        problems.append(f'model must be one of {", ".join(MODEL_NAMES)} (it is "{p["model"]}"): the project deploys these models only. To run another one, deploy it in your own '
+                        "Foundry project, publish the agent there and set foundry_endpoint")
+    if p["model_version"] and not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", p["model_version"]):
+        problems.append("model_version must be blank or a model version such as 2026-10-26 (letters, digits, '.', '_' and '-')")
     for name in ("capacity_metrics_workspace_id", "capacity_metrics_model_id"):
         if p[name] and not GUID.match(p[name]):
             problems.append(f"{name} must be a GUID")
@@ -587,8 +634,15 @@ def read_parameters(values):
         problems.append("capacity_events_uri must be the query address of a Fabric KQL database, such as https://<name>.<zone>.kusto.fabric.microsoft.com")
     if p["capacity_events_database"] and not p["capacity_events_uri"]:
         problems.append("capacity_events_database needs capacity_events_uri")
-    if p["allowed_model_ids"] and not all(GUID.match(item.strip()) for item in p["allowed_model_ids"].split(",")):
+    allowed = [item.strip() for item in p["allowed_model_ids"].split(",")] if p["allowed_model_ids"] else []
+    if allowed and not all(GUID.match(item) for item in allowed):
         problems.append("allowed_model_ids must be semantic model ids (GUIDs) separated by commas")
+    elif len({item.lower() for item in allowed}) > MAX_ALLOWED_MODELS:
+        problems.append(f"allowed_model_ids lists {len({item.lower() for item in allowed})} models: at most {MAX_ALLOWED_MODELS} are accepted. Give fewer, or set allow_all_models = True")
+    if p["allowed_model_ids"] and p["allow_all_models"]:
+        problems.append("use allowed_model_ids or allow_all_models, not both: the first limits the app to the models you list, the second lifts every limit")
+    elif p["mode"] in ("check", "deploy") and not p["allowed_model_ids"] and not p["allow_all_models"]:
+        problems.append(ALLOW_LIST_NOT_GIVEN)
     if p["foundry_endpoint"] and not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.services\.ai\.azure\.com/api/projects/[A-Za-z0-9][A-Za-z0-9_-]*/?", p["foundry_endpoint"], re.IGNORECASE):
         problems.append("foundry_endpoint must be the address of a Foundry project, https://<account>.services.ai.azure.com/api/projects/<project>")
     if len(p["workspace_name"]) > 256 or not p["workspace_name"].isprintable():
@@ -948,6 +1002,17 @@ def do_update_agents(p):
     run_script("deploy-agents", p, "agents (scripts/deploy-agents.mjs)")
 
 
+def describe_allowed_models(record):
+    """The recorded choice of the models the app may read, in words (the text of the check and of the summary), or None."""
+    record = record or {}
+    if record.get("mode") == "all":
+        return "every semantic model you can read (allow_all_models)"
+    ids = record.get("ids")
+    if record.get("mode") == "list" and isinstance(ids, list) and ids:
+        return f"{len(ids)} semantic model{'' if len(ids) == 1 else 's'}"
+    return None
+
+
 def state_facts(environment):
     """The facts of a deployment that are safe to show. The state file also holds the client secret of the Capacity Events reader (when there is one), so it is read
     for these fields only and never printed as a whole."""
@@ -959,6 +1024,7 @@ def state_facts(environment):
     return {"state_file": str(file), "app": rayfin.get("portalUrl"), "hosting_url": rayfin.get("hostingUrl"), "workspace_id": rayfin.get("workspaceId"),
             "resource_group": azure.get("resourceGroupName"), "foundry_endpoint": rayfin.get("foundryEndpoint") or azure.get("projectEndpoint"),
             "fuam": f"{fuam.get('modelName')} in \"{fuam.get('workspaceName')}\"" if fuam.get("modelName") else None,
+            "allowed_models": describe_allowed_models(state.get("allowedModels")),
             "capacity_events": events.get("database"), "capacity_events_expires": events.get("secretExpires")}
 
 
@@ -967,14 +1033,52 @@ def teardown_command(environment):
     return f"node scripts/teardown.mjs --environment {environment} --yes"
 
 
-def summary_lines(p, facts, deploy_output):
-    """The closing text for the mode that ran. It builds the lines; the cell prints them."""
+def remove_deployment(environment, delete_workspace=False):
+    """Removes what the deployment of this environment created, with the teardown script, in the session that made it. It is for you to call in a new cell: the notebook never calls it.
+    It prints what the script prints and returns nothing, so that the cell shows no value (a cell that ends with the result of run() shows its namespace)."""
+    command = ["node", "scripts/teardown.mjs", "--environment", environment, "--yes"] + (["--delete-workspace"] if delete_workspace else [])
+    run(command, "teardown", cwd=REPO_DIR)
+
+
+BUILD_INFO_COMMIT = re.compile(r"""\bcommit\s*:\s*(['"`])([^'"`\r\n]*)\1""")
+# A capacity that is paused makes the app unreachable, and the portal then says nothing about it (QA D-012). The same sentence as scripts/deploy.mjs (a test keeps them equal).
+PAUSED_CAPACITY = ('If the link opens a "Getting started" page with no Live URL (the Open button is greyed), the Fabric capacity is paused: resume it in the Azure portal, '
+                   "then reload the page after one to two minutes (the app was back 40 seconds and 1.8 minutes after the capacity showed Active, in two tests).")
+
+
+def read_build_info(folder):
+    """The version of the project (its root package.json) and the commit that packages/shared/src/build-info.ts holds: `git archive` writes the commit into it, so the zip that
+    GitHub makes carries it, while a placeholder that is still there means nobody knows. The same reading as scripts/lib/build-info.mjs, without git (this folder is not a clone)."""
+    try:
+        version = str(json.loads((folder / "package.json").read_text(encoding="utf-8")).get("version") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        version = ""
+    commit = ""
+    try:
+        found = BUILD_INFO_COMMIT.search((folder / "packages" / "shared" / "src" / "build-info.ts").read_text(encoding="utf-8"))
+        value = found.group(2).strip().lower() if found else ""
+        commit = value if re.fullmatch(r"[0-9a-f]{7,40}", value) else ""
+    except OSError:
+        pass
+    return {"version": version, "commit": commit}
+
+
+def build_info_line(info):
+    """`AI Capacity Planner v1.0.0 (abc1234)`, the line that the scripts print first, and the one the summary opens with."""
+    if not info["version"]:
+        return "AI Capacity Planner (its version could not be read)"
+    return f"AI Capacity Planner v{info['version']}" + (f" ({info['commit']})" if info["commit"] else "")
+
+
+def summary_lines(p, facts, deploy_output, build=None):
+    """The closing text for the mode that ran. It builds the lines; the cell prints them. `build` is the line of build_info_line, which opens it."""
     environment = p["environment"]
+    opening = [build, ""] if build else []
     if p["mode"] == "check":
-        return ["The check found no problem and nothing was created.", 'To deploy, set mode = "deploy" in the parameters cell and select Run all again.']
+        return opening + ["The check found no problem and nothing was created.", 'To deploy, set mode = "deploy" in the parameters cell and select Run all again.']
     if p["mode"] == "update-agents":
-        return [f"The Foundry Skills and agent of the environment {environment} are up to date.", 'To update the app as well, run again with mode = "deploy".']
-    lines = [f"The environment {environment} is deployed (or brought up to date)."]
+        return opening + [f"The Foundry Skills and agent of the environment {environment} are up to date.", 'To update the app as well, run again with mode = "deploy".']
+    lines = opening + [f"The environment {environment} is deployed (or brought up to date)."]
     if facts.get("app"):
         lines.append(f"  App address:          {facts['app']}")
     if facts.get("workspace_id"):
@@ -984,6 +1088,8 @@ def summary_lines(p, facts, deploy_output):
     if facts.get("foundry_endpoint"):
         lines.append(f"  Foundry project:      {facts['foundry_endpoint']}")
     lines.append(f"  FUAM:                 {facts['fuam']}" if facts.get("fuam") else "  FUAM:                 not connected (skip_fuam)")
+    if facts.get("allowed_models"):
+        lines.append(f"  Models the app may read: {facts['allowed_models']}")
     if facts.get("capacity_events"):
         lines.append(f"  Capacity Events:      {facts['capacity_events']} (its reader's secret expires on {facts.get('capacity_events_expires')}; run again before then)")
     lines += [""]
@@ -992,6 +1098,7 @@ def summary_lines(p, facts, deploy_output):
     else:
         lines.append("Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity's load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).")
     lines.append("The first message to the Advisor can take up to a minute: the agent loads its Skills.")
+    lines.append(PAUSED_CAPACITY)
     closing = [index for index, line in enumerate(deploy_output) if line.startswith("Done.")]
     if closing:
         lines += ["", "What the deployment script reported at its end:"] + deploy_output[closing[-1]:]
@@ -1002,9 +1109,9 @@ def summary_lines(p, facts, deploy_output):
         "  It may hold the client secret of the Capacity Events reader, is not printed anywhere, and lives only in this session: it is gone when the session ends.",
         "",
         "To update: run this notebook again with mode = \"deploy\" and the same parameters (in this session, mode = \"update-agents\" updates only the agent).",
-        "To remove everything this deployment created (not run by this notebook), in this same session run the command below in a new cell with",
-        "  run([\"node\", \"scripts/teardown.mjs\", \"--environment\", \"" + environment + "\", \"--yes\"], \"teardown\", cwd=REPO_DIR)",
-        f"which is the command {teardown_command(environment)} in the project folder. Add --delete-workspace to delete the workspace it created too.",
+        "To remove everything this deployment created (not run by this notebook), in this same session run this in a new cell:",
+        "  remove_deployment(\"" + environment + "\")",
+        f"which runs the command {teardown_command(environment)} in the project folder. Add delete_workspace=True to delete the workspace it created too.",
     ]
     return lines
 
@@ -1021,16 +1128,25 @@ def selftest_report(p):
     return "\n".join(lines)
 
 
+def run_is_for_pipeline(utils):
+    """Whether a pipeline started this run, which can read the exit value of a notebook. False when that cannot be told."""
+    try:
+        return bool(utils.runtime.context.get("isForPipeline"))
+    except Exception:
+        return False
+
+
 def finish_selftest(p):
-    """Ends the self-test with its report, shown in the output. The way it ends is the verdict, because that is what a job can be asked for: a self-test
-    that found a problem raises an error with the report as its message, so the job fails; one that passed inside Fabric ends with the report as the exit
-    value of the run (notebookutils.notebook.exit), so the job completes; outside Fabric a pass also raises, since there is no run to end."""
+    """Ends the self-test with its report, shown in the output. The way it ends is the verdict for a job: a self-test that found a problem raises an error with the report as its
+    message, so the job fails. One that passed ends the cell normally, so that "Run all" shows no failed cell; only a pipeline is given the report as the exit value of the
+    notebook (notebookutils.notebook.exit), because that call stops the run with an exception, which the interactive view shows as a failed cell (QA D-020: "1 cell run failed")."""
     report = selftest_report(p)
     say("\n" + report)
+    if any(not result["ok"] for result in RESULTS):
+        raise RuntimeError(report)
     utils = notebook_utils()
-    if utils is not None and all(result["ok"] for result in RESULTS):
+    if utils is not None and run_is_for_pipeline(utils):
         utils.notebook.exit(report)
-    raise RuntimeError(report)
 
 
 # %% [markdown]
@@ -1063,9 +1179,10 @@ attempt(p, "repository", download_repo, p)
 # %% [markdown]
 # ## 3. The tools
 #
-# The project's scripts need Node.js 20, 22 or 24, the Azure CLI 2.50 or newer and azd 1.37 or newer. A tool that is already installed and recent enough
+# The project's scripts need Node.js 20.19+, 22.12+ or 24, the Azure CLI 2.50 or newer and azd 1.37 or newer. A tool that is already installed and recent enough
 # is used as it is. Otherwise it is installed in a folder of this session, without administrator rights: Node.js from the portable archive of nodejs.org
-# (its checksum is checked), the Azure CLI with pip into its own environment, azd from Microsoft's release archive. A rerun in the same session reuses them.
+# (its checksum is checked), the Azure CLI 2.94.1 with pip into its own environment, and azd 1.40.1 from the archive of that release (its SHA-256 is checked). Those two
+# versions are the ones the deployment was validated with (AZ_PIN and AZD_PIN, in the helpers above). A rerun in the same session reuses them.
 
 # %%
 attempt(p, "node", ensure_node)
@@ -1076,9 +1193,9 @@ attempt(p, "azd", ensure_azd)
 # ## Self-test (`mode = "selftest"`)
 #
 # Without a sign-in: starts every script of the project with `--help`, starts a device-code sign-in only to see that a code is issued, and then shows the
-# report: the runtime, the versions and the seconds each step took. The way the run ends is the verdict: a self-test that passes ends the run with the
-# report as its exit value, so a job that runs this notebook completes; one that found a problem ends with an error whose message is the report, so the
-# job fails. In every other mode this cell does nothing.
+# report: the runtime, the versions and the seconds each step took. The way the run ends is the verdict: a self-test that found a problem ends with an
+# error whose message is the report, so a job that runs this notebook fails; one that passed ends normally (a pipeline is given the report as the exit
+# value of the notebook). In every other mode this cell does nothing.
 
 # %%
 if p["mode"] == "selftest":
@@ -1123,6 +1240,9 @@ elif p["mode"] == "update-agents":
 # ## 6. Summary
 
 # %%
-heading("Summary")
-for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output):
-    say(line)
+if p["mode"] == "selftest":
+    say("The self-test is over (its report is above): nothing was deployed.")
+else:
+    heading("Summary")
+    for line in summary_lines(p, state_facts(p["environment"]) if p["mode"] == "deploy" else {}, deploy_output, build=build_info_line(read_build_info(REPO_DIR))):
+        say(line)

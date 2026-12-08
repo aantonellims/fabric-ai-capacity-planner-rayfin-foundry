@@ -23,16 +23,10 @@ It asks your agent the questions that your people really ask, one at a time and 
 ## The command
 
 ```sh
-node scripts/measure-data-agent.mjs \
-  --workspace "<workspace of the agent>" --agent "<agent>" \
-  --questions questions.txt \
-  --events-uri https://<name>.<zone>.kusto.fabric.microsoft.com \
-  --allowed-models <model id>,<model id> \
-  --output measurement.json \
-  --dry-run
+node scripts/measure-data-agent.mjs --workspace "<workspace of the agent>" --agent "<agent>" --questions questions.txt --events-uri https://<name>.<zone>.kusto.fabric.microsoft.com --allowed-models <model id>,<model id> --output measurement.json --dry-run
 ```
 
-Run it with `--dry-run` first: it checks everything (the options, the file, the agent, its models against the allow-list, the accelerator and its clock, the route to the agent), prints the plan, the budget and the time, and sends **nothing**. Then run the same command without `--dry-run`. (On Windows put the command on one line.)
+Run it with `--dry-run` first: it checks everything (the options, the file, the agent, its models against the allow-list, the accelerator and its clock, the route to the agent), prints the plan, the budget and the time, and sends **nothing**. Then run the same command without `--dry-run`. The command is on one line so that it runs unchanged in Windows PowerShell, PowerShell 7, bash and zsh.
 
 | Option | |
 | --- | --- |

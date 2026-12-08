@@ -8,7 +8,7 @@
 //   Step 2, scripts/deploy-rayfin.mjs: the Fabric app, created and deployed with the Rayfin CLI
 //     3. Fabric: workspace on your capacity; FUAM, the default source of the planner, looked up where you say it is (--fuam-workspace, or --skip-fuam) and written into rayfin/rayfin.yml as the connector it reads
 //     4. Rayfin: `rayfin up` creates and deploys the app (web site, functions, connectors)
-//     5. Rayfin secrets: the Foundry project and agent the functions call and, when you name the Capacity Events accelerator, its read-only reader (a service principal)
+//     5. Rayfin secrets: the Foundry project and agent the functions call, the semantic models the app may read (--allowed-models, or * with --allow-all-models: always set) and, when you name the Capacity Events accelerator, its read-only reader (a service principal)
 //     6. A check of the deployed app (scripts/smoke.mjs)
 //   scripts/deploy.mjs (this file, run directly) does both steps in order.
 //
@@ -17,8 +17,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { activeTenant, az, azJson, azTsv, azureToken, ensureTenant, exec, explainFailure, fabric, GUID, isMain, loadState, log, recordedEnvironments, root, saveState, step } from './lib/cli.mjs';
-import { nameProblems } from './lib/names.mjs';
-import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODEL_VERSIONS, deploymentNameFor, movesToAnotherDeployment, versionOf } from './lib/model.mjs';
+import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
+import { ALLOW_ALL_WARNING, allowListProblems, allowListRecord, allowListValue, applyRecordedAllowList, describeAllowList } from './lib/allowlist.mjs';
+import { buildEnvironment, buildInfoLine, readBuildInfo } from './lib/build-info.mjs';
+import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, deploymentNameFor, isListedModel, modelList, movesToAnotherDeployment, unlistedModelProblem, versionOf } from './lib/model.mjs';
 import { askChoice, canAsk } from './lib/prompt.mjs';
 import { appDir, appConnection, desiredConnectors, planConnectors, rayfinCli, rayfinConfigFile, rayfinEnv, receiptItemId, withoutHostingUrls } from './lib/rayfin.mjs';
 import { FUAM_MODEL_NAME, FUAM_NOT_GIVEN, describeSemanticModel, findFuam, findRefreshPipeline, frontendEnvText } from './lib/fuam.mjs';
@@ -44,7 +46,7 @@ export const PHASES = {
 // Options that belong to one step only. Each step refuses the other's and says which script takes it; deploy.mjs accepts both.
 export const STEP_ONE_OPTIONS = ['location', 'model', 'model-version', 'model-capacity', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'what-if'];
 export const STEP_TWO_OPTIONS = ['capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace', 'fuam-model', 'skip-fuam', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id',
-  'allowed-models', 'capacity-events-uri', 'capacity-events-database', 'service-principal', 'foundry-endpoint', 'skip-smoke', 'rayfin-login'];
+  'allowed-models', 'allow-all-models', 'capacity-events-uri', 'capacity-events-database', 'service-principal', 'foundry-endpoint', 'skip-smoke', 'rayfin-login'];
 
 const OPTION_HELP = {
   subscription: ['--subscription <id>', 'Azure subscription that will host the Foundry resources.'],
@@ -59,14 +61,16 @@ const OPTION_HELP = {
   'skip-fuam': ['--skip-fuam', 'Deploy without the FUAM connector, instead of --fuam-workspace. The planner then reads the Capacity Metrics model (when you connect it) or takes the numbers by hand.'],
   'capacity-metrics-workspace-id': ['--capacity-metrics-workspace-id <guid>', 'Optional, and not supported by Microsoft: the workspace of the Fabric Capacity Metrics model, to let the planner read it. Needs --capacity-metrics-model-id.'],
   'capacity-metrics-model-id': ['--capacity-metrics-model-id <guid>', 'The id of the Capacity Metrics semantic model. Needs --capacity-metrics-workspace-id.'],
-  'allowed-models': ['--allowed-models <ids>', 'Comma-separated semantic model ids: the only models the app may read (the ALLOWED_MODEL_IDS secret). Not set unless you give it.'],
+  'allowed-models': ['--allowed-models <ids>', 'Comma-separated semantic model ids: the only models the app may read (the ALLOWED_MODEL_IDS secret). Needed unless --allow-all-models. A model\'s id is the GUID after /semanticmodels/\n(or /datasets/) in the address the Fabric portal shows when you open it.'],
+  'allow-all-models': ['--allow-all-models', 'Needed unless --allowed-models. The app may read every semantic model the person who deploys can read (the secret is set to *). Its functions run as that person, so every\nuser of the app can then run model inspection, value look-ups and test queries on all of those models.'],
   'capacity-events-uri': ['--capacity-events-uri <url>', 'Optional: the query address of the "Capacity Utilization" KQL database of the Capacity Events accelerator. It lets the planner read the cost of its test queries.\nThe deployment makes a service principal that may only read that database and sets the five CAPACITY_EVENTS secrets. You must be an administrator of the database.'],
   'capacity-events-database': ['--capacity-events-database <name>', `The KQL database of the accelerator (default "${DEFAULT_DATABASE}"). Needs --capacity-events-uri.`],
   'service-principal': ['--service-principal <name>', 'Entra app registration name of the Capacity Events reader (default "sp-<environment>-capevents", or the one recorded).'],
   'foundry-endpoint': ['--foundry-endpoint <url>', 'Use this Microsoft Foundry project (https://<account>.services.ai.azure.com/api/projects/<project>) instead of the one step 1 recorded. The agent must already be\ndeployed there (agent/README.md), and the person who deploys needs the Azure AI User role on it. Step 1 is then not needed.'],
   environment: ['--environment <name>', `Resource name prefix, 3-20 lowercase letters/digits (default "${DEFAULT_ENVIRONMENT}"). One environment per Fabric workspace.`],
   location: ['--location <region>', 'Azure region (default "swedencentral").'],
-  model: ['--model <name>', `Model to deploy (default "${DEFAULT_MODEL}", the one the evals were run on). A model that is not one of ${Object.keys(MODEL_VERSIONS).join(', ')} needs --model-version <version>, and none but the default is validated.\n--model-capacity sets the quota of the deployment in thousand tokens per minute (default ${DEFAULT_CAPACITY}, or what is free when that is less, ${MIN_CAPACITY} at least).`],
+  model: ['--model <name>', `The model to deploy: ${modelList()} (default "${DEFAULT_MODEL}"). A model outside this list is refused: the Advisor was only evaluated on the validated one.\n--model-capacity sets the quota of the deployment in thousand tokens per minute (default ${DEFAULT_CAPACITY}, or what is free when that is less, ${MIN_CAPACITY} at least).`],
+  'model-version': ['--model-version <version>', 'The version of the model to deploy. Without it the version this project deploys for the model (see --model). Set it only to deploy another version of a listed model.'],
   'model-deployment': ['--model-deployment <name>', 'Name of the model deployment the agent uses (default: the name of the model, for example "gpt-6.1-terra").'],
   'resource-group': ['--resource-group <name>', 'Azure resource group to create (default "rg-<environment>-foundry"). Teardown deletes all of it, so it must be one only this deployment uses.'],
   'foundry-name': ['--foundry-name <name>', 'Microsoft Foundry account (default "aif-<environment>-<suffix>"). It starts the endpoint address, so it must be unique across Azure.'],
@@ -83,14 +87,15 @@ const OPTION_HELP = {
 
 const HELP_LAYOUT = {
   all: {
-    usage: 'Usage: node scripts/deploy.mjs --subscription <id> (--fuam-workspace <name|id> | --skip-fuam) [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy -- --subscription <id> --fuam-workspace <name|id> [options]',
+    usage: 'Usage: node scripts/deploy.mjs --subscription <id> (--fuam-workspace <name|id> | --skip-fuam) (--allowed-models <ids> | --allow-all-models) [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy -- --subscription <id> --fuam-workspace <name|id> --allowed-models <ids> [options]',
     about: 'Both steps in order: step 1 (scripts/provision.mjs: Azure and Microsoft Foundry), then step 2 (scripts/deploy-rayfin.mjs: the Fabric app, created and deployed with\nthe Rayfin CLI). Each step can also be run on its own.',
     sections: [
       ['Required', ['subscription']],
       ['FUAM, what the planner reads (give its workspace, or deploy without it)', ['fuam-workspace', 'fuam-model', 'skip-fuam']],
+      ['Which models the app may read (give exactly one)', ['allowed-models', 'allow-all-models']],
       ['Fabric target (one of; with none, the only active Fabric capacity you can use is picked, and with several a terminal asks which)', ['capacity-id', 'capacity-name', 'workspace-id']],
-      ['Options', ['workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri', 'capacity-events-database',
-        'service-principal', 'environment', 'location', 'model', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-rayfin', 'skip-smoke', 'rayfin-login', 'skip-preflight', 'what-if']],
+      ['Options', ['workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'capacity-events-uri', 'capacity-events-database',
+        'service-principal', 'environment', 'location', 'model', 'model-version', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-rayfin', 'skip-smoke', 'rayfin-login', 'skip-preflight', 'what-if']],
     ],
   },
   provision: {
@@ -98,16 +103,17 @@ const HELP_LAYOUT = {
     about: 'Step 1 of 2. Provisions everything outside Fabric: the Azure resource group with the Microsoft Foundry account, project and model deployment, and the Foundry Skills and\nthe advisor agent on the Microsoft Copilot harness. It records what step 2 needs in infra/.deployment/<environment>/state.json.\nStep 2 (scripts/deploy-rayfin.mjs) then creates and deploys the Fabric app.',
     sections: [
       ['Required', ['subscription']],
-      ['Options', ['environment', 'location', 'model', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-preflight', 'what-if']],
+      ['Options', ['environment', 'location', 'model', 'model-version', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path', 'skip-azure', 'skip-agents', 'skip-preflight', 'what-if']],
     ],
   },
   rayfin: {
-    usage: 'Usage: node scripts/deploy-rayfin.mjs (--fuam-workspace <name|id> | --skip-fuam) [--environment <name>] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy:rayfin -- --fuam-workspace <name|id> [options]',
-    about: 'Step 2 of 2. Creates and deploys the Fabric app with the Rayfin CLI (rayfin up): workspace, protected web site, functions and the connector to FUAM. Then it sets the Rayfin\nsecrets (the Foundry project and agent the functions call, and the Capacity Events reader when you name the accelerator) from what step 1 (scripts/provision.mjs) recorded in\ninfra/.deployment/<environment>/state.json, so use the same --environment as in step 1.',
+    usage: 'Usage: node scripts/deploy-rayfin.mjs (--fuam-workspace <name|id> | --skip-fuam) (--allowed-models <ids> | --allow-all-models) [--environment <name>] [--capacity-name <name> | --capacity-id <guid> | --workspace-id <guid>] [options]\n       npm run deploy:rayfin -- --fuam-workspace <name|id> --allowed-models <ids> [options]',
+    about: 'Step 2 of 2. Creates and deploys the Fabric app with the Rayfin CLI (rayfin up): workspace, protected web site, functions and the connector to FUAM. Then it sets the Rayfin\nsecrets (the Foundry project and agent the functions call, the models the app may read, and the Capacity Events reader when you name the accelerator) from what step 1 (scripts/provision.mjs) recorded in\ninfra/.deployment/<environment>/state.json, so use the same --environment as in step 1. A rerun that gives neither --allowed-models nor --allow-all-models keeps the choice recorded for the environment.',
     sections: [
       ['FUAM, what the planner reads (give its workspace, or deploy without it)', ['fuam-workspace', 'fuam-model', 'skip-fuam']],
+      ['Which models the app may read (give exactly one; a rerun keeps the recorded choice)', ['allowed-models', 'allow-all-models']],
       ['Fabric target (one of; with none, the workspace recorded for the environment, or else the only active capacity you can use, and with several a terminal asks which)', ['capacity-id', 'capacity-name', 'workspace-id']],
-      ['Options', ['environment', 'subscription-step-two', 'workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models', 'capacity-events-uri',
+      ['Options', ['environment', 'subscription-step-two', 'workspace-name', 'item-name', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'capacity-events-uri',
         'capacity-events-database', 'service-principal', 'foundry-endpoint', 'skip-smoke', 'rayfin-login', 'skip-preflight']],
     ],
   },
@@ -138,7 +144,7 @@ function refuseOtherStep(key, phase) {
 export function parseArgs(argv, phase = 'all') {
   // modelCapacityAuto: no --model-capacity was given, so the default is only what is asked for first; the prerequisite checks may lower it to the quota that is free.
   const options = { environment: DEFAULT_ENVIRONMENT, location: 'swedencentral', model: DEFAULT_MODEL, modelCapacity: String(DEFAULT_CAPACITY), modelCapacityAuto: true, workspaceName: DEFAULT_WORKSPACE_NAME };
-  const flags = new Set(['skip-azure', 'skip-agents', 'skip-rayfin', 'skip-fuam', 'skip-smoke', 'skip-preflight', 'rayfin-login', 'what-if', 'help']);
+  const flags = new Set(['skip-azure', 'skip-agents', 'skip-rayfin', 'skip-fuam', 'skip-smoke', 'skip-preflight', 'rayfin-login', 'what-if', 'allow-all-models', 'help']);
   const values = new Set(['subscription', 'capacity-id', 'capacity-name', 'workspace-id', 'workspace-name', 'item-name', 'fuam-workspace', 'fuam-model', 'capacity-metrics-workspace-id', 'capacity-metrics-model-id', 'allowed-models',
     'capacity-events-uri', 'capacity-events-database', 'service-principal', 'foundry-endpoint', 'environment', 'location', 'model', 'model-version', 'model-capacity', 'model-deployment', 'resource-group', 'foundry-name', 'foundry-project', 'azd-path']);
   for (let i = 0; i < argv.length; i++) {
@@ -161,28 +167,51 @@ export function parseArgs(argv, phase = 'all') {
   return options;
 }
 
+// Whether a run deploys the app (step 2), the only step that reads FUAM and sets the models the app may read.
+export const deploysApp = (options, phase = 'all') => phase !== 'provision' && !options.skipRayfin && !options.whatIf;
+
+// What a run says before it does anything, once its options are accepted: which code it deploys (`build` is { version, commit, commitKnown }, read from the project when it is
+// not given), the allow-list it keeps from an earlier run, and what --allow-all-models lets people do.
+export function openingLines(options, phase, { reused, build = readBuildInfo(root) } = {}) {
+  return [
+    buildInfoLine(build),
+    ...(reused ? [reused] : []),
+    ...(deploysApp(options, phase) && options.allowAllModels ? [`${ALLOW_ALL_WARNING}\n`] : []),
+  ];
+}
+
 // What is wrong with the combination of options, one sentence each. Checked before any cloud call. The phase tells whether step 2 runs, the only step that reads FUAM.
 export function optionProblems(options, phase = 'all') {
-  const problems = [...nameProblems(options), ...capacityEventsProblems(options)];
+  const problems = [...shapeProblems(options), ...capacityEventsProblems(options)];
   if (!/^[a-z0-9]{3,20}$/.test(options.environment)) problems.push('--environment must be 3-20 lowercase letters or digits.');
   if (options.capacityId && options.capacityName) problems.push('Give --capacity-id or --capacity-name, not both.');
   const given = (value) => String(value ?? '').trim() !== '';
   if (options.skipFuam && (given(options.fuamWorkspace) || given(options.fuamModel))) problems.push('--skip-fuam cannot be combined with --fuam-workspace or --fuam-model.');
   else if (given(options.fuamModel) && !given(options.fuamWorkspace)) problems.push('--fuam-model needs --fuam-workspace.');
-  else if (phase !== 'provision' && !options.skipRayfin && !options.whatIf && !options.skipFuam && !given(options.fuamWorkspace)) problems.push(FUAM_NOT_GIVEN);
+  else if (deploysApp(options, phase) && !options.skipFuam && !given(options.fuamWorkspace)) problems.push(FUAM_NOT_GIVEN);
   if (Boolean(options.capacityMetricsWorkspaceId) !== Boolean(options.capacityMetricsModelId)) problems.push('--capacity-metrics-workspace-id and --capacity-metrics-model-id go together.');
   for (const [flag, value] of [['--capacity-metrics-workspace-id', options.capacityMetricsWorkspaceId], ['--capacity-metrics-model-id', options.capacityMetricsModelId]]) {
     if (value !== undefined && !GUID.test(value)) problems.push(`${flag} "${value}" is not a GUID.`);
   }
-  if (options.allowedModels !== undefined && !options.allowedModels.split(',').every((id) => GUID.test(id.trim()))) problems.push('--allowed-models must be semantic model ids (GUIDs) separated by commas.');
+  problems.push(...allowListProblems(options, { required: deploysApp(options, phase) }));
+  // Step 1 deploys the model (a run that names a Foundry project of its own does not): one that is not in the list is refused here, with the list, before anything is created.
+  if (phase !== 'rayfin' && options.foundryEndpoint === undefined && !isListedModel(options.model)) problems.push(unlistedModelProblem(options.model));
   if (options.foundryEndpoint !== undefined && !PROJECT_ENDPOINT.test(options.foundryEndpoint)) problems.push(`--foundry-endpoint "${options.foundryEndpoint}" is not the address of a Foundry project (https://<account>.services.ai.azure.com/api/projects/<project>).`);
   if (options.foundryEndpoint !== undefined && phase === 'all') {
     if (options.whatIf) problems.push('--what-if previews the Azure part, which --foundry-endpoint leaves out: there is nothing to preview.');
     if (options.skipRayfin) problems.push('--skip-rayfin leaves step 2 out and --foundry-endpoint leaves step 1 out: nothing would be deployed.');
   }
+  if (options.whatIf && options.skipAzure) problems.push('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');
   if (options.workspaceId !== undefined && !GUID.test(options.workspaceId)) problems.push(`--workspace-id "${options.workspaceId}" is not a GUID.`);
   if (options.servicePrincipal !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}$/.test(options.servicePrincipal)) problems.push('--service-principal must start with a letter or digit, use only letters, digits, spaces, ".", "_" and "-", and be at most 120 characters.');
   return problems;
+}
+
+// What is wrong with the folder the project is in (Windows only: see projectFolderProblem), as one sentence, or nothing. Every step runs from that folder, so every run is checked,
+// before any cloud call and whether or not the preflight is skipped. `where` replaces the folder and the platform, for the tests.
+export function folderProblems(where = {}) {
+  const found = projectFolderProblem(where.folder ?? root, where.platform);
+  return found ? [`${found.problem[0].toUpperCase()}${found.problem.slice(1)}. ${found.fix}`] : [];
 }
 
 // ---------- 1. Azure ----------
@@ -264,12 +293,15 @@ export function ensureOwnResourceGroup(options, run = (args) => az(args, { allow
   }
 }
 
+// The Azure template is given inside the project, where every command of the scripts runs from: no path of this machine goes to az, which on Windows a shell reads.
+export const azureBaseArgs = (options, parameters) => ['--subscription', options.subscription, '--location', options.location, '--template-file', path.join('infra', 'main.bicep'), '--parameters', ...parameters];
+
 function deployAzure(options, state) {
   const principal = currentPrincipal();
   ensureOwnResourceGroup(options);
   const tenantId = azTsv(['account', 'show', '--query', 'tenantId']);
   const parameters = azureParameters(options, principal);
-  const base = ['--subscription', options.subscription, '--location', options.location, '--template-file', path.join(root, 'infra', 'main.bicep'), '--parameters', ...parameters];
+  const base = azureBaseArgs(options, parameters);
   if (options.whatIf) {
     step('Azure what-if');
     log('Read-only preview: no role assignment, agent or Fabric item is created.');
@@ -391,14 +423,17 @@ export function writeFrontendEnv(fuam, file = FRONTEND_ENV_FILE) {
   else fs.rmSync(file, { force: true });
 }
 
-// The Rayfin secrets of a run, in the order they are set: what the functions need to reach the advisor, and the allow-list when one was given.
+// The Rayfin secrets of a run, in the order they are set: what the functions need to reach the advisor, and the models the app may read (a list, or * for every model: always set).
 export function agentSecrets(foundryEndpoint, name, allowedModels) {
   return {
     FOUNDRY_PROJECT_ENDPOINT: foundryEndpoint.replace(/\/$/, ''),
     FOUNDRY_AGENT_NAME: name,
-    ...(allowedModels !== undefined ? { ALLOWED_MODEL_IDS: allowedModels.split(',').map((id) => id.trim().toLowerCase()).join(',') } : {}),
+    ALLOWED_MODEL_IDS: allowedModels,
   };
 }
+
+// The environment of the Rayfin CLI, whose `up` builds the web site: its sign-in, and the commit when only git knows it (APP_COMMIT, see lib/build-info.mjs).
+export const rayfinUpEnv = (options, { tenant, token, build = readBuildInfo(root) } = {}) => ({ ...rayfinEnv(options, { tenant, ...(token ? { token } : {}) }), ...buildEnvironment(build) });
 
 async function deployRayfin(options, state, assertTenant = () => {}) {
   const foundryEndpoint = options.foundryEndpoint ?? state.azure?.projectEndpoint;
@@ -409,7 +444,7 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   const cli = rayfinCli();
   // Installing the dependencies of a fresh clone takes minutes, which is time for another terminal to sign in elsewhere: the token below must be the right tenant's.
   assertTenant();
-  const env = rayfinEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });
+  const env = rayfinUpEnv(options, { tenant: state.azure?.tenantId ?? activeTenant() });
 
   // The service principal that reads the accelerator is made first: the KQL database must not be asked for a new principal during its first minutes (SETTLE_SECONDS in
   // lib/capacity-events.mjs), and the deployment below takes longer than that. It is recorded at once, so that teardown finds it even if a later step fails.
@@ -454,11 +489,16 @@ async function deployRayfin(options, state, assertTenant = () => {}) {
   saveState(options.environment, state);
 
   step('Configuring the Rayfin secrets with "rayfin secret set <name> --stdin" (values are not printed)');
-  const setSecret = (name, value) => {
+  const setSecret = (name, value, detail = '') => {
     exec(process.execPath, [cli, 'secret', 'set', name, '--stdin'], { cwd: appDir, env, input: value });
-    log(`  ${name}: set`);
+    log(`  ${name}: set${detail}`);
   };
-  for (const [name, value] of Object.entries(agentSecrets(foundryEndpoint, agentName(), options.allowedModels))) setSecret(name, value);
+  const allowed = allowListValue(options);
+  if (allowed === undefined) throw new Error('No choice of models for the app is recorded for this run: give --allowed-models <ids> or --allow-all-models.');
+  for (const [name, value] of Object.entries(agentSecrets(foundryEndpoint, agentName(), allowed))) setSecret(name, value, name === 'ALLOWED_MODEL_IDS' ? ` (${describeAllowList(options)})` : '');
+  // Kept with the rest of the state, so that a rerun that gives neither option reuses the choice instead of being refused.
+  state.allowedModels = allowListRecord(options);
+  saveState(options.environment, state);
 
   let capacityEvents;
   if (options.capacityEventsUri) {
@@ -501,13 +541,18 @@ export function nextStepAfterProvision(options) {
   return [
     `\nDone. Azure and Microsoft Foundry are provisioned for the environment "${options.environment}"; what step 2 needs is recorded in infra/.deployment/${options.environment}/state.json.`,
     '\nNext, create and deploy the Fabric app with the Rayfin CLI (rayfin up), then set its secrets:',
-    `  node scripts/deploy-rayfin.mjs${flag} --fuam-workspace <name or id>`,
+    `  node scripts/deploy-rayfin.mjs${flag} --fuam-workspace <name or id> --allowed-models <model ids>`,
     'Name the workspace that holds FUAM (node scripts/preflight.mjs shows where this account can read its core model), or use --skip-fuam to deploy without FUAM.',
+    'Name the semantic models the app may read: --allowed-models <id>,<id> (a model\'s id is the GUID after /semanticmodels/ in its address in Fabric), or --allow-all-models for every model you can read.',
     'Add --capacity-name <name> or --capacity-id <guid> to create the workspace on a capacity you choose, or --workspace-id <guid> to deploy into a workspace you already have.',
   ];
 }
 
 // What the end of step 2 tells a person: where the app is, what it is connected to and what is left for them to do.
+// A capacity that is paused makes the app unreachable, and the portal then says nothing about the capacity (QA D-012): the page it opens has no address.
+export const PAUSED_CAPACITY = 'If the link opens a "Getting started" page with no Live URL (the Open button is greyed), the Fabric capacity is paused: resume it in the Azure portal, '
+  + 'then reload the page after one to two minutes (the app was back 40 seconds and 1.8 minutes after the capacity showed Active, in two tests).';
+
 export function summaryLines(options, result) {
   const flag = options.environment === DEFAULT_ENVIRONMENT ? '' : ` --environment ${options.environment}`;
   return [
@@ -515,12 +560,14 @@ export function summaryLines(options, result) {
     '\nConnected to',
     `  Foundry project: ${result.foundryEndpoint} (agent ${agentName()})`,
     result.fuam ? `  FUAM: ${result.fuam.modelName} in "${result.fuam.workspaceName}"` : '  FUAM: not connected (--skip-fuam)',
+    ...(options.allowAllModels || options.allowedModels !== undefined ? [`  Models the app may read: ${describeAllowList(options)}`] : []),
     result.capacityEvents ? `  Capacity Events: the KQL database "${result.capacityEvents.database}", read by a service principal whose secret expires on ${result.capacityEvents.expires}; run this step again before then to make a new one` : '  Capacity Events: not connected (add --capacity-events-uri to let the planner read the cost of its test queries)',
     '\nNext',
     result.fuam
       ? '  - Each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan for.'
       : '  - Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity\'s load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).',
     '  - The first message to the Advisor can take up to a minute (the agent loads its Skills); a role assignment made a moment ago can take a few minutes to reach Foundry.',
+    `  - ${PAUSED_CAPACITY}`,
     `\nTo update later, run this step again${flag ? ` with${flag}` : ''}; to remove everything this deployment created:\n  node scripts/teardown.mjs${flag} --yes`,
   ];
 }
@@ -533,19 +580,17 @@ export function applyPhase(options, phase) {
   return options;
 }
 
-// phase: "all" (deploy.mjs), "provision" (step 1, provision.mjs) or "rayfin" (step 2, deploy-rayfin.mjs).
-export async function runDeployment(argv, phase = 'all') {
+// phase: "all" (deploy.mjs), "provision" (step 1, provision.mjs) or "rayfin" (step 2, deploy-rayfin.mjs). `where` is for the tests: the folder and the platform that the folder is judged on.
+export async function runDeployment(argv, phase = 'all', where = {}) {
   const options = parseArgs(argv, phase);
   if (options.help || (phase !== 'rayfin' && !options.subscription)) { console.log(helpText(phase)); process.exitCode = options.help ? 0 : 1; return; }
-  const problems = optionProblems(options, phase);
+  // A rerun that gives neither --allowed-models nor --allow-all-models keeps what its environment recorded: that is read (a local file, no call) before the options are judged.
+  const reused = deploysApp(options, phase) && /^[a-z0-9]{3,20}$/.test(options.environment) ? applyRecordedAllowList(options, loadState(options.environment)) : undefined;
+  const problems = [...optionProblems(options, phase), ...folderProblems(where)];
   if (problems.length) throw new Error(problems.join('\n'));
-  // A model the scripts do not know by name needs its version: Azure would refuse it only after the run began.
-  if (phase !== 'rayfin' && !options.modelVersion) {
-    throw new Error(`--model ${options.model} needs --model-version <version>: only ${Object.keys(MODEL_VERSIONS).join(', ')} are known by name. The versions Azure offers: az cognitiveservices model list --location ${options.location} -o table`);
-  }
+  for (const line of openingLines(options, phase, { reused })) log(line);
   applyPhase(options, phase);
   if (phase === 'all' && options.foundryEndpoint !== undefined) log('--foundry-endpoint names a project that already has the agent, so step 1 (the Azure resources and the agent) is left out.');
-  if (options.whatIf && options.skipAzure) throw new Error('--what-if cannot be combined with --skip-azure; it previews Azure only and never deploys Rayfin.');
   const state = loadState(options.environment);
   if (phase === 'rayfin') {
     requireProvisioned(options, state);
@@ -584,7 +629,7 @@ export async function runDeployment(argv, phase = 'all') {
   if (!options.skipRayfin && !options.whatIf) options.capacityId = (await askForCapacity(options)) ?? options.capacityId;
   if (!options.skipPreflight) {
     step('Checking prerequisites');
-    const preflight = await runPreflight(options, { state });
+    const preflight = await runPreflight(options, { state, progress: log });
     log(formatChecks(preflight.checks, { skipFuam: options.skipFuam }));
     if (!preflight.ok) throw new Error('The prerequisite checks found problems that would stop the deployment (above). Fix them and run again, or pass --skip-preflight to continue anyway.');
     options.modelCapacity = fittedCapacity(options, preflight.checks);

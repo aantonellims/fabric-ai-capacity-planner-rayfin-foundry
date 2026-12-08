@@ -4,3 +4,5 @@
 *.exe binary
 *.ico binary
 *.woff2 binary
+# `git archive` (the GitHub "Download ZIP" and the release zip) writes the short commit into this file: scripts/lib/build-info.mjs reads it.
+packages/shared/src/build-info.ts export-subst

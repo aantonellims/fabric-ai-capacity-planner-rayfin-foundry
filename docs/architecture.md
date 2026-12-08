@@ -74,7 +74,7 @@ The values live in the Rayfin item (`rayfin secret set <name> --stdin`); the dep
 | --- | --- | --- |
 | Azure | A resource group `rg-<environment>-foundry` (tagged `workload=ai-capacity-planner` and `environment=<environment>`), a Microsoft Foundry account and project, the model deployment, and the **Azure AI User** role of the person who deploys | `infra/main.bicep` and `infra/modules/foundry.bicep`, with `node scripts/provision.mjs` (step 1) |
 | Microsoft Foundry | The three Skills of `agent/skills/` as versioned Skills of the project, and the agent `cu-planner-advisor` with those versions pinned | `node scripts/deploy-agents.mjs`, which step 1 runs |
-| Fabric | A workspace (when you do not name one) on your capacity, and the Rayfin app in it: web site, functions, the connector to FUAM (the workspace you name) and the secrets | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"` (step 2), with the Rayfin CLI (`rayfin up`) |
+| Fabric | A workspace (when you do not name one) on your capacity, and the Rayfin app in it: web site, functions, the connector to FUAM (the workspace you name) and the secrets | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (step 2), with the Rayfin CLI (`rayfin up`) |
 | Microsoft Entra, KQL | Only with `--capacity-events-uri`: an app registration for the read-only reader, its secret, and its *Viewer* role on the accelerator's database | step 2 |
 | Your computer or the notebook session | `infra/.deployment/<environment>/state.json` (git-ignored), which records what the steps need to find each other. It can hold the secret of the accelerator reader: do not commit, share or attach it | both steps |
 

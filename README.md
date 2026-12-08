@@ -36,7 +36,7 @@ The app is hosted entirely in Fabric as a **Rayfin** app. People sign in with th
 | <img src="docs/img/icons/notebook.svg" width="22" alt=""> **Deployment notebook** | Creates the Azure resources, the Skills and the agent, then the app, its connector and its secrets, and runs again to update them |
 
 **People use their own permissions where they can.** The app reads FUAM as the signed-in person. Finding, profiling and probing the semantic models, and calling the agent, run as the **app owner** (the person who deployed it), so everyone who can open the app can read, through the Advisor, what the owner can read:
-the allow-list, which every deployment sets (a list of models, or every model on purpose), limits which models ([who runs what](docs/architecture.md#who-runs-what)).
+you therefore say **which models the app may read** when you deploy (`--allowed-models`, or `--allow-all-models` to lift the limit), and the deployment does not start without that choice ([who runs what](docs/architecture.md#who-runs-what)).
 
 **The agent has no tools of its own.** Every tool is a function the app runs in the browser, so every CU figure the Advisor quotes comes from the forecast engine, and nothing runs until you approve it.
 
@@ -87,8 +87,9 @@ You deploy with a notebook, and need nothing on your computer. **[The detailed g
    | `mode` | `"check"` first: it creates nothing, and says what to fix. Then `"deploy"` |
    | `subscription_id` | The Azure subscription that will hold the Foundry resources |
    | `fuam_workspace` | The name (or id) of the workspace that holds FUAM's core semantic model `FUAM_Core_SM`. **Needed to deploy**: leave it blank and `mode = "check"` tells you where your account can read it; or set `skip_fuam = True` to deploy without FUAM |
+   | `allowed_model_ids` | **Needed for `check` and `deploy`** (or `allow_all_models = True`): the id of each semantic model the app may read, separated by commas. Open the model in Fabric: its id is the GUID after `/semanticmodels/` (or `/datasets/`) in the address. `allow_all_models = True` lets every user of the app run inspection, value look-ups and test queries on every model you can read ([what that means](docs/deployment.md#which-models-the-app-may-read)) |
    | `source_zip` | `"builtin/<the name of your zip>"` for a private repository; blank downloads a public one from GitHub |
-   | more | `environment`, `location`, `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `allowed_model_ids`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
+   | more | `environment`, `location`, `model` (`gpt-6.1-terra`, validated, or `gpt-6.1-sol`, validation pending), `model_capacity`, `fabric_capacity_name`, `workspace_name`, `fuam_model` (when FUAM's core model is not called `FUAM_Core_SM`), `skip_fuam`, `capacity_events_uri`, `foundry_endpoint` and others, all optional: [the parameters](docs/deploy-from-notebook.md#the-parameters) |
 
 4. **Run all cells.** When the sign-in cell shows a code, open the address it gives, enter the code and sign in with your account, answering any security prompt that your account needs (the code lasts 15 minutes). Read the result of the check, set `mode = "deploy"` and run all cells again; plan for 15 to 25 minutes (an estimate: one run took 11 minutes in its deploy cell, and the installs before it were not timed), and keep the tab open.
 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core model. The first message to the Advisor can take up to a minute: the agent loads its Skills.
@@ -97,7 +98,7 @@ To update, upload the new zip (or set `ref`) and run the notebook again with the
 
 ### Or deploy from a terminal
 
-Use a terminal when you have Node.js, the Azure CLI and azd (or can install them) and you deploy often, run several environments, want your own names for the Azure resources, an existing workspace, an existing Foundry project or another model, or will want to update only the agent or remove the deployment later:
+Use a terminal when you have Node.js, the Azure CLI and azd (or can install them) and you deploy often, run several environments, want your own names for the Azure resources, an existing workspace, an existing Foundry project (with a model of your own), or will want to update only the agent or remove the deployment later:
 the scripts keep the state of each environment in your clone, and a notebook session does not.
 
 ```powershell
@@ -109,20 +110,22 @@ az login          # the account that has the Azure and Fabric access above; add 
 If you use several Azure accounts on this machine, `az account show` has to be the one that owns your subscription: the preflight below stops, with the one command that fixes it (`az account set --subscription <id>`), when it is not, instead of looking at the wrong tenant.
 
 ```powershell
-node scripts/preflight.mjs  --subscription <subscription-id>      # reads only; says what to fix, for both steps, and where your account can read FUAM_Core_SM
+node scripts/preflight.mjs  --subscription <subscription-id> --allowed-models "<model id>"   # reads only; says what to fix, for both steps, looks up the models you allow, and where your account can read FUAM_Core_SM
 
 node scripts/provision.mjs  --subscription <subscription-id>      # step 1: Azure + Microsoft Foundry + the Skills and the agent
-node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
+node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"   # step 2: the Fabric app, created and deployed with rayfin up (--skip-fuam goes without FUAM)
 ```
 
-`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"` runs both steps in one command.
+`npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 ends with a check of the deployment ([Check a deployment](docs/deployment.md#check-a-deployment)); a problem it finds is the script's exit code.
 
-- **Step 1** takes `--location`, `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`).
+- **Step 1** takes `--location`, `--model <gpt-6.1-terra or gpt-6.1-sol>` (the first is validated and the default; the second is pending validation: [Model and quota](docs/deployment.md#model-and-quota)), `--model-capacity`, `--azd-path <path to azd 1.37 or newer>` if the `azd` on your PATH is older, and `--environment <name>` (default `cuplanner`).
 - **Step 2** reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1. If your Fabric account can use more than one active capacity, the script asks which one when you run it in a terminal; to choose without being asked,
   add `--capacity-name <name>` or `--capacity-id <guid>`. To use a workspace you already have, add `--workspace-id <guid>`. **FUAM must be named**: `--fuam-workspace <name or id>` is the workspace that holds its core model, which is `FUAM_Core_SM` unless you give `--fuam-model <name or id>`;
   the deployment does not look for FUAM by itself, and stops before anything is created if you give neither that nor `--skip-fuam`.
-- **Optional.** `--capacity-events-uri <url>` connects the Capacity Events accelerator ([how](docs/deployment.md#connect-the-capacity-events-accelerator)); `--allowed-models <ids>` limits the models the app may read; `--foundry-endpoint <url>` uses a Foundry project you already have.
+  **The models the app may read must be named too**: `--allowed-models <id>,<id>` (the id is the GUID after `/semanticmodels/` or `/datasets/` in the address Fabric shows when you open a model), or `--allow-all-models` to let the app read every model you can read; the app's functions run as you, so that choice decides what every person who opens the app can reach.
+  The deployment stops before anything is created if you give neither, or both, and the preflight looks each listed model up ([which models the app may read](docs/deployment.md#which-models-the-app-may-read)).
+- **Optional.** `--capacity-events-uri <url>` connects the Capacity Events accelerator ([how](docs/deployment.md#connect-the-capacity-events-accelerator)); `--foundry-endpoint <url>` uses a Foundry project you already have.
 - **Names.** Everything is named from `--environment` unless you say otherwise: the resource group, the Foundry account and project, the model deployment, the workspace and the app item each have an option, checked before anything is created ([Choosing names and the capacity](docs/deployment.md#choosing-names-and-the-capacity)).
   What each phase creates: [What the deployment creates](docs/deployment.md#what-the-deployment-creates).
 
@@ -139,7 +142,7 @@ One phase at a time, from a clean machine to a working app. Every phase is safe 
 | 0 | **Get ready** | The tools (terminal only), an Azure subscription you own, a Fabric capacity that is running, FUAM deployed ([prerequisites](#prerequisites)) | You | n/a |
 | 1 | **Check** | `node scripts/preflight.mjs --subscription <id>` reads only and says what to fix, for both steps (notebook: `mode = "check"`) | Anyone who can sign in | yes |
 | 2 | **Provision** | `node scripts/provision.mjs --subscription <id>`: the Microsoft Foundry account, project and model deployment, the role, the Skills and the agent | Owner of the subscription | yes |
-| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"`: the Fabric workspace and the Rayfin app, FUAM as its connector, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity | yes |
+| 3 | **Deploy the app** | `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`: the Fabric workspace and the Rayfin app, FUAM as its connector, the secrets, and a check of the result | Can create a workspace and a Rayfin app on the capacity | yes |
 | 4 | **Open and verify** | Open the link the script printed; `node scripts/smoke.mjs` checks the deployment again | Anyone with access to the app | yes |
 
 Phases 1 to 3 are what the notebook runs for you: `mode = "check"` is phase 1, and `mode = "deploy"` runs phases 1 to 3 in one go.
@@ -197,9 +200,9 @@ Rules the agent follows, enforced by the app and checked by an eval suite (27 sc
 | I want to | Run |
 |---|---|
 | Update from the notebook | Upload the new zip (or set `ref`) and run the notebook again with the same parameters ([Update and remove](docs/deploy-from-notebook.md#update-and-remove)) |
-| Redeploy after pulling new code | `node scripts/provision.mjs --subscription <id>` then `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>"` (or `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>"`), with the options you used before (the recorded workspace, Skill versions and secrets are reused; FUAM is named every time) |
-| Update only the app, not Azure or the agent | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>"` |
-| Update only the agent | `node scripts/deploy-agents.mjs --environment <environment>` (add `--azd-path <azd 1.37 or newer>` if the `azd` on your PATH is older) |
+| Redeploy after pulling new code | `node scripts/provision.mjs --subscription <id>` then `node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (or `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`), with the options you used before (the recorded workspace, Skill versions and secrets are reused; FUAM is named every time; the models the app may read are reused when you give neither `--allowed-models` nor `--allow-all-models`, and a new choice replaces them) |
+| Update only the app, not Azure or the agent | `node scripts/deploy-rayfin.mjs --environment <environment> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` |
+| Update only the agent | `node scripts/deploy-agents.mjs --environment <environment>` (add `--azd-path <azd 1.37 or newer>` if the `azd` on your PATH is older; only what changed is published, and `--republish` and `--render-only` are described in [Updating only the agent](docs/deployment.md#updating-only-the-agent)) |
 | Check that a deployment still works | `node scripts/smoke.mjs --environment <environment>` |
 | Run a second environment | use another `--environment <name>` in both steps **and** another workspace |
 | See what would be deleted | `node scripts/teardown.mjs --environment <environment>` |
@@ -230,9 +233,9 @@ the accelerator reader is a service principal that can read only that database, 
 
 The full list, with the numbers behind each, is in [docs/usage.md](docs/usage.md#limits). The ones to know before you rely on a forecast:
 
-- **FUAM is only as recent as its last refresh.** The app says how old the newest reading is and links to the pipeline that refreshes it; it never starts it, and in the tenant tested nothing scheduled that pipeline. In the FUAM that was tested its parameters were placeholders, so a run on its defaults failed ([Keep FUAM recent](docs/deployment.md#keep-fuam-recent)). FUAM keeps a total per day, not each query, so the average cost of a query is exact but its spread is not seen, and a few test queries cannot be read back from it: those need the Capacity Events accelerator.
+- **FUAM is only as recent as its last refresh.** The app says how old the newest reading is and links to the pipeline that refreshes it; it never starts it, and in the tenant tested nothing scheduled that pipeline. In the FUAM that was tested its parameters were placeholders, so a run on its defaults failed ([Keep FUAM recent](docs/deployment.md#keep-fuam-recent)). The deployment's check reads that age for the capacities the app will serve, and says what to do when the data is old. FUAM keeps a total per day, not each query, so the average cost of a query is exact but its spread is not seen, and a few test queries cannot be read back from it: those need the Capacity Events accelerator.
 - **The Capacity Metrics model is optional, and Microsoft does not support reading it.** It is read only when you choose it, and the app says so wherever it is chosen. A new version of that app can break the read.
-- **The history is a proxy for AI-generated DAX.** It holds every query that ran on the model (reports, people, REST calls, a data agent's DAX), so it is not a measure of what a data agent will send. Your own questions on the Calibrate tab, and a pilot with real users, are the ways to measure it.
+- **The history is a proxy for AI-generated DAX.** It holds every query that ran on the model (reports, people, REST calls, a data agent's DAX), so it is not a measure of what a data agent will send. Your own questions on the Calibrate tab, and a pilot with real users, are the ways to measure it; for a data agent that exists, [Measuring what a data agent costs](docs/measuring-data-agents.md) measures the cost of each question it is asked.
 - **Row-level security cannot be priced from the history.** Test queries run as the app owner, who bypasses roles; for those the planner plans with an extra cost that is an assumption, and a pilot with real users of the roles measures it.
 - **The throttling rule is the planner's own reading of Microsoft's,** checked against the throttling FUAM recorded on one capacity. Treat the share of days throttled as an estimate.
 - **A model nobody has queried has no history to learn from.** Nothing is assumed in its place: its cost stays empty, and the forecast a preview, until you measure it or type it.

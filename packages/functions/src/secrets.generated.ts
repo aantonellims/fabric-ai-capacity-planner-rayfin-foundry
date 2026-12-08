@@ -22,6 +22,7 @@
 
 declare module '@microsoft/fabric-user-data-functions' {
   interface RayfinSecretRegistry {
+    ALLOWED_MODEL_IDS: string;
     CAPACITY_EVENTS_CLIENT_ID: string;
     CAPACITY_EVENTS_CLIENT_SECRET: string;
     CAPACITY_EVENTS_DATABASE: string;

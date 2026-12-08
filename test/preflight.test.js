@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
 import {
-  atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, nodeNewer, nodeSupported,
-  ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
+  NODE_FLOORS, NODE_HELP, atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes,
+  nodeNewer, nodeSupported, ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
 } from '../scripts/preflight.mjs';
 
 const SUB = '55555555-5555-4555-8555-555555555555';
@@ -86,8 +86,9 @@ test('quota: enough is ok, a default that does not fit is lowered when the app s
   assert.equal(lowered.status, 'warn');
   assert.equal(lowered.capacity, 300, 'what is free is what is deployed');
   assert.equal(quota(left(300)).status, 'fail', 'a capacity that was asked for is not lowered');
-  assert.match(quota(left(300)).fix, /--model-capacity 300/);
-  assert.match(quota(left(0)).fix, /another --location/);
+  assert.match(quota(left(300)).fix, /^Use --model-capacity 300 \(or less\)\. /);
+  assert.match(quota(left(0)).fix, /^Quota is held per region: az cognitiveservices usage list --location <region> -o table shows what another region has\. Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+  assert.doesNotMatch(quota(left(0)).fix, /another --location/, 'no other region is suggested when none was looked at');
   const tooLittle = quota(left(150), { adjustable: true });
   assert.equal(tooLittle.status, 'fail');
   assert.match(tooLittle.fix, new RegExp(`at least ${MIN_CAPACITY}.*--model-capacity 150`, 's'));
@@ -142,27 +143,43 @@ const baseTable = () => [
   [/^azd version/, ok('azd version 1.37.3 (commit abc)')],
 ];
 const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+// The model the app may read in most tests: in a workspace of its own, on the capacity of the other tests.
+const SALES = '77777777-7777-4777-8777-777777777777';
+const SALES_WS = '88888888-8888-4888-8888-888888888888';
 // What Fabric answers: the capacities, the workspaces (one, FUAM), the semantic models of that workspace and the catalog search, for the models that are given as catalog entries.
 const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
   if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
   if (route === '/catalog/search') return { status: 200, json: { value: models } };
   if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }] } };
   if (route === `/workspaces/${WS}/items?type=SemanticModel`) return { status: 200, json: { value: models.map(({ id, displayName, type }) => ({ id, displayName, type })) } };
+  if (route === `/workspaces/${SALES_WS}`) return { status: 200, json: { displayName: 'Sales', capacityId: CAP } };
+  if (route === `/workspaces/${SALES_WS}/items/${SALES}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'Sales model' } };
   return { status: 404, json: {} };
 };
+// What Fabric IQ answers for an id: a semantic model in the Sales workspace.
+const resolveSales = async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: SALES_WS }]));
+// What the Power BI API answers for FUAM's newest reading, 2 hours before NOW: no test reaches the network.
+const NOW = Date.parse('2026-11-12T12:00:00Z');
+const newestReading = (time) => async () => ({ status: 200, json: { results: [{ tables: [{ rows: [{ '[newest]': time }] }] }] } });
+const freshFuam = newestReading('2026-11-12T10:00:00');
 const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
-  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, ...deps,
+  run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW,
+  // The folder of the project is not under test unless a test says so: where no shell runs the build, any folder is fine.
+  platform: 'linux', ...deps,
 });
 // A run that names FUAM's workspace, unless the test names FUAM itself or goes without it: a run that does not name it fails its check (the tests of that are below).
 const namesFuam = (args) => (args.some((arg) => arg === '--skip-fuam' || arg.startsWith('--fuam-')) ? args : ['--fuam-workspace', 'FUAM', ...args]);
-const preflight = (args, deps) => checksOf(['--subscription', SUB, ...namesFuam(args)], deps);
+// And the model the app may read, unless the test chooses.
+const namesModels = (args) => (args.some((arg) => arg === '--allowed-models' || arg === '--allow-all-models') ? args : ['--allowed-models', SALES, ...args]);
+const preflight = (args, deps) => checksOf(['--subscription', SUB, ...namesFuam(namesModels(args))], deps);
 const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [entry.id, entry.status]));
 
 test('everything in place: every check is ok and the run may go on', async () => {
   const result = await preflight([]);
   assert.equal(result.ok, true);
-  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok' });
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
+  assert.equal(result.checks.find((entry) => entry.id === 'allowed-model-1').detail, `"Sales model" (${SALES}) in the workspace "Sales", on the capacity Cap One (F8, Active)`);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
   assert.match(formatChecks(result.checks), /read access to FUAM's core semantic model/);
   assert.doesNotMatch(formatChecks(result.checks, { skipFuam: true }), /read access to FUAM/, 'a deployment without FUAM does not ask people to read it');
@@ -220,20 +237,30 @@ test('a resource group and a Foundry name that were chosen are checked, and only
   const mine = { tags: { workload: 'ai-capacity-planner', environment: 'cuplanner' } };
   const foreign = { tags: { workload: 'something' } };
   const group = (answer) => [/^az group show/, answer];
-  const free = [/^az rest/, ok({ isSubdomainAvailable: true })];
+  const free = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: true } }) };
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(mine)), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(foreign)), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 3, stderr: 'ResourceGroupNotFound' }), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 1, stderr: 'AuthorizationFailed' }), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight([])).group, undefined, 'the default group is made from the environment: nothing is looked up');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [free, ...baseTable()] }))['foundry-name'], 'ok');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, ok({ isSubdomainAvailable: false, reason: 'AlreadyExists' })], [/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { table: [[/^az rest/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], free))['foundry-name'], 'ok');
+  const taken = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: false, reason: 'AlreadyExists' } }) };
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { ...taken, table: [[/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => ({ status: 403, json: {} }) }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => { throw new Error('no network'); } }))['foundry-name'], 'warn');
+
+  // The name is asked about with a request of its own (the body is JSON text, not an argument of az: a shell would have read it), and never through az rest.
+  const sent = [];
+  await preflight(['--foundry-name', 'aif-x'], { arm: async (method, url, body) => { sent.push({ method, url, body }); return { status: 200, json: { isSubdomainAvailable: true } }; }, run: routed([[/^az rest/, () => { throw new Error('az rest must not be used'); }], ...baseTable()]) });
+  assert.deepEqual(sent, [{
+    method: 'POST', url: `https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
+    body: { subdomainName: 'aif-x', type: 'Microsoft.CognitiveServices/accounts' },
+  }]);
 });
 
 test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {
   const recorded = await runPreflight(parseArgs(['--subscription', SUB]), {
-    run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true,
+    run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true, platform: 'linux',
     state: { azure: { modelDeploymentName: DEFAULT_MODEL, modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
   });
   assert.match(recorded.checks.find((entry) => entry.id === 'quota').detail, /already deployed/);
@@ -282,6 +309,32 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], ...baseTable()] }))['entra-apps'], 'fail');
   assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
+  // The accelerator only receives the operation events of capacities in the region of its own workspace: said when it is connected, for the capacities the allowed models run on.
+  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
+  assert.equal(region.status, 'ok');
+  assert.match(region.detail, /^the capacities the app serves are in West Europe: the workspace of the accelerator has to be on a capacity in the same region$/);
+  assert.equal(statusOf(await preflight([])) ['capacity-events-region'], undefined, 'nothing is said without the accelerator');
+});
+
+test('with the accelerator connected, capacities of the app in two regions are a warning: one accelerator serves one region', async () => {
+  const SECOND = 'cccccccc-3333-4333-8333-333333333333';
+  const SECOND_MODEL = 'dddddddd-6666-4666-8666-666666666666';
+  const second = { ...capacity(SECOND, 'Cap France', 'Active', 'F8'), region: 'France Central' };
+  const items = new Map([[SALES, SALES_WS], [SECOND_MODEL, 'ffffffff-7777-4777-8777-777777777777']]);
+  const result = await preflight(['--allowed-models', `${SALES},${SECOND_MODEL}`, '--capacity-name', 'Cap One', '--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'], {
+    table: [[/^az ad app list/, ok('')], ...baseTable()],
+    resolveItems: async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: items.get(id) }])),
+    fabric: async (method, route) => {
+      if (route === '/workspaces/ffffffff-7777-4777-8777-777777777777') return { status: 200, json: { displayName: 'France', capacityId: SECOND } };
+      if (route === `/workspaces/ffffffff-7777-4777-8777-777777777777/items/${SECOND_MODEL}`) return { status: 200, json: { type: 'SemanticModel', displayName: 'France model' } };
+      return fabricStub({ capacities: [capacity(CAP, 'Cap One', 'Active'), second] })(method, route);
+    },
+  });
+  const region = result.checks.find((entry) => entry.id === 'capacity-events-region');
+  assert.equal(region.status, 'warn');
+  assert.match(region.detail, /^the capacities the app serves are in 2 regions: Cap One \(West Europe\), Cap France \(France Central\)$/);
+  assert.match(region.fix, /Cross-region is not supported for Microsoft\.Fabric\.CapacityOperationEvents/);
+  assert.equal(result.ok, true, 'a warning, never a failure: the deployment does not depend on the events');
 });
 
 test('a run that does not name FUAM fails its check and says where FUAM is readable, and picks nothing; a run that names it searches nothing', async () => {
@@ -316,13 +369,237 @@ test('a run that does not name FUAM fails its check and says where FUAM is reada
 test('a what-if checks Azure only, and each step checks what it needs', async () => {
   const whatIf = await preflight(['--what-if']);
   assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
-  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM']), skipAzure: true, skipAgents: true }, {
-    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false,
+  const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
+    run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, platform: 'linux',
   });
-  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam']);
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
   const stepOne = await preflight(['--skip-rayfin']);
   assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
   const noToken = await preflight([], { token: () => { throw new Error('no token'); } });
   assert.match(noToken.checks.find((entry) => entry.id === 'fabric').fix, /az login --tenant/);
+});
+
+test('the model of a run is said when it is not validated or retires soon, and a model outside the list is a failure of its own', () => {
+  const at = (day) => Date.parse(`${day}T00:00:00Z`);
+  assert.deepEqual(modelNotes('gpt-6.1-terra', at('2026-12-08')), [], 'the validated default, far from its retirement, has nothing to say');
+  const pending = modelNotes('gpt-6.1-sol', at('2026-12-08'));
+  assert.deepEqual(pending.map((entry) => [entry.id, entry.status]), [['model', 'warn']]);
+  assert.match(pending[0].detail, /^gpt-6\.1-sol: its validation is pending, the evals of this repository were run on gpt-6\.1-terra, not on it$/);
+  assert.match(pending[0].fix, /Use --model gpt-6\.1-terra \(notebook: model = "gpt-6\.1-terra"\) for the behavior that was validated/);
+  const near = modelNotes('gpt-6.1-terra', at('2027-08-01'));
+  assert.deepEqual(near.map((entry) => [entry.id, entry.status]), [['model-retirement', 'warn']]);
+  assert.equal(near[0].detail, 'gpt-6.1-terra retires on 2027-10-26 (in 86 days)');
+  assert.match(near[0].fix, /410 Gone.*docs\/deployment\.md#model-retirement/);
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-07-28')).length, 1, 'from 90 days before');
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-07-27')).length, 0, 'and not before');
+  assert.equal(modelNotes('gpt-6.1-terra', at('2027-11-02'))[0].detail, 'gpt-6.1-terra was retired on 2027-10-26: Azure no longer serves it');
+  const outside = modelNotes('gpt-5.5');
+  assert.deepEqual(outside.map((entry) => [entry.id, entry.status]), [['model', 'fail']]);
+  assert.match(outside[0].fix, /The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
+});
+
+test('a Node.js below the floors is refused with how to get one on Windows, macOS and Linux, and each line of the message is kept under its arrow', async () => {
+  for (const [version, supported] of [['20.18.9', false], ['20.19.0', true], ['22.11.9', false], ['22.12.0', true], ['23.9.0', false], ['24.0.0', true], ['18.20.4', false]]) assert.equal(nodeSupported(version), supported, version);
+  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line (the floors that Vite 8, which builds the app, declares)');
+  const refused = await preflight([], { nodeVersion: '20.11.0' });
+  const node = refused.checks.find((entry) => entry.id === 'node');
+  assert.equal(node.status, 'fail');
+  assert.match(node.detail, /^v20\.11\.0 is not supported by the Rayfin CLI and the app's build \(needs 20\.19 or newer 20\.x, 22\.12 or newer 22\.x, or 24\)$/);
+  assert.equal(node.fix, NODE_HELP);
+  assert.match(node.fix, /^Install Node\.js 24 \(or 22\.12 or newer, or 20\.19 or newer\), open a new terminal and check it with: node --version\n/);
+  assert.match(node.fix, /\n {2}Windows: .*https:\/\/nodejs\.org\/en\/download.*winget install OpenJS\.NodeJS\.LTS/);
+  assert.match(node.fix, /\n {2}macOS: +.*https:\/\/nodejs\.org\/en\/download.*brew install node@24/);
+  assert.match(node.fix, /\n {2}Linux: +.*https:\/\/nodejs\.org\/en\/download.*nvm install 24/);
+  assert.equal(refused.ok, false);
+  assert.match(formatChecks(refused.checks), /\[FAIL\] Node\.js +v20\.11\.0 is not supported[^\n]*\n {9}-> Install Node\.js 24 [^\n]*\n {14}Windows: [^\n]*\n {14}macOS: +[^\n]*\n {14}Linux: +/, 'the other lines are indented under the first');
+  assert.equal(statusOf(await preflight([], { nodeVersion: '20.19.0' })).node, 'ok');
+});
+
+test('a project folder that cmd.exe cannot work from stops the run as a failing check on Windows, whichever steps run; it says nothing elsewhere or for a good folder', async () => {
+  const unsafe = { platform: 'win32', projectDir: 'C:\\R&D\\planner' };
+  const refused = await preflight([], unsafe);
+  const folder = refused.checks.find((entry) => entry.id === 'folder');
+  assert.equal(folder.status, 'fail');
+  assert.equal(folder.label, 'Project folder');
+  assert.equal(folder.detail, 'the path of the project, "C:\\R&D\\planner", holds "&"');
+  assert.match(folder.fix, /^On Windows the build of the app runs through cmd\.exe.*then run again\.$/);
+  assert.equal(refused.ok, false);
+  assert.match(formatChecks(refused.checks), /\[FAIL\] Project folder +the path of the project/);
+  assert.match((await preflight([], { platform: 'win32', projectDir: '\\\\server\\share\\planner' })).checks.find((entry) => entry.id === 'folder').detail, /starts with two backslashes/);
+  assert.equal(statusOf(await preflight(['--skip-rayfin'], unsafe)).folder, 'fail', 'step 1 runs the Azure CLI from the folder too');
+  for (const [what, deps] of [['Linux', { platform: 'linux', projectDir: unsafe.projectDir }], ['a good folder', { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
+    assert.equal(statusOf(await preflight([], deps)).folder, undefined, what);
+  }
+});
+
+test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {
+  const exhausted = (model) => ok([{ name: { value: `OpenAI.GlobalStandard.${model}` }, limit: 1000, currentValue: 1000 }]);
+  const listings = (byLocation) => [
+    ...Object.entries(byLocation).map(([location, answer]) => [new RegExp(`^az cognitiveservices usage list --location ${location}\\b`), answer]),
+    ...baseTable(),
+  ];
+  const asked = [];
+  const progress = (line) => asked.push(line);
+  // Exhausted in the region of the run and in every other region that was looked at: another region is not suggested.
+  const everywhere = await preflight([], { progress, table: listings({ swedencentral: exhausted(DEFAULT_MODEL), eastus2: exhausted(DEFAULT_MODEL), westus3: exhausted(DEFAULT_MODEL), uksouth: exhausted(DEFAULT_MODEL), francecentral: exhausted(DEFAULT_MODEL) }) });
+  const failed = everywhere.checks.find((entry) => entry.id === 'quota');
+  assert.equal(failed.status, 'fail');
+  assert.match(failed.detail, /0 of 1000 \(thousand tokens per minute\) free/);
+  assert.match(failed.fix, /^0 is free and the advisor needs at least 200\. gpt-6\.1-terra has no free quota in the other regions that were looked at \(eastus2, westus3, uksouth, francecentral\), so another region does not help\. Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+  assert.doesNotMatch(failed.fix, /use --location/);
+  assert.ok(asked.includes('  looking at the quota in eastus2 ...') && asked.includes('  looking at the quota in francecentral ...'), 'each region says so when it is looked at');
+  assert.ok(!asked.includes('  looking at the quota in swedencentral ...'), 'the region of the run is not looked at again');
+
+  // The other model has quota here, and another region has quota for this one.
+  const mixed = [{ name: { value: `OpenAI.GlobalStandard.${DEFAULT_MODEL}` }, limit: 1000, currentValue: 1000 }, { name: { value: 'OpenAI.GlobalStandard.gpt-6.1-sol' }, limit: 1000, currentValue: 300 }];
+  const withWays = await preflight([], { table: listings({
+    swedencentral: ok(mixed), eastus2: exhausted(DEFAULT_MODEL), westus3: ok([{ name: { value: `OpenAI.GlobalStandard.${DEFAULT_MODEL}` }, limit: 1000, currentValue: 100 }]),
+    uksouth: exhausted(DEFAULT_MODEL), francecentral: exhausted(DEFAULT_MODEL),
+  }) });
+  const ways = withWays.checks.find((entry) => entry.id === 'quota').fix;
+  assert.match(ways, /gpt-6\.1-sol has 700 free in swedencentral: use --model gpt-6\.1-sol \(notebook: model = "gpt-6\.1-sol"\)\. Its validation is pending/);
+  assert.match(ways, /gpt-6\.1-terra has free quota in westus3 \(900\): use --location <region> \(notebook: location = "<region>"\)/);
+  assert.match(ways, /Or ask for more quota in the Azure portal \(Quotas\)\.$/);
+
+  // Nothing is looked at when the quota is enough, or when the default is only lowered.
+  let regionsLooked = 0;
+  const counting = (answer) => (line) => { if (/^az cognitiveservices usage list --location (?!swedencentral)/.test(line)) regionsLooked += 1; return answer; };
+  assert.equal(statusOf(await preflight([], { table: [[/^az cognitiveservices usage list/, counting(ok(usage(2000, 1000)))], ...baseTable()] })).quota, 'ok');
+  assert.equal(regionsLooked, 0);
+  assert.equal(statusOf(await preflight([], { table: [[/^az cognitiveservices usage list/, counting(ok(usage(2000, 1700)))], ...baseTable()] })).quota, 'warn');
+  assert.equal(regionsLooked, 0, 'a default that is lowered to what is free is not a shortage');
+});
+
+test('every model of --allowed-models is looked up and shown on a line of its own, and an id that cannot be read stops the run with what to do', async () => {
+  const OTHER = '99999999-9999-4999-8999-999999999999';
+  const asked = [];
+  const resolve = async (ids) => { asked.push(ids); return new Map([[SALES, { kind: 'found', itemType: 'SemanticModel', workspaceId: SALES_WS }], [OTHER, { kind: 'missing' }]]); };
+  const result = await preflight(['--allowed-models', `${SALES}, ${OTHER.toUpperCase()}, ${SALES}`], { resolveItems: resolve });
+  assert.deepEqual(asked, [[SALES, OTHER]], 'the ids are looked up as the secret will hold them: lower case, each once');
+  assert.deepEqual(result.checks.filter((entry) => entry.id.startsWith('allowed-model')).map((entry) => [entry.id, entry.status]), [['allowed-model-1', 'ok'], ['allowed-model-2', 'fail']]);
+  assert.equal(result.ok, false, 'an id that cannot be read stops the deployment before it creates anything');
+  const text = formatChecks(result.checks);
+  assert.match(text, /\[ ok \] Allowed model +"Sales model" \(77777777[^\n]*in the workspace "Sales", on the capacity Cap One \(F8, Active\)/);
+  assert.match(text, /\[FAIL\] Allowed model +99999999-9999-4999-8999-999999999999 was not found, or this account cannot read it\n +-> A model's id is the GUID after \/semanticmodels\//);
+});
+
+test('without --allowed-models the models are not looked up: --allow-all-models is a warning that says what it lets people do, and a run with neither is told what a deployment needs', async () => {
+  const resolve = async () => { throw new Error('no id to look up'); };
+  const all = await preflight(['--allow-all-models'], { resolveItems: resolve });
+  const warned = all.checks.find((entry) => entry.id === 'allowed-models');
+  assert.equal(warned.status, 'warn');
+  assert.equal(warned.detail, 'every semantic model the deployer can read (--allow-all-models)');
+  assert.match(warned.fix, /every person who can open the app run model inspection, value look-ups and test queries on every semantic model that the person who deploys can read/);
+  assert.equal(all.ok, true, 'a warning does not stop a deployment');
+
+  const neither = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM'], { resolveItems: resolve });
+  assert.equal(neither.ok, true, 'run on its own, to see where FUAM is, the preflight does not insist on the choice: the deployment scripts do');
+  const told = neither.checks.find((entry) => entry.id === 'allowed-models');
+  assert.equal(told.status, 'warn');
+  assert.match(told.detail, /not given: a deployment of the app needs --allowed-models <ids> or --allow-all-models/);
+  assert.match(told.fix, /GUID after \/semanticmodels\//);
+
+  // Step 1 does not read or set the models, so nothing about them is checked.
+  for (const args of [['--skip-rayfin'], ['--what-if']]) {
+    const stepOne = await preflight(args, { resolveItems: resolve });
+    assert.ok(!stepOne.checks.some((entry) => entry.id.startsWith('allowed-model')), args.join(' '));
+  }
+});
+
+test('the lookup of the models uses the token of the signed-in account against Fabric IQ, and a token that cannot be had makes it a warning, not a crash', async () => {
+  const sent = [];
+  const fetchStub = async (url, init) => {
+    sent.push({ url: String(url), auth: init.headers.Authorization, method: JSON.parse(init.body).method });
+    const body = JSON.parse(init.body);
+    const text = body.method === 'tools/call' ? JSON.stringify({ result: { content: [{ type: 'text', text: JSON.stringify({ fabricItemId: SALES, itemType: 'SemanticModel', workspaceId: SALES_WS }) }] } }) : '{}';
+    return { status: 200, headers: { get: () => 'session' }, text: async () => text };
+  };
+  const result = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES], { resolveItems: undefined, fetch: fetchStub });
+  assert.equal(statusOf(result)['allowed-model-1'], 'ok');
+  assert.deepEqual(sent.map((call) => call.method), ['initialize', 'notifications/initialized', 'tools/call']);
+  assert.ok(sent.every((call) => call.url === 'https://api.fabric.microsoft.com/v1/mcp/fabriciq' && call.auth === 'Bearer a-token'));
+
+  const noToken = await checksOf(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES], { resolveItems: undefined, token: () => { throw new Error('no token'); } });
+  assert.equal(statusOf(noToken).fabric, 'fail', 'the Fabric check says so');
+  assert.equal(statusOf(noToken)['allowed-models'], 'warn');
+  assert.match(noToken.checks.find((entry) => entry.id === 'allowed-models').detail, /the models could not be looked up \(no token\)/);
+});
+
+test('each check says so when it starts, so that a run that takes a minute is not silent, and nothing is printed unless a progress function is given', async () => {
+  const lines = [];
+  await preflight([], { progress: (line) => lines.push(line) });
+  assert.deepEqual(lines.slice(0, 4), ['  checking Node.js ...', '  checking Azure CLI ...', '  checking Azure sign-in ...', '  checking Subscription ...']);
+  for (const label of ['Microsoft Entra', 'Model quota', 'Azure Developer CLI', 'Fabric access', 'Rayfin CLI', 'FUAM']) assert.ok(lines.includes(`  checking ${label} ...`), label);
+  assert.ok(lines.some((line) => line.startsWith('  checking the allowed model ')), 'and each model');
+  assert.ok(lines.includes('  reading how recent FUAM\'s data is (capacity Cap One) ...'), 'and the data of FUAM, for the capacity of the model');
+  const quiet = [];
+  const original = console.log;
+  console.log = (...args) => quiet.push(args.join(' '));
+  try { await preflight([]); } finally { console.log = original; }
+  assert.deepEqual(quiet, [], 'the preflight prints nothing by itself: the script that runs it does');
+});
+
+// The Fabric REST API with FUAM's refresh pipeline in it: `runs` are its job instances, `definition` the answer of Get Item Definition.
+const PIPE = '33333333-3333-4333-8333-333333333333';
+const withPipeline = ({ runs = [], definition = { status: 403, json: {} } } = {}) => async (method, route) => {
+  if (route === `/workspaces/${WS}/items?type=DataPipeline`) return { status: 200, json: { value: [{ id: PIPE, displayName: 'Load_Capacity_Metrics_E2E' }] } };
+  if (route === `/workspaces/${WS}/items/${PIPE}/jobs/instances`) return { status: 200, json: { value: runs } };
+  if (route === `/workspaces/${WS}/items/${PIPE}/getDefinition`) return definition;
+  return fabricStub()(method, route);
+};
+
+test('how recent FUAM\'s data is is read for the capacity of each model the app may read, as this account: an old reading is a warning with the remedy, and never stops the run', async () => {
+  const asked = [];
+  const reading = (time) => async (call) => { asked.push(call); return newestReading(time)(); };
+  const fresh = await preflight([], { executeQuery: reading('2026-11-12T10:00:00') });
+  assert.equal(statusOf(fresh)['fuam-data-1'], 'ok');
+  assert.equal(statusOf(fresh)['fuam-pipeline'], undefined, 'the pipeline is only looked at when the data is old');
+  assert.deepEqual({ workspaceId: asked[0].workspaceId, modelId: asked[0].modelId }, { workspaceId: WS, modelId: MODEL }, 'FUAM\'s core model, in its workspace');
+  assert.match(asked[0].dax, new RegExp(`CapacityId\\] IN \\{ "${CAP}" \\}`), 'the capacity that the Sales model is on');
+
+  const old = await preflight([], { executeQuery: reading('2026-11-11T09:00:00'), fabric: withPipeline({
+    runs: [{ status: 'Failed', invokeType: 'Manual', startTimeUtc: '2026-11-10T08:00:00', failureReason: { message: 'Capacity Metrics data structure is not compatible' } }],
+  }) });
+  assert.equal(old.ok, true, 'a warning does not stop the run');
+  assert.equal(statusOf(old)['fuam-data-1'], 'warn');
+  assert.equal(statusOf(old)['fuam-pipeline'], 'warn');
+  const shown = formatChecks(old.checks);
+  assert.match(shown, /\[warn\] FUAM data +the capacity "Cap One": the newest reading is 27 hours old \(2026-11-11 09:00 UTC\): older than 6 hours[^\n]*\n +-> Run Load_Capacity_Metrics_E2E in the FUAM workspace "FUAM"/);
+  assert.match(shown, /\[warn\] FUAM pipeline +Load_Capacity_Metrics_E2E in "FUAM": last run Failed on 2026-11-10 08:00 UTC: Capacity Metrics data structure is not compatible/);
+  assert.match(shown, /could not be read: its parameters \(HTTP 403: reading the definition needs read and write access to the pipeline/);
+  assert.match(shown, /Ready to deploy \(2 warnings\)\./);
+});
+
+test('with every model allowed FUAM\'s newest reading of any capacity is read, and without FUAM nothing is asked about it', async () => {
+  const asked = [];
+  const reading = async (call) => { asked.push(call); return freshFuam(); };
+  const everything = await preflight(['--allow-all-models'], { executeQuery: reading });
+  assert.equal(asked.length, 1);
+  assert.doesNotMatch(asked[0].dax, /CapacityId/, 'no capacity is known: the newest reading of all');
+  assert.match(everything.checks.find((entry) => entry.id === 'fuam-data-1').detail, /^FUAM \(any capacity\): the newest reading is 2 hours old/);
+
+  const never = async () => { throw new Error('FUAM must not be asked'); };
+  assert.equal(statusOf(await preflight(['--skip-fuam'], { executeQuery: never }))['fuam-data-1'], undefined);
+  const unnamed = await checksOf(['--subscription', SUB, '--allowed-models', SALES], { executeQuery: never });
+  assert.equal(statusOf(unnamed).fuam, 'fail');
+  assert.equal(statusOf(unnamed)['fuam-data-1'], undefined, 'FUAM that was not found is not asked');
+  const broken = await preflight([], { executeQuery: async () => { throw new Error('boom'); } });
+  assert.equal(statusOf(broken)['fuam-data-1'], 'warn', 'whatever goes wrong in the reading is a warning');
+  assert.equal(broken.ok, true);
+});
+
+test('the reading of FUAM uses a token for the Power BI API of the signed-in account, and a token that cannot be had is a warning', async () => {
+  const resources = [];
+  const sent = [];
+  const stub = async (url, init) => { sent.push({ url: String(url), auth: init.headers.Authorization }); return { status: 200, text: async () => JSON.stringify({ results: [{ tables: [{ rows: [{ '[newest]': '2026-11-12T10:00:00' }] }] }] }) }; };
+  const result = await preflight([], { executeQuery: undefined, fetch: stub, token: (resource) => { resources.push(resource); return 'a-token'; } });
+  assert.equal(statusOf(result)['fuam-data-1'], 'ok');
+  assert.ok(resources.includes('https://analysis.windows.net/powerbi/api'));
+  assert.deepEqual(sent, [{ url: `https://api.powerbi.com/v1.0/myorg/groups/${WS}/datasets/${MODEL}/executeQueries`, auth: 'Bearer a-token' }]);
+
+  const noToken = await preflight([], { executeQuery: undefined, fetch: stub, token: (resource) => { if (/powerbi/.test(resource)) throw new Error('no token'); return 'a-token'; } });
+  assert.equal(statusOf(noToken)['fuam-data-1'], 'warn');
+  assert.match(noToken.checks.find((entry) => entry.id === 'fuam-data-1').detail, /no token for the Power BI API can be issued for this sign-in/);
+  assert.equal(noToken.ok, true);
 });
