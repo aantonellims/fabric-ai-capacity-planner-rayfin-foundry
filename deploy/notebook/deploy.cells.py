@@ -93,7 +93,8 @@ subscription_id = ""            # the Azure subscription that will hold the Foun
 # ---- Where the project comes from ---------------------------------------------------------------------------------------------------------
 source_zip = ""                 # blank: download the project from GitHub (public). Private: the zip (Code, Download ZIP) uploaded to the Resources of this notebook, e.g. "builtin/fabric-ai-capacity-planner-rayfin-foundry-main.zip"
 repo = "aantonellims/fabric-ai-capacity-planner-rayfin-foundry"   # the GitHub download: owner/name
-ref = "main"                    # the GitHub download: a branch, a tag or a commit of the repository
+DEFAULT_REF = "main"            # the one place that says which version of the project the notebook downloads when ref is left as it is: "main" while the project is developed, the tag of the release (such as "v1.0.0") in a release
+ref = DEFAULT_REF               # the GitHub download: a branch, a tag or a commit of the repository
 github_token_secret = ""        # a private repository without a zip: the Azure Key Vault secret URL of a GitHub token that can read it
 
 # ---- What is deployed, and where ----------------------------------------------------------------------------------------------------------
@@ -154,6 +155,11 @@ NODE_FLOORS = {20: (20, 19, 0), 22: (22, 12, 0), 24: (24, 0, 0)}   # the Node.js
 NODE_INSTALL_MAJOR = 24         # the line that is downloaded when none of them is installed
 MIN_AZ = (2, 50, 0)
 MIN_AZD = (1, 37, 0)
+# The tools this notebook installs when the session has none that is recent enough (MIN_AZ, MIN_AZD): the versions the deployment was validated with, in one place. The Azure CLI is installed
+# from PyPI at that version. azd is downloaded from the archive of that release, and checked against its SHA-256: the GitHub release of azd lists the same digest for each archive.
+AZ_PIN = "2.94.1"
+AZD_PIN = "1.40.1"
+AZD_SHA256 = {"x64": "ad3efa62f949487b86cfb06dee54c7514438565e0575ebb65b67616bb27613ff", "arm64": "5e1813cb8b7a36311c531b2f81f8b077b10f46534e98340b78005993c759b4eb"}
 GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 STARTED = time.time()
 RESULTS = []                    # what each step found; the self-test report is made from it
@@ -423,11 +429,11 @@ def az_version():
 
 
 def install_azure_cli():
-    """Installs the Azure CLI with pip into an environment of its own (so that it cannot disturb the packages of this notebook) and links it as TOOLS/bin/az."""
+    """Installs the Azure CLI (AZ_PIN) with pip into an environment of its own (so that it cannot disturb the packages of this notebook) and links it as TOOLS/bin/az."""
     venv = TOOLS / "azure-cli-venv"
     run([sys.executable, "-m", "venv", str(venv)], "create a Python environment for the Azure CLI", quiet=True)
-    run([str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", "azure-cli"],
-        "pip install azure-cli (a few minutes)", quiet=True)
+    run([str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", f"azure-cli=={AZ_PIN}"],
+        f"pip install azure-cli=={AZ_PIN} (a few minutes)", quiet=True)
     (TOOLS / "bin").mkdir(parents=True, exist_ok=True)
     link = TOOLS / "bin" / "az"
     if link.is_symlink() or link.exists():
@@ -451,12 +457,18 @@ def ensure_azure_cli():
     return f"Azure CLI {'.'.join(map(str, version))} ({source})"
 
 
-def install_azd(folder):
-    """Downloads the stable azd (the same archive that https://aka.ms/install-azd.sh installs, but into a folder of this session) as folder/azd."""
-    _, arch = platform_tags()
+def azd_archive(arch):
+    """The address and the SHA-256 of the azd archive of AZD_PIN for this architecture ("x64" or "arm64"): the archive of that release, not "stable", which moves."""
     name = f"azd-linux-{'amd64' if arch == 'x64' else 'arm64'}"
+    return name, f"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/{AZD_PIN}/{name}.tar.gz", AZD_SHA256[arch]
+
+
+def install_azd(folder):
+    """Downloads azd at AZD_PIN (the archive of that release that https://aka.ms/install-azd.sh --version also installs, checked against its SHA-256, into a folder of this session) as folder/azd."""
+    _, arch = platform_tags()
+    name, url, checksum = azd_archive(arch)
     archive = TOOLS / f"{name}.tar.gz"
-    download(f"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/stable/{name}.tar.gz", archive)
+    download(url, archive, sha256=checksum)
     folder.mkdir(parents=True, exist_ok=True)
     unpack_tar(archive, folder)
     archive.unlink()
@@ -1169,7 +1181,8 @@ attempt(p, "repository", download_repo, p)
 #
 # The project's scripts need Node.js 20.19+, 22.12+ or 24, the Azure CLI 2.50 or newer and azd 1.37 or newer. A tool that is already installed and recent enough
 # is used as it is. Otherwise it is installed in a folder of this session, without administrator rights: Node.js from the portable archive of nodejs.org
-# (its checksum is checked), the Azure CLI with pip into its own environment, azd from Microsoft's release archive. A rerun in the same session reuses them.
+# (its checksum is checked), the Azure CLI 2.94.1 with pip into its own environment, and azd 1.40.1 from the archive of that release (its SHA-256 is checked). Those two
+# versions are the ones the deployment was validated with (AZ_PIN and AZD_PIN, in the helpers above). A rerun in the same session reuses them.
 
 # %%
 attempt(p, "node", ensure_node)

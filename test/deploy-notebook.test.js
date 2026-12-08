@@ -93,7 +93,7 @@ test('the notebook is nbformat 4 with the metadata of a Fabric Python notebook a
   assert.match(text, new RegExp(`^model = "${DEFAULT_MODEL.replace(/\./g, '\\.')}"`, 'm'), 'the model is the default of the scripts: the validated one');
   assert.match(text, /^model_version = ""/m, 'and its version is left to the scripts');
   assert.match(text, /^repo = "aantonellims\/fabric-ai-capacity-planner-rayfin-foundry"/m);
-  assert.match(text, /^ref = "main"/m);
+  assert.match(text, /^ref = DEFAULT_REF/m);
   assert.match(text, /^skip_fuam = False/m);
   assert.match(text, /^fuam_workspace = ""/m, 'FUAM\'s workspace is not guessed: it is blank until the person who deploys fills it in');
   assert.match(text, /^fuam_model = "FUAM_Core_SM"/m);
@@ -336,6 +336,66 @@ test('the models the notebook accepts are the models the scripts deploy, and the
   const names = inNotebook('result = list(MODEL_NAMES)');
   assert.deepEqual(names, Object.keys(MODELS), 'a model added to scripts/lib/model.mjs is added to MODEL_NAMES of the notebook');
   assert.equal(names[0], DEFAULT_MODEL);
+});
+
+test('the tools the notebook installs are pinned in one place: the Azure CLI at its version, and azd from the archive of its release with its SHA-256', withPython, () => {
+  const outcome = inNotebook(`
+import tempfile
+from pathlib import Path
+seen = {"download": [], "pip": None}
+def fake_download(url, destination, headers=None, sha256=None):
+    seen["download"].append({"url": url, "sha256": sha256})
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(b"archive")
+    return 7
+def fake_unpack(archive, folder):
+    (folder / "azd-linux-amd64").write_bytes(b"binary")
+class Halt(Exception):
+    pass
+def fake_run(command, label, **kwargs):
+    if "pip" in command:
+        seen["pip"] = command
+        raise Halt()
+download = fake_download
+unpack_tar = fake_unpack
+TOOLS = Path(tempfile.mkdtemp())
+tags = {}
+for arch in ("x64", "arm64"):
+    platform_tags = lambda arch=arch: ("linux", arch)
+    install_azd(TOOLS / f"azd-{arch}")
+run = fake_run
+try:
+    install_azure_cli()
+except Halt:
+    pass
+result = {"pins": [AZ_PIN, AZD_PIN], "sha": AZD_SHA256, "seen": seen, "min": [list(MIN_AZ), list(MIN_AZD)]}
+`);
+  assert.match(outcome.pins[0], /^\d+\.\d+\.\d+$/);
+  assert.match(outcome.pins[1], /^\d+\.\d+\.\d+$/);
+  assert.deepEqual(outcome.pins, ['2.94.1', '1.40.1'], 'the versions the deployment was validated with (pins.txt of the release)');
+  assert.deepEqual(Object.keys(outcome.sha), ['x64', 'arm64']);
+  for (const digest of Object.values(outcome.sha)) assert.match(digest, /^[0-9a-f]{64}$/);
+  const base = 'https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/1.40.1';
+  assert.deepEqual(outcome.seen.download, [
+    { url: `${base}/azd-linux-amd64.tar.gz`, sha256: outcome.sha.x64 },
+    { url: `${base}/azd-linux-arm64.tar.gz`, sha256: outcome.sha.arm64 },
+  ], 'the archive of the pinned release (not "stable", which moves), checked against its digest');
+  assert.equal(outcome.seen.pip.at(-1), 'azure-cli==2.94.1', 'pip installs the pinned version');
+  for (const [pin, minimum] of [[outcome.pins[0], outcome.min[0]], [outcome.pins[1], outcome.min[1]]]) {
+    const parts = pin.split('.').map(Number);
+    assert.ok(parts[0] > minimum[0] || (parts[0] === minimum[0] && parts[1] >= minimum[1]), `${pin} is not older than what the scripts need`);
+  }
+});
+
+test('the version of the project that the notebook downloads by default is one constant of the parameters cell: main, or the tag of this version', () => {
+  const parameters = sourceOf(notebook.cells.find((cell) => cell.cell_type === 'code' && cell.metadata.tags?.includes('parameters')));
+  const defaults = [...parameters.matchAll(/^DEFAULT_REF = "([^"]+)"/gm)];
+  assert.equal(defaults.length, 1, 'DEFAULT_REF is set once');
+  const version = JSON.parse(read(join(root, 'package.json'))).version;
+  assert.ok(defaults[0][1] === 'main' || defaults[0][1] === `v${version}`, `DEFAULT_REF is "main" or "v${version}", not "${defaults[0][1]}"`);
+  assert.match(parameters, /^ref = DEFAULT_REF\b/m, 'the parameter ref takes it, and nothing else names a ref');
+  const others = codeCells.filter((cell) => !cell.includes('DEFAULT_REF = ')).join('\n');
+  assert.doesNotMatch(others, /["']main["']/, 'no other cell holds a ref of its own');
 });
 
 test('the scripts that the self-test starts all start', withPython, () => {
