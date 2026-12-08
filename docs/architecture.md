@@ -33,7 +33,7 @@ The agent has **no tools of its own**: every tool is a function that the app run
 
 The person who deploys owns the app, so the deployment gives that person **Azure AI User** on the Foundry account (`infra/modules/foundry.bicep`): that one assignment is all the functions need to call the agent. The Foundry account accepts Microsoft Entra only (no API keys exist for it).
 
-Because the functions run as the app owner, every person who can open the app can read, through the Advisor, whatever the owner can read in Fabric IQ, and probe queries run with the owner's row-level security. (The Capacity Events read is the exception: it runs as its own service principal, which can read only the accelerator's database.) To narrow that:
+Because the functions run as the app owner, every person who can open the app can read, through the Advisor, whatever the owner can read in Fabric IQ, and probe queries run with the owner's row-level security. (The Capacity Events read is the exception: it runs as its own service principal, which can read only the accelerator's database, and the function answers only for a window that started at most 24 hours ago and ends at most 5 minutes from now, the minutes in which the planner's test queries ran, so it is no way to look further back into a model's operations.) To narrow that:
 
 ```sh
 echo "<model-guid>,<model-guid>" | npx rayfin secret set ALLOWED_MODEL_IDS --stdin
