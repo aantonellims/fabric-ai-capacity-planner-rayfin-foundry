@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { exec } from '../scripts/lib/cli.mjs';
 import { ACCEPTED, SHELL_UNSAFE, assertShellSafe, shapeProblems, usesShell } from '../scripts/lib/validate.mjs';
-import { optionProblems, parseArgs } from '../scripts/deploy.mjs';
+import { BICEP_TEMPLATE, optionProblems, parseArgs } from '../scripts/deploy.mjs';
+import { existsSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SUB = 'eeeeeeee-5555-4555-8555-555555555555';
 const CAP = 'dddddddd-4444-4444-8444-444444444444';
@@ -36,6 +39,15 @@ test('a value that cmd.exe would read as more than text is refused, with the cha
 });
 
 // ---------- exec: a shim gets a checked command line, everything else gets its arguments as they are ----------
+test('the Azure template is a path inside the project, which is where the commands run from, so a clone in a folder whose name has & or % in it still deploys', () => {
+  assert.equal(isAbsolute(BICEP_TEMPLATE), false);
+  assert.doesNotThrow(() => assertShellSafe(['deployment', 'sub', 'create', '--template-file', BICEP_TEMPLATE]));
+  assert.ok(existsSync(join(fileURLToPath(new URL('..', import.meta.url)), BICEP_TEMPLATE)), 'and it is where it says');
+  const seen = [];
+  exec('az', ['deployment', 'sub', 'what-if', '--template-file', BICEP_TEMPLATE], { platform: 'win32', spawn: (command, args, options) => { seen.push(options.cwd); return { status: 0, stdout: '', stderr: '' }; } });
+  assert.equal(seen[0], fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]$/, ''), 'exec runs from the project folder unless told otherwise');
+});
+
 function fakeSpawn(calls) {
   return (command, args, options) => { calls.push({ command, args, shell: options.shell }); return { status: 0, stdout: '', stderr: '', error: undefined }; };
 }

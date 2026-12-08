@@ -373,7 +373,7 @@ test('the model of a run is said when it is not validated or retires soon, and a
 
 test('a Node.js below the floors is refused with how to get one on Windows, macOS and Linux, and each line of the message is kept under its arrow', async () => {
   for (const [version, supported] of [['20.18.9', false], ['20.19.0', true], ['22.11.9', false], ['22.12.0', true], ['23.9.0', false], ['24.0.0', true], ['18.20.4', false]]) assert.equal(nodeSupported(version), supported, version);
-  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line: the floors of the root package.json engines');
+  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line (the engines of the root package.json state the same floors)');
   const refused = await preflight([], { nodeVersion: '20.11.0' });
   const node = refused.checks.find((entry) => entry.id === 'node');
   assert.equal(node.status, 'fail');

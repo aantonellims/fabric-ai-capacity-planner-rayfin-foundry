@@ -157,6 +157,13 @@ test('a reading that cannot be had is a warning, never a failure, and names the 
   assert.equal(failed[0].status, 'warn');
   assert.match(failed[0].detail, /the query failed: The model cannot be reached/);
   assert.equal(failed.some((entry) => entry.status === 'fail'), false);
+  // A DAX error is an HTTP 400 whose body holds the engine's message (the documented behavior of Execute Queries): the message is kept, and the advice is about the model, not about waiting.
+  const dax = await ask(() => ({ status: 400, json: { error: { code: 'DatasetExecuteQueriesError', 'pbi.error': { code: 'DatasetExecuteQueriesError', details: [{ code: 'DetailsMessage', detail: { type: 1, value: 'Query (3, 5) The table capacity_metrics_by_timepoint was not found.' } }] } } } }));
+  assert.equal(dax[0].status, 'warn');
+  assert.match(dax[0].detail, /could not be read \(the query failed: Query \(3, 5\) The table capacity_metrics_by_timepoint was not found\.\)/);
+  assert.match(dax[0].fix, /^The model answered with an error: open FUAM_Core_SM in Fabric and check that its data source can be read/);
+  assert.match((await ask(() => ({ status: 400, json: { error: { code: 'DatasetExecuteQueriesError' } } })))[0].detail, /the query failed: DatasetExecuteQueriesError/);
+  assert.match((await ask(() => ({ status: 400, json: 'Bad request: the query is not valid' })))[0].detail, /the query failed: Bad request: the query is not valid/);
   assert.deepEqual(await readNewest({ execute: async () => rowOf(hoursAgo(1)), fuam, capacityId: CAP }), { newestMs: Math.floor((NOW - 3_600_000) / 30_000) * 30_000 });
 });
 

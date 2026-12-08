@@ -285,12 +285,16 @@ export function ensureOwnResourceGroup(options, run = (args) => az(args, { allow
   }
 }
 
+// The template is given relative to the project folder, where every command of the scripts runs: a clone in a folder whose name has an `&` or a `%` in it (which az, a batch file, would
+// read as more than text) still deploys.
+export const BICEP_TEMPLATE = path.join('infra', 'main.bicep');
+
 function deployAzure(options, state) {
   const principal = currentPrincipal();
   ensureOwnResourceGroup(options);
   const tenantId = azTsv(['account', 'show', '--query', 'tenantId']);
   const parameters = azureParameters(options, principal);
-  const base = ['--subscription', options.subscription, '--location', options.location, '--template-file', path.join(root, 'infra', 'main.bicep'), '--parameters', ...parameters];
+  const base = ['--subscription', options.subscription, '--location', options.location, '--template-file', BICEP_TEMPLATE, '--parameters', ...parameters];
   if (options.whatIf) {
     step('Azure what-if');
     log('Read-only preview: no role assignment, agent or Fabric item is created.');

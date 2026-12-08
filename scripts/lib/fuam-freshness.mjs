@@ -62,13 +62,14 @@ const fieldName = (key) => {
   return (open >= 0 && close > open ? key.slice(open + 1, close) : key).trim().toLowerCase();
 };
 
+// The reason a query failed, from the error the Power BI API gives (in the answer of a failed request, HTTP 400, or inside a result): the engine's own message when there is one.
+const reasonOf = (error) => oneLine(error?.['pbi.error']?.details?.find((entry) => entry?.code === 'DetailsMessage')?.detail?.value ?? error?.message ?? error?.code ?? 'no reason given');
+const QUERY_FAILED = 'The model answered with an error: open FUAM_Core_SM in Fabric and check that its data source can be read, then run the check again.';
+
 // What the Power BI REST API said to a query of one row: { newestMs } (null when FUAM holds no reading), or { problem } when the query itself failed.
 export function newestOf(body) {
   const result = body?.results?.[0];
-  if (result?.error) {
-    const details = result.error['pbi.error']?.details?.find((entry) => entry?.code === 'DetailsMessage')?.detail?.value;
-    return { problem: `the query failed: ${oneLine(details ?? result.error.message ?? result.error.code ?? 'no reason given')}` };
-  }
+  if (result?.error) return { problem: `the query failed: ${reasonOf(result.error)}` };
   const row = result?.tables?.[0]?.rows?.[0];
   if (!row || typeof row !== 'object') return { newestMs: null };
   const key = Object.keys(row).find((name) => fieldName(name) === 'newest');
@@ -89,11 +90,12 @@ export async function executeQuery({ workspaceId, modelId, dax, token, request =
 
 const NEEDS_BUILD = 'This account cannot run a query on the model with the Power BI REST API. It needs the Build permission on FUAM_Core_SM (read access alone is not enough), and the tenant setting "Dataset Execute Queries REST API" has to be on (Fabric admin portal, Tenant settings, Integration settings).';
 
-// What was asked of the Power BI API and could not be answered: { problem, fix }.
+// What was asked of the Power BI API and could not be answered: { problem, fix }. A query that the engine refuses (a DAX error) is an HTTP 400 with the engine's message.
 function refusal(status, body) {
   const said = oneLine(body?.error?.message ?? body?.error?.code ?? (typeof body === 'string' ? body : ''), 160);
   if (status === 401 || status === 403) return { problem: `the Power BI API turned this account away (HTTP ${status})`, fix: NEEDS_BUILD };
   if (status === 404) return { problem: 'the Power BI API does not find the model for this account (HTTP 404)', fix: 'Check that this account can open the model in Fabric, then run the check again.' };
+  if (status === 400) return { problem: `the query failed: ${body?.error ? reasonOf(body.error) : said || 'no reason given'}`, fix: QUERY_FAILED };
   return { problem: `the Power BI API answered HTTP ${status}${said ? ` (${said})` : ''}`, fix: 'Run the check again in a minute.' };
 }
 
@@ -108,7 +110,7 @@ export async function readNewest({ execute, fuam, capacityId }) {
   }
   if (answer.status !== 200) return refusal(answer.status, answer.json);
   const read = newestOf(answer.json);
-  return read.problem ? { problem: read.problem, fix: 'The model answered with an error: open FUAM_Core_SM in Fabric and check that its data source can be read, then run the check again.' } : read;
+  return read.problem ? { problem: read.problem, fix: QUERY_FAILED } : read;
 }
 
 // ---------- the pipeline that refreshes FUAM ----------

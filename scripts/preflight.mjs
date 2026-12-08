@@ -23,7 +23,8 @@ export const MIN_AZ = [2, 50, 0];
 // are not declared to support them, but they have not been seen to fail.
 export const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 // Vite 8, which builds the app, declares ^20.19.0 || >=22.12.0: an older 20.x or 22.x passes the CLI's own engines check and then fails in the build.
-// The floors are the same as the root package.json `engines` and as NODE_FLOORS of the notebook (a test keeps them equal).
+// These are the floors that the `engines` field of the root package.json states (test/repo.test.js compares them with nodeSupported) and that NODE_FLOORS of the notebook repeats
+// (test/deploy-notebook.test.js keeps those two equal).
 export const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
 
 // How to get a Node.js that the project supports, said when the one found is older. docs/deployment.md#tools says the same (a test keeps them equal).
