@@ -23,7 +23,16 @@ export const MIN_AZ = [2, 50, 0];
 // are not declared to support them, but they have not been seen to fail.
 export const SUPPORTED_NODE_MAJORS = [20, 22, 24];
 // Vite 8, which builds the app, declares ^20.19.0 || >=22.12.0: an older 20.x or 22.x passes the CLI's own engines check and then fails in the build.
-const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
+// The floors are the same as the root package.json `engines` and as NODE_FLOORS of the notebook (a test keeps them equal).
+export const NODE_FLOORS = { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] };
+
+// How to get a Node.js that the project supports, said when the one found is older. docs/deployment.md#tools says the same (a test keeps them equal).
+export const NODE_HELP = [
+  'Install Node.js 24 (or 22.12 or newer, or 20.19 or newer), open a new terminal and check it with: node --version',
+  '  Windows: the installer for v24 from https://nodejs.org/en/download, or: winget install OpenJS.NodeJS.LTS (the current LTS, which can be newer than 24: that works, with a warning)',
+  '  macOS:   the installer for v24 from https://nodejs.org/en/download, or: brew install node@24 (then put "$(brew --prefix node@24)/bin" first on your PATH)',
+  '  Linux:   the binaries for v24 from https://nodejs.org/en/download, or nvm (https://github.com/nvm-sh/nvm): nvm install 24, or the NodeSource packages of your distribution',
+].join('\n');
 // Fabric capacities that can host Fabric items: F (and trial) SKUs and P1-P5. Power BI Embedded (A, EM) and Premium Per User (PP) cannot.
 export const ELIGIBLE_SKU = /^(F\d+|FT\d+|P[1-5])$/i;
 
@@ -244,7 +253,7 @@ export async function runPreflight(options, deps = {}) {
     const shown = `v${nodeVersion.replace(/^v/, '')}`;
     if (nodeSupported(nodeVersion)) return check('node', 'Node.js', 'ok', shown);
     if (nodeNewer(nodeVersion)) return check('node', 'Node.js', 'warn', `${shown} is newer than the versions the Rayfin CLI declares support for (20, 22, 24)`, 'Continue; if the Rayfin step fails, install Node.js 24 LTS from https://nodejs.org and run again.');
-    return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, 'Install Node.js 24 LTS from https://nodejs.org and open a new terminal.');
+    return check('node', 'Node.js', 'fail', `${shown} is not supported by the Rayfin CLI and the app's build (needs 20.19 or newer 20.x, 22.12 or newer 22.x, or 24)`, NODE_HELP);
   });
 
   let account;
@@ -514,7 +523,7 @@ export function formatChecks(checks, { skipFuam = false } = {}) {
   const width = Math.max(...checks.map((entry) => entry.label.length));
   const lines = checks.map((entry) => {
     const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
-    return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix}` : head;
+    return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix.replace(/\n/g, '\n            ')}` : head;
   });
   const failed = checks.filter((entry) => entry.status === 'fail').length;
   const warned = checks.filter((entry) => entry.status === 'warn').length;

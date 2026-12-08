@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { buildInfoLine, readBuildInfo } from '../scripts/lib/build-info.mjs';
 import { DEFAULT_MODEL, MODELS } from '../scripts/lib/model.mjs';
+import { NODE_FLOORS } from '../scripts/preflight.mjs';
 import { OUTPUT, SOURCE, buildNotebook, notebookText, parseCells } from '../scripts/build-deploy-notebook.mjs';
 import { STEP_ONE_OPTIONS, STEP_TWO_OPTIONS, PAUSED_CAPACITY, parseArgs, optionProblems } from '../scripts/deploy.mjs';
 import { parseAgentArgs } from '../scripts/deploy-agents.mjs';
@@ -413,7 +414,8 @@ shasums = ${JSON.stringify(shasums)}
 result = {
   "versions": [parse_version("azd version 1.37.3 (commit abc)"), parse_version("none"), parse_version(None)],
   "at_least": [at_least((2, 50, 0), MIN_AZ), at_least((2, 49, 9), MIN_AZ), at_least(None, MIN_AZ), at_least((1, 37, 0), MIN_AZD), at_least((1, 36, 5), MIN_AZD)],
-  "node": [supported_node("v20.1.0"), supported_node("v22.0.0"), supported_node("v24.11.1"), supported_node("v18.0.0"), supported_node("v23.1.0"), supported_node("")],
+  "node": [supported_node("v20.19.0"), supported_node("v20.18.9"), supported_node("v22.12.0"), supported_node("v22.11.9"), supported_node("v24.0.0"), supported_node("v24.11.1"), supported_node("v18.0.0"), supported_node("v23.1.0"), supported_node("v26.1.0"), supported_node("")],
+  "floors": {str(major): list(floor) for major, floor in NODE_FLOORS.items()},
   "archive": [pick_node_archive(shasums, "x64"), pick_node_archive(shasums, "arm64")],
   "no_archive": refusal(lambda: pick_node_archive("", "x64")),
   "vault": [parse_secret_url("https://v.vault.azure.net/secrets/token/0123"), parse_secret_url("https://v.vault.azure.net/secrets/token")],
@@ -423,7 +425,8 @@ result = {
 `);
   assert.deepEqual(outcome.versions, [[1, 37, 3], null, null]);
   assert.deepEqual(outcome.at_least, [true, false, false, true, false]);
-  assert.deepEqual(outcome.node, [true, true, true, false, false, false], 'only the lines of Node.js that the project supports');
+  assert.deepEqual(outcome.node, [true, false, true, false, true, true, false, false, false, false], 'only the lines of Node.js that the project supports, from the oldest version of each that builds the app');
+  assert.deepEqual(outcome.floors, Object.fromEntries(Object.entries(NODE_FLOORS).map(([major, floor]) => [major, floor])), 'the notebook has the floors of scripts/preflight.mjs');
   assert.deepEqual(outcome.archive, [['node-v24.11.1-linux-x64.tar.gz', 'c'.repeat(64)], ['node-v24.11.1-linux-arm64.tar.gz', 'b'.repeat(64)]], 'the Linux tar.gz of the right architecture, with its checksum');
   assert.match(outcome.no_archive, /lists no Linux x64 archive/);
   assert.deepEqual(outcome.vault, [['https://v.vault.azure.net/', 'token'], ['https://v.vault.azure.net/', 'token']]);

@@ -41,6 +41,14 @@ For the **notebook** none: it installs what it needs in its own session. For a *
 | [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) | 1.37 or newer | Only for the agent. The script installs the extensions it needs (`azure.ai.agents`, `azure.ai.skills`) in a profile of its own (`infra/.deployment/azd`), so your own azd settings are not touched. `--azd-path <executable>` uses one that is not first on the PATH |
 | Git | any | To clone the repository |
 
+**Getting a Node.js that the project supports.** `node --version` says which you have; the preflight refuses an older one with these lines:
+
+- **Windows:** the installer for v24 from <https://nodejs.org/en/download>, or `winget install OpenJS.NodeJS.LTS` (the current LTS, which can be newer than 24: that works, with a warning).
+- **macOS:** the installer for v24 from <https://nodejs.org/en/download>, or `brew install node@24` (then put `$(brew --prefix node@24)/bin` first on your PATH).
+- **Linux:** the binaries for v24 from <https://nodejs.org/en/download>, or [nvm](https://github.com/nvm-sh/nvm) (`nvm install 24`), or the NodeSource packages of your distribution.
+
+Open a new terminal afterwards: an open one keeps the old `PATH`.
+
 The Rayfin CLI is a dependency of the project: the deployment runs `npm ci` at the root of the repository on its first run (a few minutes) and uses that copy. The npm packages come from `registry.npmjs.org`: a firewall has to let it through. If your company reaches npm through a registry or a mirror, configure it for npm (`npm config set registry <url>`, or a `.npmrc` file, or the `NPM_CONFIG_REGISTRY` environment variable): npm replaces the `registry.npmjs.org` host of the packages with the registry you configured, so nothing in the project has to change.
 
 If you use several Azure accounts on one machine, `az account show` has to be the one that owns your subscription: the deployment selects the subscription you give first, and stops with the one command that fixes it (`az account set --subscription <id>`)
@@ -80,7 +88,7 @@ node scripts/deploy-rayfin.mjs --fuam-workspace "<workspace of FUAM>" --allowed-
 
 `npm run preflight -- --subscription <id>`, `npm run provision -- --subscription <id>` and `npm run deploy:rayfin -- --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` do the same, and `node scripts/deploy.mjs --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"` (or `npm run deploy -- --subscription <id> --fuam-workspace "<workspace of FUAM>" --allowed-models "<model id>"`) runs both steps in one command.
 Each script runs the prerequisite checks of its own half first and stops before creating anything if one fails. Step 2 reads what step 1 recorded in `infra/.deployment/<environment>/state.json`, so it needs no subscription; give it the same `--environment` as step 1.
-Add `--what-if` to step 1 to preview the Azure part without creating anything.
+Add `--what-if` to step 1 to preview the Azure part without creating anything. The commands of this guide and of the README run unchanged in Windows PowerShell 5.1, PowerShell 7, bash and zsh: nothing is chained with `&&`, and a test checks the guides for syntax that only one of those shells reads.
 
 **FUAM has to be named.** `deploy.mjs` and `deploy-rayfin.mjs` stop at once, before any call to Azure or Fabric, when they are given neither `--fuam-workspace` nor `--skip-fuam`: nothing is looked for by itself, so a deployment cannot end up connected to a FUAM you did not choose.
 If you do not know where FUAM is, `node scripts/preflight.mjs` says in which workspaces your account can read `FUAM_Core_SM`; it only tells you, it picks nothing. [Keep FUAM recent](#keep-fuam-recent) says what to do about its data.

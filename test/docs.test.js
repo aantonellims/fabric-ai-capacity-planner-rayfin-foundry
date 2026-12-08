@@ -7,6 +7,7 @@ import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY, MODELS } from '../script
 import { ACCEPTED } from '../scripts/lib/validate.mjs';
 import { helpText } from '../scripts/deploy.mjs';
 import { deployAgent } from '../scripts/deploy-agents.mjs';
+import { NODE_FLOORS, NODE_HELP } from '../scripts/preflight.mjs';
 import { SOURCE } from '../scripts/build-deploy-notebook.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -127,6 +128,35 @@ test('the documentation does not promise more than has been done: what ran end t
   assert.match(notebook, /\*\*Not tried yet\*\*/);
   assert.match(notebook, /treat a first run in another tenant as a test/);
   for (const doc of DOCS) assert.doesNotMatch(read(doc), /\b(100 ?%|perfectly|fully) (tested|verified|validated)\b/i, doc);
+});
+
+test('the commands of the guides run in Windows PowerShell 5.1 as well as in PowerShell 7, bash and zsh: nothing chained with && or ||, no export, no $( ), no heredoc, no backslash continuation', () => {
+  const problems = [];
+  let blocks = 0;
+  for (const doc of DOCS) {
+    const text = read(doc);
+    for (const [, language, body] of text.matchAll(/^[ \t]*```(\w*)\n([\s\S]*?)^[ \t]*```/gm)) {
+      if (!['powershell', 'sh', 'bash', 'shell', ''].includes(language)) continue;
+      blocks += 1;
+      for (const line of body.split('\n')) {
+        if (/&&|\|\||^\s*export\s|\$\(|<<|\\\s*$|\bsudo\b/.test(line.replace(/\s#.*$/, ''))) problems.push(`${doc}: ${line.trim()}`);
+      }
+    }
+    for (const [, command] of text.matchAll(/`((?:node|npm|npx|az|azd|git) [^`]*)`/g)) if (/&&|\|\|/.test(command)) problems.push(`${doc}: ${command}`);
+  }
+  assert.ok(blocks >= 8, `only ${blocks} blocks of commands were looked at`);
+  assert.deepEqual(problems, []);
+});
+
+test('the guides say how to get the Node.js the project supports, in the words of the preflight, name its floors, and no guide asks for Node 18', () => {
+  const guide = read('docs/deployment.md');
+  for (const snippet of ['winget install OpenJS.NodeJS.LTS', 'brew install node@24', 'nvm install 24', 'https://nodejs.org/en/download']) {
+    assert.ok(NODE_HELP.includes(snippet), `the message of the preflight has ${snippet}`);
+    assert.ok(guide.includes(snippet), `docs/deployment.md has ${snippet}`);
+  }
+  const floors = Object.values(NODE_FLOORS).map(([major, minor]) => (minor ? `${major}.${minor}` : String(major)));
+  for (const doc of ['README.md', 'docs/deployment.md', 'docs/development.md']) for (const floor of floors) assert.ok(read(doc).includes(floor), `${doc} names the floor ${floor}`);
+  for (const doc of DOCS) assert.doesNotMatch(read(doc), /\bNode(?:\.js)? 18\b/, `${doc} asks for Node 18 (QA section 9)`);
 });
 
 test('the npm packages come from registry.npmjs.org: the guides and the notebook name that address and say how a mirror is used, and nothing names the Azure DevOps feed or its redirect hosts any more', () => {

@@ -150,7 +150,7 @@ WORK = Path(tempfile.gettempdir()) / "cuplanner-deploy"   # everything this note
 TOOLS = WORK / "tools"
 REPO_DIR = WORK / "repo"
 MODES = ("check", "deploy", "update-agents", "selftest")
-NODE_MAJORS = (20, 22, 24)      # the Node.js lines the project supports
+NODE_FLOORS = {20: (20, 19, 0), 22: (22, 12, 0), 24: (24, 0, 0)}   # the Node.js the project supports: the oldest of each line (Vite 8, which builds the app, needs 20.19 and 22.12); the same as scripts/preflight.mjs
 NODE_INSTALL_MAJOR = 24         # the line that is downloaded when none of them is installed
 MIN_AZ = (2, 50, 0)
 MIN_AZD = (1, 37, 0)
@@ -321,7 +321,7 @@ def platform_tags():
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
     if system != "linux" or arch is None:
         raise RuntimeError(f"This notebook installs tools only on Linux (x86-64 or arm64), the system of Fabric notebooks; this is {platform.system()} "
-                           f"{platform.machine()}. Install Node.js 20, 22 or 24, the Azure CLI 2.50+ and azd 1.37+ yourself.")
+                           f"{platform.machine()}. Install Node.js 20.19+, 22.12+ or 24, the Azure CLI 2.50+ and azd 1.37+ yourself.")
     return system, arch
 
 
@@ -372,8 +372,10 @@ def unpack_tar(archive, destination):
 
 
 def supported_node(text):
+    """Whether this is a Node.js of a line the project supports and at least the oldest of that line (an older 20.x or 22.x passes the Rayfin CLI's own check and then fails in the build)."""
     version = parse_version(text)
-    return version is not None and version[0] in NODE_MAJORS
+    floor = NODE_FLOORS.get(version[0]) if version else None
+    return floor is not None and version >= floor
 
 
 def pick_node_archive(shasums, arch):
@@ -411,7 +413,7 @@ def ensure_node():
             source = "downloaded"
     version = probe("node", ["--version"]).strip()
     if not supported_node(version):
-        raise RuntimeError(f"Node.js {version or 'is not working'}; the project needs Node.js 20, 22 or 24.")
+        raise RuntimeError(f"Node.js {version or 'is not working'}; the project needs Node.js 20.19 or newer 20.x, 22.12 or newer 22.x, or 24.")
     return f"Node.js {version} ({source})"
 
 
@@ -1165,7 +1167,7 @@ attempt(p, "repository", download_repo, p)
 # %% [markdown]
 # ## 3. The tools
 #
-# The project's scripts need Node.js 20, 22 or 24, the Azure CLI 2.50 or newer and azd 1.37 or newer. A tool that is already installed and recent enough
+# The project's scripts need Node.js 20.19+, 22.12+ or 24, the Azure CLI 2.50 or newer and azd 1.37 or newer. A tool that is already installed and recent enough
 # is used as it is. Otherwise it is installed in a folder of this session, without administrator rights: Node.js from the portable archive of nodejs.org
 # (its checksum is checked), the Azure CLI with pip into its own environment, azd from Microsoft's release archive. A rerun in the same session reuses them.
 

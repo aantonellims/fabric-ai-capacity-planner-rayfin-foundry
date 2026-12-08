@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
 import {
-  atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes, nodeNewer, nodeSupported,
-  ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
+  NODE_FLOORS, NODE_HELP, atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes,
+  nodeNewer, nodeSupported, ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
 } from '../scripts/preflight.mjs';
 
 const SUB = '55555555-5555-4555-8555-555555555555';
@@ -369,6 +369,23 @@ test('the model of a run is said when it is not validated or retires soon, and a
   const outside = modelNotes('gpt-5.5');
   assert.deepEqual(outside.map((entry) => [entry.id, entry.status]), [['model', 'fail']]);
   assert.match(outside[0].fix, /The models are: gpt-6\.1-terra \(validated, retires 2027-10-26\), gpt-6\.1-sol \(validation pending\)/);
+});
+
+test('a Node.js below the floors is refused with how to get one on Windows, macOS and Linux, and each line of the message is kept under its arrow', async () => {
+  for (const [version, supported] of [['20.18.9', false], ['20.19.0', true], ['22.11.9', false], ['22.12.0', true], ['23.9.0', false], ['24.0.0', true], ['18.20.4', false]]) assert.equal(nodeSupported(version), supported, version);
+  assert.deepEqual(NODE_FLOORS, { 20: [20, 19, 0], 22: [22, 12, 0], 24: [24, 0, 0] }, 'the oldest of each supported line: the floors of the root package.json engines');
+  const refused = await preflight([], { nodeVersion: '20.11.0' });
+  const node = refused.checks.find((entry) => entry.id === 'node');
+  assert.equal(node.status, 'fail');
+  assert.match(node.detail, /^v20\.11\.0 is not supported by the Rayfin CLI and the app's build \(needs 20\.19 or newer 20\.x, 22\.12 or newer 22\.x, or 24\)$/);
+  assert.equal(node.fix, NODE_HELP);
+  assert.match(node.fix, /^Install Node\.js 24 \(or 22\.12 or newer, or 20\.19 or newer\), open a new terminal and check it with: node --version\n/);
+  assert.match(node.fix, /\n {2}Windows: .*https:\/\/nodejs\.org\/en\/download.*winget install OpenJS\.NodeJS\.LTS/);
+  assert.match(node.fix, /\n {2}macOS: +.*https:\/\/nodejs\.org\/en\/download.*brew install node@24/);
+  assert.match(node.fix, /\n {2}Linux: +.*https:\/\/nodejs\.org\/en\/download.*nvm install 24/);
+  assert.equal(refused.ok, false);
+  assert.match(formatChecks(refused.checks), /\[FAIL\] Node\.js +v20\.11\.0 is not supported[^\n]*\n {9}-> Install Node\.js 24 [^\n]*\n {14}Windows: [^\n]*\n {14}macOS: +[^\n]*\n {14}Linux: +/, 'the other lines are indented under the first');
+  assert.equal(statusOf(await preflight([], { nodeVersion: '20.19.0' })).node, 'ok');
 });
 
 test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {
