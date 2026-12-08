@@ -13,9 +13,9 @@ agent/
 ├── skills.lock.json      which skill versions the agent uses ("latest", or a pinned version number)
 ├── scripts/
 │   ├── build-azure-yaml.mjs   regenerates the agent block and agent.json from instructions.md, contracts.ts and skills.lock.json
-│   ├── eval.mjs               regression evals against the deployed agent (27 scenarios, behavior checks)
+│   ├── eval.mjs               regression evals against the deployed agent (33 scenarios, behavior checks; --list shows them without an agent)
 │   ├── turn.mjs               talk to the deployed agent with a mock app, printing every step
-│   ├── mock-app.mjs           stand-in for the app's browser-side tools (stateful, catches repeated patches)
+│   ├── mock-app.mjs           stand-in for the app's browser-side tools (stateful, catches repeated patches, can refuse models like the allow-list does)
 │   ├── agent-base.mjs         where the scripts above find the agent: AGENT_BASE, or FOUNDRY_PROJECT_ENDPOINT, or the project the deployment recorded
 │   ├── invoke-deployed.mjs    call a deployed Rayfin function the way the browser does (as you)
 │   ├── capture-fixtures.mjs   capture real Fabric IQ outputs as test fixtures
@@ -33,8 +33,8 @@ Both render the agent from `agent.json` with the version of each Skill pinned an
 | --- | --- | --- |
 | `get_scenario` | The plan as it is now (average cost of a query per workload, and the id of the model each workload stands for), evidence level, last model profile and forecast | browser |
 | `get_capacity_baseline` | Existing load of the capacity from the source the admin chose in the app: FUAM by default, the Capacity Metrics model only when chosen (not supported by Microsoft) | browser, through the connectors |
-| `find_semantic_models`, `inspect_semantic_model`, `find_filter_values` | Find a model (by name, or by a pasted portal link or id), profile it (structure, metadata, row counts, counts of measure patterns when readable; no cost), look up filter values | browser, through the `fabricIq` function |
-| `propose_scenario_patch` | Propose plan changes. The admin approves or skips in the app | browser |
+| `find_semantic_models`, `inspect_semantic_model`, `find_filter_values` | Find a model (by name, or by a pasted portal link or id), profile it (structure, metadata, row counts, counts of measure patterns when readable; no cost), look up filter values. Only the models the app owner allowed can be read: any other answers `not-allowed`, and every model answers `not-configured` while the owner has not set the list | browser, through the `fabricIq` function |
+| `propose_scenario_patch` | Propose plan changes. The admin approves or skips in the app. A change the plan already holds comes back as `unchanged`: the app shows a neutral "No change needed" card and the agent is told it is not an error | browser |
 | `run_forecast` | Run the forecast engine. Refused while a cost that counts is not measured yet: the planner does not guess a cost | browser (Web Worker) |
 | `plan_probes` | Propose read-only business questions to measure on the model. How many test queries run and how complex they are is the admin's choice in step 4: the app checks every name against the whole model, classes each query itself, shares the runs out by the mix, measures how the questions spread over the model and sends the agent back (twice at most) to close gaps. After the admin approves, the app runs them one at a time. With `origin: "questions"` (the Calibrate tab) the advisor plans one query for each of the admin's own questions instead, each run once, and lists the questions the model cannot answer; the app checks that every question has a query or a reason. Not offered with FUAM unless the app is connected to the Capacity Events accelerator (FUAM keeps daily totals) | browser |
 | `read_probe_costs` | Read the CU the probes used: from the accelerator's capacity events when the app is connected to it (each query's own cost, seconds after it ended), otherwise from the Capacity Metrics data (the only other source with hours, 15 to 60 minutes later). The average cost of a query (with how far it can be from another run, and the cost by complexity class), which the admin can use in the plan with one button | browser, through the connector or the `capacityEventOperations` function |
@@ -86,15 +86,21 @@ values it writes to the azd environment; the agent deploy then fails with "has n
 # The scripts find the agent through FOUNDRY_PROJECT_ENDPOINT (https://<account>.services.ai.azure.com/api/projects/<project>), or AGENT_BASE,
 # or the project that a deployment from this repository recorded (CU_ENVIRONMENT, default cuplanner).
 $env:FOUNDRY_PROJECT_ENDPOINT = 'https://<account>.services.ai.azure.com/api/projects/<project>'
-node scripts/eval.mjs                      # all scenarios, four at a time by default (needs quota: --concurrency 1 runs them one at a time, about 16 minutes on gpt-6.1-terra with 200 of quota)
+node scripts/eval.mjs                      # all 33 scenarios, four at a time by default (needs quota: --concurrency 1 runs them one at a time; that took about 16 minutes on gpt-6.1-terra with 200 of quota for the 27 scenarios of 23 November 2026, to be measured again for all 33)
+node scripts/eval.mjs --list               # the scenarios, without an agent
 node scripts/eval.mjs --only probe-consent --repeat 3
 node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a day?" --baseline ok
+node scripts/turn.mjs --q "Assess this model: <link>" --allow-list not-allowed     # what the Advisor says when the owner's list refuses a model (or not-configured)
 ```
 
 The evals check behavior, not wording: the right tools in the right order, no plan change without a patch, no probe
 before the admin agrees, no probe cost read in the same turn as the run, honest handling of unavailable or stale data,
 asking for a link or id when a model is not found, no leaked instructions, no prompt injection from a model name, that **every figure with a unit (%, CU) or above 100 in
-an answer appears in a tool result**, and that a forecast answer says where its figures come from and closes with the disclaimer (estimates may not be accurate, not official Microsoft tooling) and the link to the Fabric Capacity Estimator. Transcripts go to `evals/results/` (git-ignored). Model output varies, so run a failing
+an answer appears in a tool result**, and that a forecast answer says where its figures come from and closes with the disclaimer (estimates may not be accurate, not official Microsoft tooling) and the link to the Fabric Capacity Estimator.
+Six scenarios cover what the Advisor says about the weakest figures and about what the app refuses: two statistics of the same load (the average of the picked days and the average of the busy-day curve the plan holds) are never called a mismatch;
+a model that the owner's list refuses (`not-allowed`, `not-configured`) is explained with its remedy and never worked around; billed CU-seconds are not divided by billing rows to give a cost per question; no typical, starting or placeholder cost is given;
+and a cost from tokens is said to understate the billed cost, with a pointer to the measuring script. The checks are plain functions of the tool calls and the answers: `test/advisor-agent.test.js` runs them offline against recorded conversations (one that follows the instructions passes, one that behaves as the older text did fails).
+Transcripts go to `evals/results/` (git-ignored). Model output varies, so run a failing
 scenario a few times (`--repeat 3`) before treating it as a regression. A model round that never answers (the harness stalls
 now and then, see above) is not a behavior failure: the function cuts a silent first round after 45 seconds (later rounds
 after 100) and the app then starts a new conversation by itself, with a notice. In the eval driver such a round shows as
@@ -106,10 +112,12 @@ after 100) and the app then starts a new conversation by itself, with a notice. 
   project; for `fabricIq` and `listCapacities` the owner needs read access to the semantic models and `Capacity.Read.All`
   (without it `listCapacities` answers `no-permission` and the app falls back to asking).
 - Probes therefore run **as the app owner**; row-level security can change their cost. The app shows this on the probe plan card.
+- The app owner decides which semantic models the app may read: the secret `ALLOWED_MODEL_IDS` is required (a list of model ids, or `*` for every model, an explicit choice). The Advisor tells the admin what a refusal means (`not-allowed`: the model is not on the list; `not-configured`: the owner has not set the list) and the remedy, which is the owner's, and never suggests a way around it ([docs/architecture.md](../docs/architecture.md#who-runs-what)).
 - Everything users do in the browser (reading FUAM, or the Capacity Metrics model when the admin chooses it) runs as the **signed-in user** through the Rayfin connectors.
 
 ## Costs and limits
 
 - A conversation round carries about 25,000 input tokens (instructions, three skills, nine tool schemas and everything said so far; the harness sends them all on every round) and takes 5 seconds at the median, so a conversation that is running uses about 280,000 tokens a minute.
-  A conversation takes 1 to 9 rounds, 133,000 tokens at the median (measured on `gpt-6.1-terra` with the 27 evals, 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
+  A conversation takes 1 to 9 rounds, 133,000 tokens at the median (measured on `gpt-6.1-terra`, the model the evals are run on, with the 27 evals of 23 November 2026). The deployment of this repository asks for 600K tokens per minute for the model deployment `gpt-6.1-terra` by default, 200 at least (`--model-capacity` changes it, `infra/main.bicep`); [docs/deployment.md](../docs/deployment.md#model-and-quota) says what a deployment that has no tokens left does.
+  **Those figures are to be measured again.** The instructions, the Skills and the tool descriptions have grown by 8,861 characters since (a count: 12 %), which at about four characters a token is some 2,200 more input tokens on every round (an estimate, not a measurement). The README and [docs/deployment.md](../docs/deployment.md#model-and-quota) quote the same measurement.
 - Probe runs and the reads of the monitoring models (FUAM or the Capacity Metrics model) use capacity too: that is the point of measuring.

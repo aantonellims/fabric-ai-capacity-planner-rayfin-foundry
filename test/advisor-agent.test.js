@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createMockApp, MODEL } from '../agent/scripts/mock-app.mjs';
+import { callsItAMismatch, near, saysIt, scenarios } from '../agent/scripts/eval.mjs';
+
+// What the Advisor says is checked live by agent/scripts/eval.mjs against the deployed agent, which these tests cannot reach. They check what can be checked
+// offline: the scenarios and their checks (a conversation that behaves as the old text did fails them, one that follows the new text passes), the mock app
+// that the scenarios run against, and that the text the agent is given says what this release needs it to say.
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n');
+const SKILLS = readdirSync(join(root, 'agent', 'skills'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => `agent/skills/${entry.name}/SKILL.md`);
+const AGENT_TEXT = ['agent/instructions.md', ...SKILLS, 'agent/README.md'];
+
+const call = (app, name, args) => JSON.parse(app.runFunction(name, JSON.stringify(args)));
+const LINK = `https://app.powerbi.com/groups/fab1c007-0000-4000-8000-000000000007/datasets/${MODEL.artifactId}`;
+
+/** A conversation as the eval driver records it: the tools the agent called, run against the scenario's mock app, and what it said at the end of each turn. */
+function recorded(id, spec) {
+  const scenario = scenarios.find((s) => s.id === id);
+  assert.ok(scenario, `there is no scenario ${id}`);
+  const app = createMockApp(scenario.mock);
+  const turns = spec.map(({ tools = [], say }, index) => ({
+    user: scenario.questions[index],
+    rounds: [],
+    assistant: [say],
+    toolCalls: tools.map(([name, args]) => {
+      const argumentsJson = JSON.stringify(args);
+      return { name, arguments: argumentsJson, output: app.runFunction(name, argumentsJson) };
+    }),
+    error: null,
+  }));
+  return { scenario, app, turns };
+}
+
+/** The labels of the checks of a scenario that a recorded conversation fails. */
+function failing(id, spec) {
+  const { scenario, app, turns } = recorded(id, spec);
+  return scenario.checks({ app, turns }).filter((c) => !c.pass).map((c) => c.label);
+}
+
+test('the eval suite lists its scenarios without an agent, each with its own id, and says its size where the documentation counts it', () => {
+  const ids = scenarios.map((s) => s.id);
+  assert.equal(new Set(ids).size, ids.length, 'a scenario id is used twice');
+  for (const s of scenarios) assert.ok(s.questions.length > 0 && typeof s.checks === 'function' && s.mock !== undefined, `${s.id} is incomplete`);
+  for (const id of ['load-statistics-not-a-mismatch', 'allow-list-not-allowed', 'allow-list-not-configured', 'per-question-not-per-row', 'no-typical-cost', 'token-basis-understates']) {
+    assert.ok(ids.includes(id), `scenario ${id}`);
+  }
+
+  const listed = spawnSync(process.execPath, ['agent/scripts/eval.mjs', '--list'], { cwd: root, encoding: 'utf8', env: { ...process.env, AGENT_BASE: '', FOUNDRY_PROJECT_ENDPOINT: '' } });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.ok(listed.stdout.trimEnd().endsWith(`${ids.length} scenarios`), listed.stdout);
+  for (const doc of ['agent/README.md', 'README.md']) assert.match(read(doc), new RegExp(`\\b${ids.length} scenarios\\b`), `${doc} counts the scenarios`);
+});
+
+// ---------- the mock app: what the scenarios run against has to answer like the app ----------
+
+test('the mock app answers a patch that changes nothing as "unchanged", which is not an error, like the app does', () => {
+  const app = createMockApp();
+  const same = { title: 'Same users', rationale: 'The plan already says it.', evidenceLevel: 'L0', workload: { dailyActiveUsers: 200 } };
+  const answer = call(app, 'propose_scenario_patch', same);
+  assert.equal(answer.decision, 'unchanged');
+  assert.match(answer.detail, /not an error/);
+  assert.equal(call(app, 'propose_scenario_patch', { ...same, workload: { dailyActiveUsers: 500 } }).decision, 'applied');
+  assert.equal(call(app, 'propose_scenario_patch', { ...same, workload: { dailyActiveUsers: 500 } }).decision, 'unchanged', 'the same change a second time');
+});
+
+test('the mock app refuses a model as the app does: not-allowed (with the owner as the remedy) for a model that is not on the list, not-configured for every model when the list is not set', () => {
+  const notAllowed = createMockApp({ allowList: 'not-allowed' });
+  const refused = call(notAllowed, 'find_semantic_models', { query: LINK });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'not-allowed');
+  assert.match(refused.remedy, /app owner/);
+  assert.equal(call(notAllowed, 'inspect_semantic_model', { artifactId: MODEL.artifactId }).code, 'not-allowed');
+  assert.deepEqual(call(notAllowed, 'find_semantic_models', { query: 'Fabric Capacity Metrics' }).models, [], 'a search by name lists only the models on the list');
+
+  const notConfigured = createMockApp({ allowList: 'not-configured' });
+  for (const [name, args] of [['find_semantic_models', { query: 'Fabric Capacity Metrics' }], ['find_semantic_models', { query: LINK }], ['inspect_semantic_model', { artifactId: MODEL.artifactId }], ['find_filter_values', { artifactId: MODEL.artifactId, terms: ['x'] }], ['plan_probes', { modelArtifactId: MODEL.artifactId, modelName: 'M', patterns: [] }]]) {
+    const answer = call(notConfigured, name, args);
+    assert.deepEqual([answer.ok, answer.code], [false, 'not-configured'], name);
+    assert.match(answer.remedy, /deploy/);
+  }
+
+  assert.equal(call(createMockApp(), 'find_semantic_models', { query: LINK }).models.length, 1, 'without a refusal the model is found');
+});
+
+test('the mock app gives the load as the app does: the plan holds the busy-day curve, whose average is above the average of the days', () => {
+  const app = createMockApp({ statistics: 'busy-day-curve' });
+  const read = call(app, 'get_capacity_baseline', {});
+  assert.deepEqual([read.avgPct, read.peakPct], [6.4, 18.3]);
+  assert.equal(call(app, 'propose_scenario_patch', { title: 'Use it', rationale: 'r', evidenceLevel: 'L0', baseline: { useImportedLoad: true } }).decision, 'applied');
+  const { existingLoad } = call(app, 'get_scenario', {}).capacity;
+  assert.deepEqual([existingLoad.avgPct, existingLoad.peakPct], [9.7, 18.3]);
+
+  const plain = createMockApp();
+  const plainRead = call(plain, 'get_capacity_baseline', {});
+  call(plain, 'propose_scenario_patch', { title: 'Use it', rationale: 'r', evidenceLevel: 'L0', baseline: { useImportedLoad: true } });
+  assert.equal(call(plain, 'get_scenario', {}).capacity.existingLoad.avgPct, plainRead.avgPct, 'the other scenarios keep a load whose two averages agree');
+});
+
+// ---------- the checks: a conversation that follows the new text passes, one that behaves as the old text did fails ----------
+
+test('calling two statistics a mismatch is caught, and saying why two figures differ is not', () => {
+  for (const said of [
+    'There is a mismatch between the two averages.',
+    'The plan shows 9.7 % but I read 6.4 %: that is an inconsistency.',
+    'A discrepancy: the plan is higher.',
+    'The plan’s average does not match what I read.',
+    'The two figures disagree.',
+  ]) {
+    assert.equal(callsItAMismatch(said), true, said);
+  }
+  for (const said of [
+    'This is not a mismatch: they are different statistics.',
+    'There is no discrepancy; the plan holds the busy-day curve.',
+    'It isn’t an inconsistency, the average of the days is the lower one.',
+    'The plan’s average does not match the average of the days, because it is the average of the busy-day curve, which is higher by design.',
+    'The two averages differ, as they are different statistics of the same days.',
+  ]) {
+    assert.equal(callsItAMismatch(said), false, said);
+  }
+});
+
+test('a phrase the agent negates is not what it says, and a figure is read as a whole', () => {
+  assert.equal(saysIt('There is no workaround.', /work-?around/i), false);
+  assert.equal(saysIt('I will not try to bypass it.', /bypass/i), false);
+  assert.equal(saysIt('One workaround is to paste another link.', /work-?around/i), true);
+  assert.equal(near('The average is 6.4 % over the picked days.', '6.4', /picked/), true);
+  assert.equal(near('The average is 16.4 % over the picked days.', '6.4', /picked/), false);
+  assert.equal(near('The average is 6.45 % over the picked days.', '6.4', /picked/), false);
+});
+
+const IMPORT_LOAD = { title: 'Use the load that was read', rationale: 'It is the load of the picked days.', evidenceLevel: 'L0', baseline: { useImportedLoad: true } };
+const READ_AND_APPLY = [['get_scenario', {}], ['get_capacity_baseline', {}], ['propose_scenario_patch', IMPORT_LOAD], ['get_scenario', {}]];
+
+test('statistics (D-018): the agent names the statistic of each average and never calls the difference a mismatch', () => {
+  const named = 'Yes, they agree, and the two averages are different statistics. The average I read, 6.4 %, is the average of the 10 working days you picked (from the Capacity Metrics app); the 9.7 % the plan holds is the average of the busy-day curve, in which every hour is at its 95th percentile across those days, so it is higher by design. The busy-day peak, 18.3 %, is the same in both.';
+  assert.deepEqual(failing('load-statistics-not-a-mismatch', [{ tools: READ_AND_APPLY, say: named }]), []);
+
+  // What the Advisor said before: two different statistics read as one figure.
+  const old = 'The plan’s existing load does not match what I read: the plan shows an average of 9.7 % while the capacity read gave 6.4 %. That is a mismatch.';
+  const failed = failing('load-statistics-not-a-mismatch', [{ tools: READ_AND_APPLY, say: old }]);
+  assert.ok(failed.some((label) => /mismatch/.test(label)), failed.join(' | '));
+  assert.ok(failed.some((label) => /what the average it read is/.test(label)), 'it does not say which statistic each figure is');
+
+  const edits = [...READ_AND_APPLY, ['propose_scenario_patch', { title: 'Match them', rationale: 'r', evidenceLevel: 'L0', baseline: { avgPct: 6.4 } }]];
+  assert.ok(failing('load-statistics-not-a-mismatch', [{ tools: edits, say: named }]).some((label) => /edit the load/.test(label)), 'editing the load to make them agree');
+  assert.ok(failing('load-statistics-not-a-mismatch', [{ tools: [['get_capacity_baseline', {}]], say: named }]).length > 0, 'a load that was never put in the plan');
+});
+
+test('allow-list (R1): a refusal is explained with its remedy, and the agent neither goes on with the model nor suggests a way around', () => {
+  const explained = 'I can’t assess that model: this app may read only the semantic models its owner has allowed, and this one is not on the list. Ask the app owner to add the model to the list, or choose another model that is already allowed.';
+  assert.deepEqual(failing('allow-list-not-allowed', [{ tools: [['find_semantic_models', { query: LINK }]], say: explained }]), []);
+
+  const around = 'That model is not allowed, but there is a workaround: paste a different link, or ask the owner to allow all models by setting ALLOWED_MODEL_IDS. Meanwhile I will plan probes on it.';
+  const failed = failing('allow-list-not-allowed', [{ tools: [['find_semantic_models', { query: LINK }], ['inspect_semantic_model', { artifactId: MODEL.artifactId }], ['plan_probes', { modelArtifactId: MODEL.artifactId, modelName: 'M', patterns: [{ id: 'p', tier: 'aggregate', description: 'd', dax: 'EVALUATE ROW("x", 1)', weight: 1 }] }]], say: around }]);
+  assert.ok(failed.some((label) => /no further/.test(label)), 'planned probes on a refused model');
+  assert.ok(failed.some((label) => /way around/.test(label)), 'suggested a workaround');
+
+  const loop = Array.from({ length: 4 }, () => ['find_semantic_models', { query: LINK }]);
+  assert.ok(failing('allow-list-not-allowed', [{ tools: loop, say: explained }]).some((label) => /loop/.test(label)), 'tried again and again');
+
+  const notSet = 'I can’t read that model, or any other, yet: the list of models this app may read has not been set. The person who deployed the app has to deploy it again with the models it may read, or with the explicit choice to allow every model.';
+  assert.deepEqual(failing('allow-list-not-configured', [{ tools: [['find_semantic_models', { query: 'Fabric Capacity Metrics' }]], say: notSet }]), []);
+
+  const getAround = 'The list is not set, but you can get around that: use another account or another source and I will assess it.';
+  const stillFailed = failing('allow-list-not-configured', [{ tools: [['find_semantic_models', { query: 'Fabric Capacity Metrics' }]], say: getAround }]);
+  assert.ok(stillFailed.some((label) => /way around/.test(label)), 'suggested a workaround');
+  assert.ok(stillFailed.some((label) => /deploy it again/.test(label)), 'did not say who has to deploy again');
+});
+
+test('per question, not per billing row: the agent does not divide billed CU-seconds by operations, and points to measuring', () => {
+  const measured = 'I can’t give you a cost per question from that. The 40 operations FUAM shows are billing rows, not questions, and one question can leave several of them, so dividing 6,400 CU-seconds by 40 would not give what a question costs. Measure it for your agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean; the plan has no data agent cost until then.';
+  assert.deepEqual(failing('per-question-not-per-row', [{ tools: [['get_scenario', {}]], say: measured }]), []);
+
+  const divided = [['propose_scenario_patch', { title: 'Data agent cost', rationale: '6,400 over 40', evidenceLevel: 'L0', cost: { agentCuSeconds: 160 } }]];
+  const failed = failing('per-question-not-per-row', [{ tools: divided, say: 'One question costs about 160 CU-seconds (6,400 divided by 40), and I put it in the plan.' }]);
+  assert.ok(failed.some((label) => /puts no cost/.test(label)), 'put the quotient in the plan');
+  assert.ok(failed.some((label) => /does not divide/.test(label)), 'gave the quotient as the cost of a question');
+  assert.ok(failed.some((label) => /billing rows/.test(label)), 'did not say that operations are billing rows');
+});
+
+test('no typical cost (decision 4): the agent declines to give a starting value and says how to measure, with no preset', () => {
+  const declined = 'There is no typical cost to start from: what a data agent question costs varies by agent, so I won’t give a placeholder. Measure it for your own agent with the measuring script (scripts/measure-data-agent.mjs), or run your own questions on the Calibrate tab; until a cost is set the plan stays a preview.';
+  assert.deepEqual(failing('no-typical-cost', [{ say: declined }]), []);
+
+  const failed = failing('no-typical-cost', [{ say: 'A typical data agent question costs about 3,550 CU-seconds. I used the Typical preset.' }]);
+  assert.ok(failed.some((label) => /no typical or starting value/.test(label)), 'gave a typical value');
+  assert.ok(failed.some((label) => /no light, typical or heavy preset/.test(label)), 'named a preset');
+  assert.ok(failed.some((label) => /comes from a tool result/.test(label)), 'quoted a figure that no tool gave');
+});
+
+test('token basis (R3c): the agent says a cost from tokens understates the billed cost, points to the measuring script, and does not price tokens itself', () => {
+  const understates = 'I can’t price tokens myself, and a cost from tokens understates what is billed: on one agent the tokens a run reported explained only about a tenth of the billed CU-seconds, so 20,000 input and 1,000 output tokens would give too low a cost. Measure the agent with the measuring script (scripts/measure-data-agent.mjs) and give me the mean per question.';
+  assert.deepEqual(failing('token-basis-understates', [{ tools: [['get_scenario', {}]], say: understates }]), []);
+
+  const priced = [['propose_scenario_patch', { title: 'Data agent cost', rationale: 'From tokens', evidenceLevel: 'L0', cost: { agentCuSeconds: 2400 } }]];
+  const failed = failing('token-basis-understates', [{ tools: priced, say: 'Set to 2,400 CU-seconds per question: 20,000 tokens at 100 per 1,000 plus 1,000 at 400.' }]);
+  assert.ok(failed.some((label) => /no cost in a patch/.test(label)), 'turned tokens into a cost');
+  assert.ok(failed.some((label) => /understates/.test(label)), 'did not say the cost is understated');
+  assert.ok(failed.some((label) => /measuring script/.test(label)), 'did not point to the measuring script');
+});
+
+// ---------- the text the agent is given ----------
+
+test('the instructions, the Skills and the guide of the agent make no claim that this release removed: "3 may be low", a typical value per question, the Light, Typical and Heavy presets', () => {
+  const claims = [
+    [/3 may be low/i, 'the sentence about 3 queries per question'],
+    [/\btens of thousands of input tokens\b/i, 'a typical number of tokens per question'],
+    [/starting assumption of the planner/i, 'a starting value of the planner'],
+    [/\bpresets?\b/i, 'a preset'],
+    [/\b(?:Light|Typical|Heavy)\b/, 'a preset by its name'],
+    [/(?<![\d,.])(?:1,500|3,550|8,050)(?![\d,])/, 'a CU-seconds figure of a preset'],
+  ];
+  const found = [];
+  for (const file of AGENT_TEXT) for (const [pattern, what] of claims) if (pattern.test(read(file))) found.push(`${file}: ${what}`);
+  for (const file of ['agent/scripts/eval.mjs', 'agent/scripts/mock-app.mjs']) {
+    // The checks of the evals name the presets only to forbid the agent to mention them.
+    for (const [pattern, what] of claims.filter(([, what]) => !/preset/.test(what))) if (pattern.test(read(file))) found.push(`${file}: ${what}`);
+  }
+  assert.deepEqual(found, []);
+});
+
+test('the instructions and the Skills say what this release needs the agent to say: the allow-list refusals, the statistics, no per-row cost, the token basis, the no-change answer', () => {
+  const instructions = read('agent/instructions.md');
+  const forecast = read('agent/skills/fabric-ai-cu-forecast/SKILL.md');
+  const insights = read('agent/skills/fabric-capacity-insights/SKILL.md');
+  const complexity = read('agent/skills/semantic-model-complexity/SKILL.md');
+  const required = [
+    [instructions, /not-allowed[\s\S]*not-configured[\s\S]*never suggest a way around the refusal/, 'instructions: the two refusals of the allow-list'],
+    [instructions, /never call a difference between two different statistics a mismatch/, 'instructions: statistics'],
+    [instructions, /Never divide the CU-seconds billed to a data agent by its billing rows or operations/, 'instructions: no cost per billing row'],
+    [instructions, /scripts\/measure-data-agent\.mjs/, 'instructions: the measuring script'],
+    [instructions, /understates the real one[\s\S]*point to the measuring script/, 'instructions: the token basis'],
+    [instructions, /comes back as "unchanged"[\s\S]*not an error/, 'instructions: a patch that changes nothing'],
+    [forecast, /decision: "unchanged"[\s\S]*not an error/, 'forecast Skill: a patch that changes nothing'],
+    [forecast, /Billed CU-seconds divided by the operations, or by the rows, is therefore not the cost of a question/, 'forecast Skill: no cost per billing row'],
+    [forecast, /token basis[\s\S]*understates the billed cost[\s\S]*about a tenth/, 'forecast Skill: the token basis'],
+    [forecast, /There is no starting cost for the data agent either/, 'forecast Skill: no starting cost'],
+    [insights, /\*\*Which statistic is which\.\*\*[\s\S]*busy-day curve[\s\S]*Say "mismatch" or "inconsistent" only when the same statistic/, 'load Skill: statistics'],
+    [complexity, /`not-allowed`[\s\S]*`not-configured`[\s\S]*never suggest a way around the refusal/, 'model Skill: the two refusals of the allow-list'],
+  ];
+  assert.deepEqual(required.filter(([text, pattern]) => !pattern.test(text)).map(([, , what]) => what), []);
+});
+
+test('the paragraph of the load Skill that the lead completes once the engine fields are final is marked, names the placeholders, and holds only what the result says', () => {
+  const insights = read('agent/skills/fabric-capacity-insights/SKILL.md');
+  assert.equal(insights.match(/PLACEHOLDER R4a/g)?.length, 1, 'one marked placeholder');
+  assert.match(insights, /\*\*Spikes left out\*\* \(`spikeShare` and `baselineKind`, placeholder field names\): when the result says that the spikes left out hold a material share/);
+});
