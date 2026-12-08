@@ -74,7 +74,7 @@ export function ScenarioPatchCard({
       </div>
       <h3 className="font-heading text-400 leading-400 font-semibold text-foreground">{card.title}</h3>
       <p className="text-300 leading-400 text-muted-foreground">{card.rationale}</p>
-      {card.changes.length > 0 ? (
+      {card.changes.length > 0 && card.status !== 'unchanged' ? (
         <ul data-explains="" aria-label="What changes" className="flex flex-col gap-100 rounded-lg bg-muted/60 p-300 text-300 leading-300">
           {card.changes.map((change) => (
             <li key={change} className="flex gap-200">

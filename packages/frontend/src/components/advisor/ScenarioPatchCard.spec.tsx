@@ -84,6 +84,12 @@ describe('ScenarioPatchCard', () => {
       expect(screen.queryByRole('button', { name: /^(Apply|Skip)$/ })).toBeNull();
     });
 
+    it('drops the lines it showed while it waited when the plan got them meanwhile: "200 → 500" would contradict "no change needed"', () => {
+      render(<ScenarioPatchCard card={card({ status: 'unchanged' })} onDecide={() => undefined} />);
+      expect(screen.queryByRole('list', { name: 'What changes' })).toBeNull();
+      expect(screen.getByText('No change needed')).toBeInTheDocument();
+    });
+
     it('does not take the keyboard: nothing waits for a decision', () => {
       render(<ScenarioPatchCard card={none} onDecide={() => undefined} />);
       expect(screen.getByRole('region', { name: /Proposed change/ })).not.toHaveFocus();

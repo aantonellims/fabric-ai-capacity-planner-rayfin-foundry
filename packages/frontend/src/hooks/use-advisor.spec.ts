@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { forgetEventsConnection } from '@/hooks/use-events-connection';
 import { defaultScenario, starterProfile } from '@/lib/planner/scenario';
-import { daxMean } from '@/lib/planner/dax-cost';
+import { daxFromMean, daxMean } from '@/lib/planner/dax-cost';
 import { withModelWorkloads } from '@/lib/flow/workloads';
 import { getEventsConnection } from '@/lib/flow/events-connection';
 import { fetchEventsConnection } from '@/lib/flow/events-source';
@@ -799,6 +799,23 @@ describe('useAdvisor', () => {
           });
           expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
           expect(t.applied).toHaveLength(1);
+        });
+
+        it('records the measurement as the evidence when the plan holds the average only to the precision it shows, a hair apart', async () => {
+          const base = defaultScenario();
+          const hairApart = { ...base, profiles: base.profiles.map((p) => (p.kind === 'parametric' ? { ...p, ...daxFromMean(4.004) } : p)) };
+          const t = setupRun({}, hairApart);
+          const costs = await readyCosts(t);
+          expect(t.advisor().holdsProbeCosts(costs)).toBe(false);
+
+          let outcome: ReturnType<AdvisorApi['applyProbeCosts']> | null = null;
+          act(() => {
+            outcome = t.advisor().applyProbeCosts(costs);
+          });
+          expect(outcome).toEqual({ ok: true, message: 'The plan already uses this cost.' });
+          expect(t.applied).toEqual([]);
+          t.syncScenario();
+          expect(t.advisor().evidenceLevel).toBe('L2');
         });
       });
     });
