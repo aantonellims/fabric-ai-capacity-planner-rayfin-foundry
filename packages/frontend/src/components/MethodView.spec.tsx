@@ -52,6 +52,13 @@ describe('the Method tab', () => {
     expect(surge).toHaveAttribute('href', 'https://learn.microsoft.com/fabric/enterprise/surge-protection');
   });
 
+  it('says that a question can leave several AI Query rows, so that the average per request of the capacity’s agents may understate it', () => {
+    render(<MethodView />);
+    const reading = section('Reading the cost from the capacity’s history');
+    expect(reading).toHaveTextContent(/one question left 2 to 4 AI Query rows/);
+    expect(reading).toHaveTextContent(/not confirmed against FUAM/);
+  });
+
   it('says in its limits that surge protection can reject background operations before the 24-hour stage', () => {
     render(<MethodView />);
     const limits = section('What it does not model');
