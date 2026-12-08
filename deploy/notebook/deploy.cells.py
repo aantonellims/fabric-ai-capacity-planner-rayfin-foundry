@@ -19,14 +19,14 @@
 #
 # Every step can be run again, so run the notebook again to update. The full guide is `docs/deploy-from-notebook.md` in the repository.
 #
-# **Status.** This notebook was run in a Fabric workspace on 23 November 2026, in one tenant, and its Python and the scripts it starts are tested without a cloud: see "What was tested" in
+# **Status.** This notebook (version 1.0.0) was run in a Fabric workspace on 8 December 2026, in one tenant, after its first runs of 23 November 2026, and its Python and the scripts it starts are tested without a cloud: see "What was tested" in
 # the guide for what ran and what was not tried. Start with `mode = "check"`, which creates nothing.
 #
 # **Deploy in 5 steps**
 #
 # 1. **Check what you need** (the list is below, and in the README). This notebook uses the Python runtime (not Spark) and needs no lakehouse.
-# 2. **Get the project.** A public repository needs nothing: the notebook downloads it. For a private one, choose **Code, Download ZIP** on GitHub, open
-#    **Resources** in this notebook (the left pane), choose **Built-in** and upload the zip there.
+# 2. **Get the project.** You are given the release zip (`ai-capacity-planner-v1.0.0.zip`): open **Resources** in this notebook (the left pane), choose **Built-in** and upload the zip there,
+#    without unzipping it. (A copy of the repository that is public needs nothing: the notebook downloads it at `ref`.)
 # 3. **Set the parameters** in the next cell: `subscription_id`, `fuam_workspace` (the name of the workspace that holds FUAM: the deployment does not look for it by itself), the models the app may read
 #    (`allowed_model_ids`, the ids of the semantic models, or `allow_all_models = True`: see "Which models the app may read" below) and, for a private
 #    repository, `source_zip = "builtin/<the name of the zip>"`. Leave `mode = "check"` the first time: it also tells where your account can read FUAM's core model.

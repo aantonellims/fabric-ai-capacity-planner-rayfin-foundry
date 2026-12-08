@@ -125,9 +125,9 @@ test('the README, the guides and the notebook say the same defaults as the scrip
 test('the documentation does not promise more than has been done: what ran end to end is dated and limited to one tenant, what did not is listed, and nothing is called fully tested', () => {
   const readme = read('README.md');
   const notebook = read('docs/deploy-from-notebook.md');
-  assert.match(readme, /run end to end on 23 November 2026, in one tenant/);
+  assert.match(readme, /run end to end on 23 November 2026 and again, for version 1\.0\.0, on 8 December 2026, in one tenant/);
   assert.match(readme, /what was not tried\]\(docs\/deploy-from-notebook\.md#what-was-tested\)/);
-  assert.match(notebook, /^> \*\*Status\.\*\* The notebook was run in a Fabric workspace on 23 November 2026, in one tenant/m);
+  assert.match(notebook, /^> \*\*Status\.\*\* The notebook of version 1\.0\.0 was run in a Fabric workspace on 8 December 2026, in one tenant/m);
   assert.match(notebook, /\*\*Run end to end against the tenant\*\*/);
   assert.match(notebook, /\*\*Not tried yet\*\*/);
   assert.match(notebook, /treat a first run in another tenant as a test/);
@@ -185,7 +185,7 @@ test('the guides say that the deployment installs its dependencies without insta
   assert.ok(KEYTAR_PROBLEM.includes(KEYTAR_REBUILD) && guide.includes(`\`${KEYTAR_REBUILD}\``), 'the message of the script and the guide give the same command');
   assert.match(notebook, /`npm ci --ignore-scripts`[^\n]*neither `github\.com` for `keytar`'s binary nor a compiler/);
   assert.match(notebook, /The notebook never uses `--rayfin-login`/);
-  assert.match(notebook, /\*\*Not tried yet\*\*[\s\S]*The install without install scripts/, 'and the list of what was not tried says that a whole deployment on such an install was not run');
+  assert.match(notebook, /the check of the app itself is a warning, because `npm ci --ignore-scripts` does not build `keytar`/, 'the deployments of 1.0.0 ran on such an install, and the guide says what it costs');
   const lockfile = JSON.parse(read('package-lock.json')).packages;
   const withScripts = Object.entries(lockfile).filter(([, entry]) => entry.hasInstallScript).map(([key]) => key.replace(/^.*node_modules\//, ''));
   for (const name of ['keytar', 'esbuild', '@swc/core', 'protobufjs', '@azure/msal-node-extensions']) assert.ok(withScripts.includes(name), `${name} has an install script in package-lock.json, which is why it is named`);
