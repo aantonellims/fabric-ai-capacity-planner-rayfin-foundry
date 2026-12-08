@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { arm, azureToken, exec, fabric, GUID, isMain, log, root, sameTenant, tenantLogin, tenantSelect } from './lib/cli.mjs';
-import { acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-events.mjs';
+import { KUSTO_RESOURCE, acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-events.mjs';
 import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
@@ -338,6 +338,19 @@ export async function runPreflight(options, deps = {}) {
       }
       return check('entra-apps', 'Entra app registrations', 'warn', 'can read app registrations; whether this account may create one could not be told (the policy of the tenant is not readable with this sign-in): step 2 finds out when it creates the app registration, and stops there if the account may not',
         'It needs "Users can register applications" to be on (Microsoft Entra, User settings) or the Application Developer role, which a tenant administrator gives; or leave --capacity-events-uri out.');
+    });
+    // The KQL database is asked with a token for its own service, which some sign-ins cannot give (the one of Azure Cloud Shell: "not a supported MSI token audience"). The deployment would
+    // find out at its last step, after the Foundry project, the workspace, the app and the app registration were made: it is found here, before anything is created.
+    await attempt('kusto-token', 'KQL database sign-in', async () => {
+      try {
+        (deps.token ?? azureToken)(KUSTO_RESOURCE);
+      } catch (error) {
+        const lines = String(error?.message ?? error).replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
+        const reason = lines.find((line) => /^ERROR/i.test(line)) ?? lines[0] ?? 'no reason given';
+        return check('kusto-token', 'KQL database sign-in', 'fail', `the Azure CLI cannot give this sign-in a token for the KQL database of the accelerator (${reason.slice(0, 200)})`,
+          'Azure Cloud Shell signs the Azure CLI in with a token service that issues tokens for some services only, and the KQL databases are not among them. Either leave --capacity-events-uri out (the app then reads FUAM only, and what its test queries cost cannot be read back), run the deployment from another terminal, or, in Cloud Shell, sign the Azure CLI in again as the Azure message says (az logout, then az login --use-device-code) and run this check again.');
+      }
+      return check('kusto-token', 'KQL database sign-in', 'ok', 'the Azure CLI gives this sign-in a token for the KQL database of the accelerator');
     });
   }
 

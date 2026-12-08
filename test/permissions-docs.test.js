@@ -85,7 +85,9 @@ test('the section on device codes gives the three ways out, says what the notebo
   const text = section('### When device-code sign-in is blocked');
   assert.match(text, /\*\*From a terminal on a computer where a browser can be opened\*\*, `az login` signs in with that browser/);
   assert.match(text, /\*\*From Azure Cloud Shell \(Bash\)\*\*, which is already signed in with your account/);
-  assert.match(text, /This route has not been tried/);
+  assert.match(text, /\*\*Tested\*\* on 8 December 2026 \(Cloud Shell in Bash, an ephemeral session/);
+  assert.match(text, /The Capacity Events accelerator cannot be connected from Cloud Shell\*\*: its Azure CLI is signed in through a token service that does not issue tokens for the KQL databases/);
+  assert.match(text, /An ephemeral session loses its files when it ends/);
   assert.match(text, /`sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id`/);
   assert.match(text, /It supports a client secret only: not a certificate, not a federated credential\. \*\*This notebook path was not tested\*\*: /);
   assert.match(text, /two tenant settings for service principals/);

@@ -449,6 +449,31 @@ test('the right to create the app registration of the accelerator reader is read
   assert.equal(statusOf(noList)['entra-apps'], 'fail');
 });
 
+test('a sign-in that cannot give a token for the KQL database, such as the one of Azure Cloud Shell, stops a run that connects the accelerator before anything is created, and says what to do', async () => {
+  const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
+  const table = [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()];
+  const cloudShell = (resource) => {
+    if (/kusto/.test(resource)) throw new Error('az account get-access-token --resource https://kusto.kusto.windows.net failed (exit 1).\nERROR: Audience https://kusto.kusto.windows.net is not a supported MSI token audience.\nRun the command below to authenticate interactively.');
+    return 'a-token';
+  };
+  const refused = await preflight(uri, { table, token: cloudShell });
+  const check = refused.checks.find((entry) => entry.id === 'kusto-token');
+  assert.equal(check.status, 'fail');
+  assert.equal(refused.ok, false, 'nothing is created when the reader of the accelerator cannot be connected at the end');
+  assert.equal(check.detail, 'the Azure CLI cannot give this sign-in a token for the KQL database of the accelerator (ERROR: Audience https://kusto.kusto.windows.net is not a supported MSI token audience.)');
+  assert.match(check.fix, /Azure Cloud Shell/);
+  assert.match(check.fix, /az logout/);
+  assert.match(check.fix, /az login --use-device-code/);
+  assert.match(check.fix, /leave --capacity-events-uri out/);
+  const given = await preflight(uri, { table, token: () => 'a-token' });
+  assert.equal(statusOf(given)['kusto-token'], 'ok');
+  assert.equal(given.ok, true);
+  assert.equal(statusOf(await preflight([]))['kusto-token'], undefined, 'nothing is asked without the accelerator');
+  const asked = [];
+  await preflight(uri, { table, token: (resource) => { asked.push(resource); return 'a-token'; } });
+  assert.ok(asked.includes('https://kusto.kusto.windows.net'), 'the token of the KQL service is the one asked for');
+});
+
 test('FUAM named by its ids is checked as it is named, and the Capacity Events reader needs the right to read app registrations', async () => {
   const request = async (method, route) => {
     if (route.startsWith('/capacities')) return { status: 200, json: { value: [capacity(CAP, 'Cap One')] } };
