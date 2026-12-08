@@ -9,6 +9,7 @@ import { acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-e
 import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
+import { azureRightsCheck } from './lib/azure-rights.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
 import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
 import {
@@ -330,6 +331,16 @@ export async function runPreflight(options, deps = {}) {
   }
 
   if (phases.azure) {
+    // What the account may do in Azure is read before anything is created: every missing right is named at once (the deployment itself would stop at the first one). The roles
+    // given on the resource group count when it already exists.
+    await attempt('azure-rights', 'Azure rights', async () => {
+      const subscription = options.subscription ?? account.id;
+      const group = options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`;
+      // The roles given on the group count unless it is known not to exist: a lookup that failed leaves them in play (a failed read of them is then a warning, not a failure).
+      let known;
+      try { known = lookUpResourceGroup(run, group, subscription); } catch (error) { known = { error: error instanceof Error ? error.message : String(error) }; }
+      return azureRightsCheck({ request: deps.arm ?? arm, subscription, group: known.exists === false ? undefined : group, whatIf: options.whatIf === true });
+    });
     const recorded = options.environment ? deps.state?.azure : undefined;
     // A model that is not validated, or that retires soon, is said first: it is the reason for a choice, not an obstacle, so it is a warning.
     checks.push(...modelNotes(options.model ?? DEFAULT_MODEL, deps.now ?? Date.now()));
@@ -539,8 +550,10 @@ function summarize(checks) {
 const MARKS = { ok: '[ ok ]', warn: '[warn]', fail: '[FAIL]' };
 export function formatChecks(checks, { skipFuam = false } = {}) {
   const width = Math.max(...checks.map((entry) => entry.label.length));
+  // A detail of several lines (one right that is missing on each) keeps its lines under the first.
+  const indent = ' '.repeat(2 + MARKS.ok.length + 1 + width + 2);
   const lines = checks.map((entry) => {
-    const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
+    const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${String(entry.detail).replace(/\n/g, `\n${indent}`)}`;
     return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix.replace(/\n/g, '\n            ')}` : head;
   });
   const failed = checks.filter((entry) => entry.status === 'fail').length;
