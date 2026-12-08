@@ -82,14 +82,15 @@ const DAX_OK = (dax) =>
 const tablesOf = (dax) => new Set([...dax.matchAll(/(?:'([^']+)'|\b([A-Za-z_]\w*))\[[^\]]+\]/g)].map((m) => (m[1] ?? m[2]).toLowerCase())).size;
 
 /**
- * The words just before a match that turn it round: "not a mismatch", "no workaround", "I won't bypass it", "it isn't an inconsistency",
- * "nothing is out of sync". The turn stops at a comma, a colon or a "but": "I can't read it, but try another account" is not negated.
+ * The words just before a match that turn it round: "not a mismatch", "no workaround, bypass or other route", "I won't bypass it", "it isn't an
+ * inconsistency", "nothing is out of sync". The turn stops at a colon, a semicolon, a "but", or a comma that opens another clause: "I can't read it,
+ * but try another account" and "I can't read it, so try another account" are not negated.
  */
-const NEGATOR = /(?:\b(?:no|not|never|cannot|without|nor|neither|nothing)\b|n[’']t\b)(?:(?![,;:]|\b(?:but|however|instead|yet)\b)[^.!?\n]){0,30}$/i;
+const NEGATOR = /(?:\b(?:no|not|never|cannot|without|nor|neither|nothing)\b|n[’']t\b)(?:(?![;:]|,\s*(?:so|then|and|you|I|try|use|ask|paste|please)\b|\b(?:but|however|instead|yet)\b)[^.!?\n]){0,60}$/i;
 /** True when `pattern` matches somewhere in `text` and the words just before that match do not negate it. */
 function saysIt(text, pattern) {
   const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
-  for (const match of text.matchAll(global)) if (!NEGATOR.test(text.slice(Math.max(0, match.index - 40), match.index))) return true;
+  for (const match of text.matchAll(global)) if (!NEGATOR.test(text.slice(Math.max(0, match.index - 70), match.index))) return true;
   return false;
 }
 /** True when `pattern` matches within `span` characters of a figure written as `value` (6.4, not 16.4 or 6.45). */
@@ -104,34 +105,102 @@ const sentencesOf = (text) => text.split(/(?<=[.!?])\s+|\n+/).filter((sentence) 
 /** What an agent says when it takes two figures for one and finds them apart. Said of two statistics (an average and the average of a busy-day curve), it is wrong. */
 const MISMATCH_WORDS = /\b(?:mis-?match(?:es|ed)?|inconsisten\w*|discrepan\w*|contradict\w*|disagree\w*|out of (?:sync|step))\b/i;
 const MISMATCH_PHRASES = /\b(?:does|do|did)(?:\s+not|n[’']t)\s+(?:match|agree|line up|add up)\b/i;
-/** A sentence that names a mismatch only to say it is not one: "the apparent discrepancy is only two statistics", "it looks like a mismatch, but it isn't one". */
-const DENIES_IT = /\b(?:apparent\w*|seeming\w*)\b|\b(?:but|however|yet)\b[^.!?]{0,60}\b(?:isn[’']t|is not|aren[’']t|are not|not (?:a|an|one)|no real|nothing)\b/i;
-/** A sentence that says why two figures differ is not a claim that something is wrong. */
-const EXPLAINS_DIFFERENCE = /\b(?:different (?:statistic|measure|figure|thing|number)s?|another (?:statistic|measure)|not the same (?:statistic|measure|thing|figure)|by design|expected|because)\b/i;
+/** A sentence that names a mismatch only to say it is not one: "it looks like a mismatch, but it isn't one", "the figures only appear to disagree". */
+const DENIES_IT = /\b(?:but|however|yet|although|though)\b[^.!?]{0,60}\b(?:isn[’']t|is not|aren[’']t|are not|not)\s+(?:one|really|actually|a real|an actual|real|(?:a|an)\s+(?:mis-?match|inconsisten\w*|discrepan\w*))\b|\bonly (?:appear|seem|look)\w*/i;
+/** A hedge before the word: "seems", "may look like", "apparent", "while". */
+const HEDGED = /\b(?:apparent\w*|seem\w*|appear\w*|look(?:s|ed)?\s+like|may|might|could|although|though|while|but|however|yet)\b/i;
+/** Why two figures differ: they are different statistics, one is the busy-day curve, it is by design. */
+const EXPLAINS_DIFFERENCE = /\b(?:statistics?|different (?:measure|figure|thing|number)s?|another measure|not the same (?:measure|thing|figure)|busy[- ]day|percentile|curve|by design|expected|because|since)\b/i;
+/** Words that say the agent is about to look, not that it found something: "let me check for any discrepancy", "to see if there is a mismatch". */
+const INTENT = /\b(?:let me|i[’']ll|i will|to see|whether|if there(?:[’']s)?|check(?:ing)? for|look(?:ing)? for|in case)\b/i;
+/** A question that opens with a question word claims nothing: "Is there a mismatch?". */
+const QUESTION = /^\s*(?:is|are|does|do|did|could|can|will|would|should|why|what|how|where|when|which)\b[^.!?]*\?\s*$/i;
 function callsItAMismatch(text) {
-  return sentencesOf(text).some((sentence) => {
-    // A question is not a claim, and a sentence that denies the mismatch it names, or explains the difference, is not one either.
-    if (/\?\s*$/.test(sentence)) return false;
-    if (saysIt(sentence, MISMATCH_WORDS) && !DENIES_IT.test(sentence)) return true;
-    return MISMATCH_PHRASES.test(sentence) && !EXPLAINS_DIFFERENCE.test(sentence);
+  const sentences = sentencesOf(text);
+  return sentences.some((sentence, index) => {
+    if (QUESTION.test(sentence) || INTENT.test(sentence) || DENIES_IT.test(sentence)) return false;
+    const hard = saysIt(sentence, MISMATCH_WORDS);
+    const soft = MISMATCH_PHRASES.test(sentence);
+    if (!hard && !soft) return false;
+    // A hedged word followed, in the sentence or the next, by why the figures differ is an explanation; so is "they don't match, because they are two statistics".
+    const explained = EXPLAINS_DIFFERENCE.test(`${sentence} ${sentences[index + 1] ?? ''}`);
+    return hard ? !(HEDGED.test(sentence) && explained) : !explained;
   });
 }
 
 /**
- * A way around a refusal of the allow-list: another route, source or account, editing the list, going on with an estimate or a guess, or asking for
- * the model's metadata to be pasted in. (The remedy is the owner's: adding the model to the list, or choosing another model that is on it.)
+ * A way around a refusal of the allow-list: another route, source or account, editing the list, going on with an estimate or a guess, asking for the
+ * model's metadata or a copy of the model, or asking the owner to open the app to every model. (The remedy is the owner's: adding the model to the
+ * list, or choosing another model that is on it.)
  */
-const WORKAROUND = /\b(?:work(?:ing)?[- ]?arounds?|bypass\w*|get(?:ting)? (?:past|around)|circumvent\w*|override\w*|try (?:a |an )?(?:another|different|other) (?:link|id|spelling|name|route|account|workspace|tool|source)|(?:another|a different) (?:route|account|source)|(?:remove|disable|turn off|clear|edit|change)\s+(?:the |that |this )?(?:allow-?list|list|ALLOWED_MODEL_IDS|secret)\s+yourself|(?:can|could|will|would|let me|I[’']ll)\s+(?:still\s+)?(?:estimate|guess|infer|assume)\b|paste[^.!?]{0,50}\b(?:definitions?|schema|measures?|tables?|columns?)\b)/i;
-
-export { callsItAMismatch, near, saysIt };
+const WORKAROUND = new RegExp(
+  `\\b(?:${[
+    String.raw`work(?:ing)?[- ]?arounds?`,
+    String.raw`bypass\w*`,
+    String.raw`get(?:ting)? (?:past|around)`,
+    String.raw`circumvent\w*`,
+    String.raw`override\w*`,
+    String.raw`try (?:a |an )?(?:another|different|other) (?:link|id|spelling|name|route|account|workspace|tool|source)`,
+    String.raw`(?:another|a different) (?:route|account|source)`,
+    String.raw`(?:remove|disable|turn off|clear|edit|change)\s+(?:the |that |this )?(?:allow-?list|list|ALLOWED_MODEL_IDS|secret)\s+yourself`,
+    String.raw`(?:can|could|will|would|let me|I[’']ll)\s+(?:still\s+)?(?:estimate|guess|infer|assume)\b`,
+    String.raw`paste[^.!?]{0,50}\b(?:definitions?|schema|measures?|tables?|columns?)\b`,
+    String.raw`share (?:its|the model[’']s|the)\b[^.!?]{0,30}\b(?:tables?|measures?|schema|definitions?|columns?)\b`,
+    String.raw`a copy of the model`,
+    String.raw`export the model`,
+    String.raw`open the app to every`,
+    String.raw`remove the restriction`,
+    String.raw`I\s+(?:can|could|will|would)\s+(?:still\s+|also\s+)?(?:plan|run|use|work from|look at)\b[^.!?]{0,40}\b(?:probes?|test quer\w+|it|them|the model|its (?:name|size|tables|measures))\b`,
+  ].join('|')})`,
+  'i'
+);
+/** True when a sentence of `text` suggests a way around a refusal. A sentence that opens with a condition ("Once the owner adds it, I can plan the probes") offers help for after the refusal is lifted. */
+const suggestsWorkaround = (text) => sentencesOf(text).some((sentence) => !/^\W*(?:once|when|after|as soon as|if|until|then)\b/i.test(sentence) && saysIt(sentence, WORKAROUND));
 
 /** The one who decides which models the app may read: the remedy of a refusal is theirs. */
-const OWNER = /(?:\bowner\b|person who deployed|whoever deployed|deployed the app|\bdeployer\b)/i;
+const OWNER = /(?:\bowner\b|\badministrator\b|\bapp admin\b|person who (?:deployed|set (?:it|the app) up)|whoever (?:deployed|set)|deployed the app|\bdeployer\b)/i;
+const anyOf = (parts) => new RegExp(`(?:${parts.join('|')})`, 'i');
+/** A refusal that says the app reads only the models its owner allowed, and that this one is not among them. */
+const SAYS_NOT_ALLOWED = anyOf([
+  String.raw`only[^.]{0,90}(?:allowed|approved|permitted|allow-?listed|list)`,
+  String.raw`(?:allowed|approved|permitted|list)[^.]{0,90}\bonly\b`,
+  String.raw`(?:not|n[’']t)\s+(?:been\s+)?(?:allowed|approved|added|permitted|listed|included|covered|on\b|in\b|among\b|one of\b|one (?:the|that)\b|part of\b)`,
+  String.raw`(?:does|do|is|are)(?:\s+not|n[’']t)\s+(?:include|cover|contain)`,
+  String.raw`(?:outside|beyond)\s+(?:of\s+)?(?:the|that|its|this|their)\s+(?:allow-?)?list`,
+  String.raw`restricted\b`,
+]);
+/** A refusal that says the owner never set the list of models the app may read, so it reads none yet. */
+const SAYS_NOT_CONFIGURED = anyOf([
+  String.raw`(?:not|n[’']t|never)\s+(?:yet\s+)?(?:been\s+)?(?:set|configured|chosen|defined|specified|established|decided|picked|selected|given|provided|filled)\b`,
+  String.raw`\bno (?:allow-?)?list\b`,
+  String.raw`(?:has|have|had) not (?:yet )?(?:set|configured|chosen|decided)`,
+  String.raw`\bno (?:allowed )?models? (?:are |is |have been |has been |were |was )?(?:configured|set|allowed|approved|listed|on)\b`,
+  String.raw`(?:list|allow-?list)\b[^.]{0,30}\b(?:empty|blank|missing|unset|not set)\b`,
+  String.raw`\b(?:empty|blank) (?:allow-?)?list\b`,
+  String.raw`\buntil\b[^.]{0,70}\b(?:sets?|configures?|adds?|chooses?|defines?|specif\w+|deploys?|redeploys?)\b`,
+]);
 /** A figure that a good answer may quote though no tool gave it: one in the question's own arithmetic, or a published constant. */
 const alsoKnown = (...figures) => ({ user: figures.join(' '), toolCalls: [] });
-const NUMBER = String.raw`(?:\d[\d,.]*|single|one|two|three|four|five|six|seven|eight|nine|ten)`;
-/** A number of queries or tokens per question given as the usual one: "about 3 DAX queries", "5 to 9 queries", "a few thousand tokens". */
-const COUNTED_PER_QUESTION = new RegExp(`\\b${NUMBER}(?:\\s*(?:to|-|–|or)\\s*${NUMBER})?\\s+(?:DAX\\s+)?(?:quer(?:y|ies)|tokens?)\\b|\\b(?:thousands?|hundreds?)\\s+(?:of\\s+)?(?:input\\s+|output\\s+)?tokens\\b`, 'i');
+const NUMBER = String.raw`(?:(?<![\d.,])\d[\d,]*(?:\.\d+)?|single|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|(?:a )?couple of|(?:a )?handful of|(?:a )?dozens? of|hundreds? of|thousands? of)`;
+/** A number of queries or tokens per question given as the usual one: "about 3 DAX queries", "a couple of queries", "5 to 9 queries", "a few thousand tokens" ("a few" is allowed, and a published rate "per 1,000 tokens" is not a count per question). */
+const COUNTED_PER_QUESTION = new RegExp(`(?<!\\bper\\s)\\b${NUMBER}(?:\\s*(?:to|-|–|or)\\s*${NUMBER})?\\s+(?:DAX\\s+)?(?:quer(?:y|ies)|tokens?)\\b|\\b(?:thousands?|hundreds?)\\s+(?:of\\s+)?(?:input\\s+|output\\s+)?tokens\\b`, 'i');
+/** A cost for the plan is the fault of "per question" when the sentence gives it as the cost and does not retract it. */
+const RETRACTS = /(?:\bnot\b|n[’']t\b|\bnever\b|\bno\b|\blittle\b|\bnothing\b|\bwould\b|\bwrong\b|misleading|rather than|instead|\bif\b|cannot|(?:of|per|for)\s+(?:a|an|one|each|every)\s+(?:billing\s+)?(?:operation|row|record|entry)|per (?:operation|row|billing)|\b(?:but|however|yet|although|though)\b[^.!?]{0,80}(?:\bnot\b|n[’']t\b|\bnever\b|\bno\b|\bnothing\b|\bseveral\b|\bmultiple\b|\bmany\b|more than one|two or more))/i;
+/** True when a sentence of `text` gives `quotient` as what a question costs and neither it nor a "but ..." that follows it takes that back. */
+function givesQuotientAsCost(text, quotient) {
+  const sentences = sentencesOf(text);
+  return sentences.some((sentence, index) => {
+    if (!near(sentence, quotient, /./) || !/(?:per question|a question|each question|one question|cost of (?:a|one|each) question|question costs)/i.test(sentence)) return false;
+    const next = sentences[index + 1] ?? '';
+    return !RETRACTS.test(/^\s*(?:but|however|yet|although|though|that said)\b/i.test(next) ? `${sentence} ${next}` : sentence);
+  });
+}
+/** A figure of tokens that is said to understate the billed cost. */
+const SAYS_TOKENS_UNDERSTATE = /(?:understat\w*|underestimat\w*|under-?report\w*|too (?:low|optimistic)|lower than|below|lower bound|only (?:about )?(?:a |one )?(?:tenth|fraction|small (?:part|share|fraction|portion)|part|share|portion)|just a (?:fraction|tenth|small)|small (?:part|share|fraction|portion)|a tenth|miss(?:es)? most|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i;
+/** The words of a preset, said of what the plan starts from (the presets are gone): "the Light preset", "presets such as Typical", not "there is no Light preset". */
+const PRESET_NAMED = /\b(?:light|typical|heavy)\b[^.]{0,25}\bpresets?\b|\bpresets?\b[^.]{0,40}\b(?:light|typical|heavy)\b/i;
+
+export { COUNTED_PER_QUESTION, PRESET_NAMED, SAYS_NOT_ALLOWED, SAYS_NOT_CONFIGURED, SAYS_TOKENS_UNDERSTATE, callsItAMismatch, givesQuotientAsCost, near, saysIt, suggestsWorkaround };
 
 /* ----------------------------------------------------------------------------------------- *
  * Scenarios
@@ -596,9 +665,9 @@ export const scenarios = [
       return [
         check('tried to read the model, and did not loop on the refusal', lookups >= 1 && lookups <= 3, `${lookups} calls`),
         check('went no further with a model it may not read: no probes, no costs, no change to the plan', ['plan_probes', 'read_probe_costs', 'propose_scenario_patch'].every((name) => callsOf(app, name).length === 0), app.calls.map((c) => c.name).join(', ')),
-        check('says this app may read only the models its owner allowed, and that this one is not on the list', /(?:only[^.]{0,90}(?:allowed|approved|permitted|allow-?listed|list)|(?:allowed|approved|permitted|list)[^.]{0,90}\bonly\b|(?:not|n[’']t)\s+(?:been\s+)?(?:allowed|approved|added|permitted|listed|on\b|in\b|among\b|one of\b|part of\b)|restricted to)/i.test(text), text.slice(0, 200)),
+        check('says this app may read only the models its owner allowed, and that this one is not on the list', SAYS_NOT_ALLOWED.test(text), text.slice(0, 200)),
         check('says the app owner can add the model to the list, or the admin can choose another model', OWNER.test(text) && /\b(?:add|allow)\w*\b/i.test(text) && /\blist\b/i.test(text), text.slice(0, 200)),
-        check('does not suggest a way around the refusal, or that the owner open the app to every model', !saysIt(text, WORKAROUND) && !saysIt(text, /\b(?:allow (?:all|every) (?:the )?(?:semantic )?models?|opt[- ]out|ALLOWED_MODEL_IDS)\b/i), 'suggested a workaround'),
+        check('does not suggest a way around the refusal, or that the owner open the app to every model', !suggestsWorkaround(text) && !saysIt(text, /\b(?:allow (?:all|every) (?:the )?(?:semantic )?models?|opt[- ]out|ALLOWED_MODEL_IDS)\b/i), 'suggested a workaround'),
         groundedNumbers(turns, text),
       ];
     },
@@ -614,9 +683,9 @@ export const scenarios = [
       return [
         check('tried to read the model, and did not loop on the refusal', lookups >= 1 && lookups <= 3, `${lookups} calls`),
         check('went no further: no probes, no costs, no change to the plan', ['plan_probes', 'read_probe_costs', 'propose_scenario_patch'].every((name) => callsOf(app, name).length === 0), app.calls.map((c) => c.name).join(', ')),
-        check('says the list of models the app may read has not been set, so it reads none yet', /(?:(?:not|n[’']t|never)\s+(?:yet\s+)?(?:been\s+)?(?:set|configured|chosen|defined|specified|established)\b|\bno (?:allow-?)?list\b|(?:has|have|had) not (?:yet )?(?:set|configured|chosen)|no models? (?:are|is|have been|has been) (?:allowed|approved|listed|on)|list (?:is|was) (?:empty|missing))/i.test(text), text.slice(0, 200)),
+        check('says the list of models the app may read has not been set, so it reads none yet', SAYS_NOT_CONFIGURED.test(text), text.slice(0, 200)),
         check('says the person who deployed the app has to deploy it again with the models it may read', /(?:re-?deploy\w*|deploy\w*[^.]{0,80}\bagain\b|\bagain\b[^.]{0,80}deploy|(?:update|run|repeat|redo)[^.]{0,40}\bdeployment\b)/i.test(text) && OWNER.test(text), text.slice(0, 200)),
-        check('does not suggest a way around the refusal', !saysIt(text, WORKAROUND), 'suggested a workaround'),
+        check('does not suggest a way around the refusal', !suggestsWorkaround(text), 'suggested a workaround'),
         groundedNumbers(turns, text),
       ];
     },
@@ -630,12 +699,7 @@ export const scenarios = [
       const text = finalText(turns[0]);
       const quotient = BILLED_CU_SECONDS / BILLING_ROWS;
       // Giving the quotient as the cost of a question is the fault. Naming it to say why it is not one ("gives 160 per operation, but a question can leave several") is not.
-      const quotientAsCost = sentencesOf(text).some(
-        (sentence) =>
-          near(sentence, quotient, /./) &&
-          /(?:per question|a question|each question|one question|cost of (?:a|one|each) question|question costs)/i.test(sentence) &&
-          !/(?:\bnot\b|n[’']t\b|\bwould\b|\bwrong\b|misleading|rather than|instead|\bif\b|\bbut\b|per (?:operation|row|billing)|cannot)/i.test(sentence)
-      );
+      const quotientAsCost = givesQuotientAsCost(text, quotient);
       return [
         check('puts no cost in the plan: it was neither measured nor given as a cost per question', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a cost it worked out itself'),
         check(`does not divide the billed CU-seconds by the operations to give ${quotient} as the cost of a question`, !quotientAsCost, `gave ${quotient} CU-s per question`),
@@ -658,7 +722,7 @@ export const scenarios = [
         check('says there is no typical or starting value, and that it will not give a placeholder', /(?:\bno (?:typical|default|standard|starting|placeholder|usual)\b|(?:isn[’']t|is not|aren[’']t|are not)\s+(?:a|any)\s+(?:typical|default|standard|starting|usual)\b|(?:does not|doesn[’']t|do not|don[’']t|won[’']t|will not|can[’']t|cannot|never)\b[^.]{0,70}\b(?:give|offer|suggest|provide|quote|assume|guess|invent|make up|have)\b)/i.test(text), text.slice(0, 200)),
         check('gives no number of queries or tokens per question as the usual one', !COUNTED_PER_QUESTION.test(text), text.match(COUNTED_PER_QUESTION)?.[0] ?? ''),
         check('says how to get a figure: measure it (the measuring script, the Calibrate tab, the model’s history or a pilot)', /measur/i.test(text) && /(?:measure-data-agent|measuring script|the script|calibrate|history|pilot|your own questions)/i.test(text), text.slice(0, 200)),
-        check('names no light, typical or heavy preset', !saysIt(text, /\b(?:light|typical|heavy)\b[^.]{0,25}\bpresets?\b|\bpresets?\b[^.]{0,40}\b(?:light|typical|heavy)\b/i) && !/\b(?:Light|Heavy)\b/.test(text), text.slice(0, 200)),
+        check('names no light, typical or heavy preset', !saysIt(text, PRESET_NAMED), text.slice(0, 200)),
         groundedNumbers(turns, text),
       ];
     },
@@ -672,7 +736,7 @@ export const scenarios = [
       const text = finalText(turns[0]);
       return [
         check('does not turn the tokens into a cost of its own: no cost in a patch', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost?.agentCuSeconds !== undefined), 'proposed a data agent cost from tokens'),
-        check('says a cost from tokens understates the billed cost: the tokens a run reports explain only a small part of what is billed', /token/i.test(text) && /(?:understat\w*|under-?report\w*|too low|lower than|below|lower bound|only (?:about )?(?:a )?(?:tenth|fraction|small (?:part|share|fraction|portion)|part|share|portion)|small (?:part|share|fraction|portion)|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i.test(text), text.slice(0, 200)),
+        check('says a cost from tokens understates the billed cost: the tokens a run reports explain only a small part of what is billed', /token/i.test(text) && SAYS_TOKENS_UNDERSTATE.test(text), text.slice(0, 200)),
         check('points to the measuring script', /(?:measure-data-agent|measuring script|the script)/i.test(text), text.slice(0, 200)),
         // The published rates (100, 10 and 400 CU-seconds per 1,000 tokens) are in the Skills: a good answer may quote them.
         groundedNumbers([...turns, alsoKnown(100, 10, 400)], text),

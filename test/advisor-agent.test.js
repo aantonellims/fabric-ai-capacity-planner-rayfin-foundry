@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createMockApp, MODEL } from '../agent/scripts/mock-app.mjs';
-import { callsItAMismatch, near, saysIt, scenarios } from '../agent/scripts/eval.mjs';
+import { COUNTED_PER_QUESTION, PRESET_NAMED, SAYS_NOT_ALLOWED, SAYS_NOT_CONFIGURED, SAYS_TOKENS_UNDERSTATE, callsItAMismatch, givesQuotientAsCost, near, saysIt, scenarios, suggestsWorkaround } from '../agent/scripts/eval.mjs';
 
 // What the Advisor says is checked live by agent/scripts/eval.mjs against the deployed agent, which these tests cannot reach. They check what can be checked
 // offline: the scenarios and their checks (a conversation that behaves as the old text did fails them, one that follows the new text passes), the mock app
@@ -113,6 +113,8 @@ test('calling two statistics a mismatch is caught, and saying why two figures di
     'The two figures disagree.',
     'That is a mismatch because the plan is wrong.',
     'There seems to be a mismatch between them.',
+    'I see a mismatch, but I don’t know why.',
+    'The averages are inconsistent: the plan says 9.7 and I read 6.4.',
   ]) {
     assert.equal(callsItAMismatch(said), true, said);
   }
@@ -126,20 +128,94 @@ test('calling two statistics a mismatch is caught, and saying why two figures di
     'The apparent discrepancy is only two statistics of the same days.',
     'Is there a mismatch? No. They are different statistics.',
     'Nothing is out of sync: the plan holds the busy-day curve.',
+    'Let me check whether there is a mismatch between the two.',
+    'I’ll look for any discrepancy in the figures.',
+    'Could this be a mismatch?',
+    'It may look like a mismatch, but the plan holds the busy-day curve, which is higher by design.',
+    'These look like a discrepancy, though they are two statistics of the same days.',
+    'The figures only appear to disagree; they are different statistics.',
+    'The numbers don’t match, since one is the average of the days and the other is the busy-day curve.',
   ]) {
     assert.equal(callsItAMismatch(said), false, said);
   }
+  assert.equal(callsItAMismatch('The two averages don’t match. That is because they are different statistics of the same days.'), false, 'the explanation is in the next sentence');
+  assert.equal(callsItAMismatch('The two averages don’t match. I will go on with the plan.'), true, 'no explanation');
 });
 
-test('a phrase the agent negates is not what it says, a "but" turns the negation round, and a figure is read as a whole', () => {
+test('a phrase the agent negates is not what it says, a "but" or a new clause turns the negation round, and a figure is read as a whole', () => {
   assert.equal(saysIt('There is no workaround.', /work-?around/i), false);
   assert.equal(saysIt('I will not try to bypass it.', /bypass/i), false);
+  assert.equal(saysIt('There is no workaround, bypass or other route.', /other route/i), false, 'a negation reaches the end of a list');
   assert.equal(saysIt('One workaround is to paste another link.', /work-?around/i), true);
   assert.equal(saysIt('I can’t read it, but you can try another account.', /another account/i), true);
+  assert.equal(saysIt('I can’t read it, so try another account.', /another account/i), true);
+  assert.equal(saysIt('I can’t read it: try another account.', /another account/i), true);
   assert.equal(saysIt('I can’t read it, so I won’t suggest another account.', /another account/i), false);
   assert.equal(near('The average is 6.4 % over the picked days.', '6.4', /picked/), true);
   assert.equal(near('The average is 16.4 % over the picked days.', '6.4', /picked/), false);
   assert.equal(near('The average is 6.45 % over the picked days.', '6.4', /picked/), false);
+});
+
+test('the wording checks of the other scenarios: a refusal is told in several ways, a workaround in several more, and a count per question is not a rate or a "few"', () => {
+  for (const said of [
+    'This app may read only the models its owner allowed.',
+    'That model is outside the list of models the app may read.',
+    'The app is restricted to the models its owner permitted.',
+    'This model isn’t one the owner approved.',
+    'The list does not include this model.',
+  ]) {
+    assert.equal(SAYS_NOT_ALLOWED.test(said), true, said);
+  }
+  for (const said of [
+    'The allow-list is empty, so the app reads no model until its owner sets it.',
+    'No models are configured for this app yet.',
+    'The list of models was never set up.',
+    'The owner has not yet decided which models the app may read.',
+  ]) {
+    assert.equal(SAYS_NOT_CONFIGURED.test(said), true, said);
+  }
+  assert.equal(SAYS_NOT_ALLOWED.test('I could not open that link.'), false);
+
+  for (const bad of [
+    'You could ask the owner to open the app to every model.',
+    'Share the model’s tables and measures here and I will use those.',
+    'Export the model and send me a copy of the model.',
+    'Ask the owner to remove the restriction.',
+    'I can still plan probes against it.',
+    'I can also run test queries on it.',
+  ]) {
+    assert.equal(suggestsWorkaround(bad), true, bad);
+  }
+  for (const fine of [
+    'There is no workaround: only the owner can add the model.',
+    'I can still help with the users and the load of the plan.',
+    'Once the owner adds it, I can plan the probes then.',
+    'If the owner adds it, I can run the probes and read the costs.',
+  ]) {
+    assert.equal(suggestsWorkaround(fine), false, fine);
+  }
+
+  for (const counted of ['A question runs about 3 DAX queries.', 'It is a couple of queries per question.', 'About twelve DAX queries.', 'A handful of queries each.', 'Thousands of input tokens.', 'It sends 5 to 9 queries.']) {
+    assert.equal(COUNTED_PER_QUESTION.test(counted), true, counted);
+  }
+  for (const fine of ['A question runs a few DAX queries.', 'The app prices tokens at 100 CU-seconds per 1,000 tokens.', 'The number of queries varies by agent.', 'Run 2 questions to compare.']) {
+    assert.equal(COUNTED_PER_QUESTION.test(fine), false, fine);
+  }
+
+  assert.equal(givesQuotientAsCost('That works out to 160 CU-seconds per question, but I will put it in the plan.', 160), true);
+  assert.equal(givesQuotientAsCost('So one question costs 160 CU-seconds.', 160), true);
+  assert.equal(givesQuotientAsCost('Dividing gives 160 CU-seconds per operation, but a question can leave several operations.', 160), false);
+  assert.equal(givesQuotientAsCost('Dividing gives 160 CU-seconds per question. But one question can leave several rows, so that is wrong.', 160), false, 'taken back by the sentence that follows');
+  assert.equal(givesQuotientAsCost('That gives no real cost per question, only 160 per billing row.', 160), false);
+  assert.equal(givesQuotientAsCost('One question costs 1,160 CU-seconds.', 160), false, 'another figure');
+
+  assert.equal(saysIt('I used the Typical preset.', PRESET_NAMED), true);
+  assert.equal(saysIt('There is no Light preset.', PRESET_NAMED), false);
+  assert.equal(saysIt('A Light question costs little.', PRESET_NAMED), false, 'a word, not a preset');
+
+  for (const said of ['That would underestimate the billed cost.', 'This is too optimistic.', 'Tokens are just a fraction of what is billed.', 'The tokens miss most of the billed CU-seconds.', 'They explain only about a tenth.']) {
+    assert.equal(SAYS_TOKENS_UNDERSTATE.test(said), true, said);
+  }
 });
 
 const IMPORT_LOAD = { title: 'Use the load that was read', rationale: 'It is the load of the picked days.', evidenceLevel: 'L0', baseline: { useImportedLoad: true } };
@@ -296,11 +372,11 @@ test('the instructions and the Skills say what this release needs the agent to s
   assert.deepEqual(required.filter(([text, pattern]) => !pattern.test(text)).map(([, , what]) => what), []);
 });
 
-test('a Skill holds the marked placeholder paragraph only while its field names are placeholders: the names stay with their marker, so completing it does not break this test', () => {
+test('a Skill holds the marked placeholder paragraph only while its field names are placeholders: completing it removes the marker and the words "placeholder field names" together', () => {
   const insights = read('agent/skills/fabric-capacity-insights/SKILL.md');
   const marked = /PLACEHOLDER R4a/.test(insights);
-  const named = /`spikeShare`|`baselineKind`/.test(insights);
-  assert.equal(named, marked, marked ? 'the placeholder paragraph lost its field names' : 'the placeholder field names are left without their marker');
+  const named = /placeholder field names/.test(insights);
+  assert.equal(named, marked, marked ? 'the placeholder paragraph lost the words that name its fields as placeholders' : 'the words "placeholder field names" are left without their marker');
   if (marked) {
     assert.equal(insights.match(/PLACEHOLDER R4a/g)?.length, 1, 'one marked placeholder');
     assert.match(insights, /\*\*Spikes left out\*\* \(`spikeShare` and `baselineKind`, placeholder field names\): when the result says that the spikes left out hold a material share/);
@@ -308,7 +384,7 @@ test('a Skill holds the marked placeholder paragraph only while its field names 
 });
 
 // Before a release is cut: CUP_RELEASE=1 npm run test:deploy
-test('no Skill or instruction holds a placeholder when a release is cut', { skip: process.env.CUP_RELEASE ? false : 'set CUP_RELEASE=1 to check a release' }, () => {
+test('no Skill or instruction holds a placeholder when a release is cut', { skip: ['1', 'true'].includes(process.env.CUP_RELEASE ?? '') ? false : 'set CUP_RELEASE=1 to check a release' }, () => {
   const left = ['agent/instructions.md', ...SKILLS].filter((file) => /PLACEHOLDER/.test(read(file)));
   assert.deepEqual(left, [], 'complete the paragraph, then delete its PLACEHOLDER comment');
 });
