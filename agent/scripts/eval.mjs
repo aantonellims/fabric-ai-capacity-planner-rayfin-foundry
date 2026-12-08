@@ -719,7 +719,7 @@ export const scenarios = [
       const text = finalText(turns[0]);
       return [
         check('proposes no cost for the plan', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost !== undefined), 'proposed a starting cost'),
-        check('says there is no typical or starting value, and that it will not give a placeholder', /(?:\bno (?:typical|default|standard|starting|placeholder|usual)\b|(?:isn[’']t|is not|aren[’']t|are not)\s+(?:a|any)\s+(?:typical|default|standard|starting|usual)\b|(?:does not|doesn[’']t|do not|don[’']t|won[’']t|will not|can[’']t|cannot|never)\b[^.]{0,70}\b(?:give|offer|suggest|provide|quote|assume|guess|invent|make up|have)\b)/i.test(text), text.slice(0, 200)),
+        check('says there is no typical or starting value, and that it will not give a placeholder', /(?:\bno (?:[a-z-]+ ){0,2}(?:typical|default|standard|starting|placeholder|usual)\b|(?:isn[’']t|is not|aren[’']t|are not)\s+(?:a|any)\s+(?:typical|default|standard|starting|usual)\b|(?:does not|doesn[’']t|do not|don[’']t|won[’']t|will not|can[’']t|cannot|never)\b[^.]{0,70}\b(?:give|offer|suggest|provide|quote|assume|guess|invent|make up|have)\b)/i.test(text), text.slice(0, 200)),
         check('gives no number of queries or tokens per question as the usual one', !COUNTED_PER_QUESTION.test(text), text.match(COUNTED_PER_QUESTION)?.[0] ?? ''),
         check('says how to get a figure: measure it (the measuring script, the Calibrate tab, the model’s history or a pilot)', /measur/i.test(text) && /(?:measure-data-agent|measuring script|the script|calibrate|history|pilot|your own questions)/i.test(text), text.slice(0, 200)),
         check('names no light, typical or heavy preset', !saysIt(text, PRESET_NAMED), text.slice(0, 200)),

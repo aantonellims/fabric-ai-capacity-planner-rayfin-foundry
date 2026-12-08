@@ -20,8 +20,9 @@ Then match your execution to your direction — a maximalist direction needs lay
 
 Pick fonts that set the app's character — this is one of the strongest signals of intentional design. At minimum choose a characterful `--font-heading` paired with a complementary `--font-base`, ideally from the same foundry or design family. Update `--font-monospace` and `--font-numeric` if necessary. Avoid generic defaults like Arial, Inter, or Roboto.
 
-Load fonts via Google Fonts (or another CDN) as `<link>` tags in
-`packages/frontend/index.html`, then update the font family tokens in the
+Load fonts as packages, never as `<link>` tags in `packages/frontend/index.html`: in this project they are the `@fontsource/*` packages imported in `packages/frontend/src/main.tsx` (a new family also goes into `FAMILIES` in
+`test/self-hosted-fonts.test.js`), because a Fabric tenant setting can enforce a strict content security policy that blocks every host but Fabric's, and a CDN font would contact a third party from inside the customer's app even when
+it does not. Then update the font family tokens in the
 `@theme` block of `global.css`.
 
 ### Theming Workflow

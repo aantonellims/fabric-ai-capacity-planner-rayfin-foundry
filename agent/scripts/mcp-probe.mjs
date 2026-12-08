@@ -1,14 +1,11 @@
 // Calls the Fabric IQ MCP server directly (JSON-RPC over HTTP) with the az login token, to inspect tool output shapes.
 // Usage: node scripts/mcp-probe.mjs <server: fabriciq|core> <tool> '<json args>' [outfile]
-import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { azToken } from './az-token.mjs';
 
 const [server, tool, rawArgs = '{}', outFile] = process.argv.slice(2);
 const url = `https://api.fabric.microsoft.com/v1/mcp/${server}`;
-const token = execFileSync('az', ['account', 'get-access-token', '--resource', 'https://api.fabric.microsoft.com', '--query', 'accessToken', '-o', 'tsv'], {
-  encoding: 'utf8',
-  shell: process.platform === 'win32',
-}).trim();
+const token = azToken('fabric');
 
 let session;
 async function rpc(method, params, id) {

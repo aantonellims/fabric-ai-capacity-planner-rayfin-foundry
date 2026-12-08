@@ -50,7 +50,8 @@
     "@microsoft/rayfin-connectors": "2.0.0",
     "@microsoft/rayfin-functions": "2.0.0",
     "@microsoft/rayfin-guide": "2.0.0",
-    "typescript": "~5.7.2"
+    "typescript": "~5.7.2",
+    "zod": "^4.6.7"
   },
   "rayfinScriptBases": {
     "build": "npm run -w @rayfin-app/data build && npm run -w @rayfin-app/frontend build",

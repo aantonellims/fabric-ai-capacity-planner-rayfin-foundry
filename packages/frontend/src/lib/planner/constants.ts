@@ -35,16 +35,19 @@ export const REJECTION_WINDOW_TIMEPOINTS = (THROTTLE_MINUTES.interactiveRejectio
 
 /**
  * What an interactive operation has still to spread into the future, as a multiple of what it uses in the timepoint
- * now: smoothed over `n` timepoints, a steady flow has `(n - 1) / 2 x n` of the load still to come, so
- * `(n - 1) / 2` times the use of a timepoint (4.5 for the five minutes) when the first slice of an operation lands in its
- * own timepoint. Microsoft Learn gives the five minutes ("a minimum of five minutes") and the windows (the next 10 and 60
- * minutes), not where the first slice falls; if it falls in the next timepoint the figure is `(n + 1) / 2`, 5.5, which the
- * delay and rejection levels FUAM records (InteractiveDelayPercentage, InteractiveRejectionPercentage) fitted better on the
- * one capacity they were checked on. The smaller figure is kept until that is checked on more capacities (see
- * `explainInteractiveTail`). A background operation is smoothed over 24 hours, so what it uses in a timepoint repeats in
- * each of the next ones: the use of the current timepoint counts for the whole window.
+ * now. Smoothed over `n` timepoints, a steady flow has `(n + 1) / 2` times the use of a timepoint still to come when the
+ * first slice of an operation lands in the timepoint after its own, and `(n - 1) / 2` when it lands in its own (4.5 for the
+ * five minutes). Microsoft Learn gives the five minutes ("a minimum of five minutes") and the windows (the next 10 and 60
+ * minutes), not where the first slice falls, so the figure is fitted on what FUAM records for each 30-second reading:
+ * InteractiveDelayPercentage and InteractiveRejectionPercentage follow 1.00 x background + `tail / 20` x interactive (10
+ * minutes) and 1.00 x background + `tail / 120` x interactive (60 minutes) on the readings taken at least 3 hours after the
+ * last overload, where no carry-forward is left to hide the tail. On two capacities of different size (39,287 readings, the
+ * readings above 500% of the capacity left out) they gave 0.276 and 0.046 (R2 0.99 or more on each window): a tail of 5.5
+ * timepoints, `(n + 1) / 2`, against the 0.225 and 0.0375 of the other reading (see `explainInteractiveTail`). A background
+ * operation is smoothed over 24 hours, so what it uses in a timepoint repeats in each of the next ones: the use of the
+ * current timepoint counts for the whole window.
  */
-export const INTERACTIVE_TAIL_TIMEPOINTS = (INTERACTIVE_SMOOTHING_TIMEPOINTS - 1) / 2;
+export const INTERACTIVE_TAIL_TIMEPOINTS = (INTERACTIVE_SMOOTHING_TIMEPOINTS + 1) / 2;
 
 /** The share of an existing load taken to be background when the load is entered by hand and nothing says: half. */
 export const DEFAULT_BACKGROUND_SHARE_PCT = 50;
