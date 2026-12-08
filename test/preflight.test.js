@@ -463,7 +463,7 @@ test('a sign-in that cannot give a token for the KQL database, such as the one o
   assert.equal(check.detail, 'the Azure CLI cannot give this sign-in a token for the KQL database of the accelerator (ERROR: Audience https://kusto.kusto.windows.net is not a supported MSI token audience.)');
   assert.match(check.fix, /Azure Cloud Shell/);
   assert.match(check.fix, /az logout/);
-  assert.match(check.fix, /az login --use-device-code/);
+  assert.match(check.fix, /az login --scope "https:\/\/kusto\.kusto\.windows\.net\/\.default"/);
   assert.match(check.fix, /leave --capacity-events-uri out/);
   const given = await preflight(uri, { table, token: () => 'a-token' });
   assert.equal(statusOf(given)['kusto-token'], 'ok');

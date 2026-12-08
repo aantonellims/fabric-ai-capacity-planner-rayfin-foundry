@@ -348,7 +348,7 @@ export async function runPreflight(options, deps = {}) {
         const lines = String(error?.message ?? error).replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
         const reason = lines.find((line) => /^ERROR/i.test(line)) ?? lines[0] ?? 'no reason given';
         return check('kusto-token', 'KQL database sign-in', 'fail', `the Azure CLI cannot give this sign-in a token for the KQL database of the accelerator (${reason.slice(0, 200)})`,
-          'Azure Cloud Shell signs the Azure CLI in with a token service that issues tokens for some services only, and the KQL databases are not among them. Either leave --capacity-events-uri out (the app then reads FUAM only, and what its test queries cost cannot be read back), run the deployment from another terminal, or, in Cloud Shell, sign the Azure CLI in again as the Azure message says (az logout, then az login --use-device-code) and run this check again.');
+          'Azure Cloud Shell signs the Azure CLI in with a token service that issues tokens for some services only, and the KQL databases are not among them. Either leave --capacity-events-uri out (the app then reads FUAM only, and what its test queries cost cannot be read back), run the deployment from another terminal, or, in Cloud Shell, sign the Azure CLI in again as the Azure message says (az logout, then az login --scope "https://kusto.kusto.windows.net/.default"; not tried here) and run this check again.');
       }
       return check('kusto-token', 'KQL database sign-in', 'ok', 'the Azure CLI gives this sign-in a token for the KQL database of the accelerator');
     });
