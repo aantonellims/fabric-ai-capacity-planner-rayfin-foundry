@@ -1,8 +1,9 @@
 // Creates or updates the "Contoso Retail (AI CU demo)" semantic model in the Fabric workspace you name, then refreshes it.
-// Usage: node demo-model/deploy.mjs --workspace <id> [--no-refresh] [--with-rls [--rls-member <user>]]
+// Usage: node demo-model/deploy.mjs --workspace <id> [--no-refresh] [--with-rls]
 //        node demo-model/deploy.mjs --workspace <id> --refresh-only
 //        node demo-model/deploy.mjs --workspace <id> --delete
-// --with-rls adds the optional row-level security role (optional/roles/) to the definition. A run without it sends the definition without the role, which takes the role out again.
+// --with-rls adds the optional row-level security role (optional/roles/) to the definition. A run without it sends the definition without the role, which takes out the role and its members.
+// Members are added on the model's Security page: Fabric does not keep a member that is sent in a definition.
 // Needs `az login` (tokens come from the az CLI and are never printed). Safe to re-run: an existing model is updated in place.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -13,7 +14,7 @@ import { MODEL_NAME, fabric, fail, findModel, powerbi, sleep, workspaceFrom } fr
 const here = dirname(fileURLToPath(import.meta.url));
 const MODEL_DESCRIPTION =
   'Synthetic Import-mode retail star schema (300,000 sales rows) used to demo and test the AI Capacity Planner advisor. Data is generated in Power Query M.';
-const USAGE = 'Usage: node demo-model/deploy.mjs --workspace <id> [--no-refresh] [--with-rls [--rls-member <user>]] | --refresh-only | --delete';
+const USAGE = 'Usage: node demo-model/deploy.mjs --workspace <id> [--no-refresh] [--with-rls] | --refresh-only | --delete';
 
 // The optional role is the file optional/roles/<name>.tmdl; it is sent as definition/roles/<name>.tmdl, where TMDL keeps the roles of a model.
 const ROLE = 'Single region';
@@ -21,61 +22,40 @@ const ROLE_FILE = `optional/roles/${ROLE}.tmdl`;
 const ROLE_PART = `definition/roles/${ROLE}.tmdl`;
 const quoted = (name) => `'${name.replace(/'/g, "''")}'`;
 
-// The shapes of a role member: a user principal name or e-mail address (the ASCII characters that Microsoft Entra allows in the name), or the object id of a user.
-// Nothing else is written into the TMDL, where the member is always quoted.
-const MEMBER_SHAPES = [/^[A-Za-z0-9._+'#!^~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i];
-
-export function validateRlsMember(value) {
-  if (typeof value !== 'string' || value.length > 254 || !MEMBER_SHAPES.some((shape) => shape.test(value))) {
-    throw new Error(`--rls-member must be a user principal name or an e-mail address in ASCII, such as name@contoso.com, or the object id of a user (a GUID), not ${JSON.stringify(String(value).slice(0, 80))}. Add anyone else on the Security page of the model.`);
-  }
-  return value;
-}
-
 // Every argument is an option of the script or the value of one: a mistyped option (a single dash, a dash that a word processor made, a word alone) is refused, because a run
 // without --with-rls sends the definition without the role and so takes the role out of the model.
 export function parseDeployArgs(argv) {
-  const options = { workspace: undefined, delete: false, refreshOnly: false, noRefresh: false, withRls: false, member: undefined };
-  const seen = new Set();
+  const options = { workspace: undefined, delete: false, refreshOnly: false, noRefresh: false, withRls: false };
+  let workspaceGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--delete') options.delete = true;
     else if (arg === '--refresh-only') options.refreshOnly = true;
     else if (arg === '--no-refresh') options.noRefresh = true;
     else if (arg === '--with-rls') options.withRls = true;
-    else if (arg === '--workspace' || arg === '--rls-member') {
-      if (seen.has(arg)) throw new Error(`${arg} can be given once${arg === '--rls-member' ? ': the role has one member' : ''}.`);
-      seen.add(arg);
+    else if (arg === '--workspace') {
+      if (workspaceGiven) throw new Error('--workspace can be given once.');
+      workspaceGiven = true;
+      // A workspace that is missing is said by workspaceFrom, as before.
       const value = argv[i + 1];
-      if (value === undefined || value.startsWith('--')) {
-        // A workspace that is missing is said by workspaceFrom, as before.
-        if (arg === '--rls-member') throw new Error('--rls-member needs a value: the user principal name or the object id of the member.');
-        continue;
+      if (value !== undefined && !value.startsWith('--')) {
+        options.workspace = value;
+        i++;
       }
-      i++;
-      if (arg === '--workspace') options.workspace = value;
-      else options.member = value;
     } else throw new Error(`${arg.startsWith('--') ? 'Unknown option' : 'Unexpected argument'}: ${arg}\n${USAGE}`);
   }
   if (options.withRls && (options.delete || options.refreshOnly)) {
     throw new Error(`--with-rls changes the definition of the model, so it cannot be combined with ${options.delete ? '--delete' : '--refresh-only'}.`);
   }
-  if (options.member !== undefined) {
-    if (!options.withRls) throw new Error('--rls-member needs --with-rls: the member goes into the role that --with-rls adds.');
-    validateRlsMember(options.member);
-  }
   return options;
 }
 
-// What a run with --with-rls says afterwards: who the role applies to, and where its members are managed. A run without it says nothing more.
-export function rlsNotes({ withRls = false, member } = {}) {
+// What a run with --with-rls says afterwards: who the role applies to, where its members are added, and what a later run does to them. A run without it says nothing more.
+export function rlsNotes({ withRls = false } = {}) {
   if (!withRls) return [];
-  const security = `the model's Security page (in the workspace, the "..." menu of the model, then Security)`;
   return [
     `Row-level security: the model has the role "${ROLE}". People who have only Viewer, Read or Build access and are in no role cannot read the model's data; workspace Admin, Member and Contributor, and the model owner, are not subject to it.`,
-    member === undefined
-      ? `Add the people the role applies to on ${security}.`
-      : `${member} was sent as the member of the role. The Fabric documentation does not say that a member sent in a definition is kept, so check ${security} and add the member there if the role has none.`,
+    `The role has no members until you add them on the model's Security page (in the workspace, the "..." menu of the model, then Security). A run with --with-rls keeps the members you added there; a run without it removes the role and its members.`,
   ];
 }
 
@@ -96,13 +76,9 @@ async function waitForOperation(api, res, label) {
   }
 }
 
-// The parts of the model definition that Fabric takes, sorted by path. With withRls the optional role is added, with its ref role line in model.tmdl, and with member that user is put in it.
+// The parts of the model definition that Fabric takes, sorted by path. With withRls the optional role is added, with its ref role line in model.tmdl.
 // readFile is there so that a test can feed files with other line endings.
-export function definitionParts({ withRls = false, member, readFile = readFileSync } = {}) {
-  if (member !== undefined) {
-    if (!withRls) throw new Error('--rls-member needs --with-rls: the member goes into the role that --with-rls adds.');
-    validateRlsMember(member);
-  }
+export function definitionParts({ withRls = false, readFile = readFileSync } = {}) {
   const readText = (file) => readFile(file, 'utf8').replace(/\r\n/g, '\n');
   const files = [join(here, 'definition.pbism')];
   const walk = (dir) => {
@@ -117,8 +93,7 @@ export function definitionParts({ withRls = false, member, readFile = readFileSy
   if (withRls) {
     const model = parts.find((part) => part.path === 'definition/model.tmdl');
     model.text = `${model.text.replace(/\n*$/, '\n')}\nref role ${quoted(ROLE)}\n`;
-    const role = readText(join(here, ROLE_FILE));
-    parts.push({ path: ROLE_PART, text: member === undefined ? role : `${role.replace(/\n*$/, '\n')}\n\tmember ${quoted(member)}\n` });
+    parts.push({ path: ROLE_PART, text: readText(join(here, ROLE_FILE)) });
   }
   return parts
     .map(({ path, text }) => ({ path, payload: Buffer.from(text, 'utf8').toString('base64'), payloadType: 'InlineBase64' }))

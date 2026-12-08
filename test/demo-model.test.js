@@ -5,14 +5,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { definitionParts, main, parseDeployArgs, rlsNotes, validateRlsMember } from '../demo-model/deploy.mjs';
+import { definitionParts, main, parseDeployArgs, rlsNotes } from '../demo-model/deploy.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const decode = (part) => Buffer.from(part.payload, 'base64').toString('utf8');
 const byPath = (parts) => new Map(parts.map((part) => [part.path, part]));
 const WORKSPACE = 'aaaaaaaa-1111-4111-8111-111111111111';
-const MEMBER = 'user@contoso.com';
 const ROLE_PART = 'definition/roles/Single region.tmdl';
 const ROLE_FILE = 'demo-model/optional/roles/Single region.tmdl';
 
@@ -34,7 +33,7 @@ test('--with-rls adds the role part and one ref role line to model.tmdl, and cha
   assert.deepEqual([...plain.keys()].filter((path) => !withRole.has(path)), []);
   assert.deepEqual([...plain.keys()].filter((path) => plain.get(path).payload !== withRole.get(path).payload), ['definition/model.tmdl']);
   assert.equal(decode(withRole.get('definition/model.tmdl')), `${decode(plain.get('definition/model.tmdl')).replace(/\n*$/, '\n')}\nref role 'Single region'\n`);
-  assert.equal(decode(withRole.get(ROLE_PART)), read(ROLE_FILE), 'the role part is the file, with no member');
+  assert.equal(decode(withRole.get(ROLE_PART)), read(ROLE_FILE), 'the role part is the file');
   assert.match(read(ROLE_FILE), /^role 'Single region'$/m, 'the ref names the role that the file declares');
 });
 
@@ -64,63 +63,46 @@ test('the role filters a column that exists in a table of the model, to a value 
   assert.match(read('demo-model/definition/relationships.tmdl'), new RegExp(`fromColumn: Sales\\.\\w+\\n\\ttoColumn: ${table}\\.\\w+`), `${table} filters Sales through a relationship`);
 });
 
-test('a role member is a user principal name, an e-mail address or the object id of a user, and nothing else gets near the TMDL', () => {
-  const labels = (length) => Array.from({ length }, () => 'b'.repeat(63)).join('.');
-  for (const good of [
-    MEMBER, 'first.last+rls@sub.contoso.co.uk', 'a_b-c@contoso.onmicrosoft.com', "o'brien@contoso.com", 'jane_fabrikam.com#EXT#@contoso.onmicrosoft.com', 'a!b^c~d@contoso.com',
-    `${'a'.repeat(64)}@contoso.com`, 'AAAAAAAA-1111-4111-8111-111111111111',
-  ]) assert.equal(validateRlsMember(good), good);
-  for (const bad of [
-    '', ' ', 'user', 'user@contoso', '@contoso.com', 'user@', 'user@@contoso.com', 'a b@contoso.com', ` ${MEMBER}`, `${MEMBER} `, `${MEMBER}\nrole Other`, `${MEMBER}\r\n`, `${MEMBER}\u2028`,
-    `${MEMBER}"`, `${MEMBER}\t`, 'user@contoso.com = x', 'user@contoso.com:x', 'user\\x@contoso.com', 'DOMAIN\\user', 'josé@contoso.com', '--no-refresh', 'aaaaaaaa-1111-4111-8111-11111111111', 'aaaaaaaa11114111811111111111111111',
-    `${'a'.repeat(65)}@contoso.com`, `a@${labels(4)}.com`, undefined, null, 42,
-  ]) assert.throws(() => validateRlsMember(bad), /--rls-member/, JSON.stringify(bad));
-  assert.ok(`a@${labels(4)}.com`.length > 254 && /^[^@]{1,64}@/.test(`a@${labels(4)}.com`), 'the long address is refused for its length alone');
-});
-
-test('a member is written once, last in the role and quoted, and nowhere else; a member with no role to go into is refused', () => {
-  const role = decode(byPath(definitionParts({ withRls: true })).get(ROLE_PART));
-  const withMember = byPath(definitionParts({ withRls: true, member: MEMBER }));
-  assert.equal(decode(withMember.get(ROLE_PART)), `${role.replace(/\n*$/, '\n')}\n\tmember '${MEMBER}'\n`);
-  const text = [...withMember.values()].map(decode).join('\n');
-  assert.equal([...text.matchAll(/^\s*member /gm)].length, 1);
-  assert.deepEqual([...withMember.keys()].filter((path) => path !== ROLE_PART && withMember.get(path).payload !== byPath(definitionParts({ withRls: true })).get(path).payload), []);
-  assert.match(decode(byPath(definitionParts({ withRls: true, member: "o'brien@contoso.com" })).get(ROLE_PART)), /^\tmember 'o''brien@contoso\.com'$/m, 'a quote in the name is doubled, as TMDL asks');
-  assert.throws(() => definitionParts({ member: MEMBER }), /--with-rls/);
-  assert.throws(() => definitionParts({ withRls: true, member: `x'\nrole Other` }), /--rls-member/);
-});
-
-test('--with-rls and --rls-member go with --workspace and --no-refresh, and are refused with --delete, --refresh-only, or anything the script does not know', () => {
+test('--with-rls goes with --workspace and --no-refresh, and is refused with --delete, --refresh-only, or anything the script does not know', () => {
   const args = (...more) => ['--workspace', WORKSPACE, ...more];
-  const expected = (changes = {}) => ({ workspace: WORKSPACE, delete: false, refreshOnly: false, noRefresh: false, withRls: false, member: undefined, ...changes });
+  const expected = (changes = {}) => ({ workspace: WORKSPACE, delete: false, refreshOnly: false, noRefresh: false, withRls: false, ...changes });
   assert.deepEqual(parseDeployArgs(args()), expected());
   assert.deepEqual(parseDeployArgs(args('--no-refresh')), expected({ noRefresh: true }));
   assert.deepEqual(parseDeployArgs(args('--refresh-only')), expected({ refreshOnly: true }));
   assert.deepEqual(parseDeployArgs(args('--delete')), expected({ delete: true }));
   assert.deepEqual(parseDeployArgs(['--with-rls', '--no-refresh', '--workspace', WORKSPACE]), expected({ withRls: true, noRefresh: true }));
-  assert.deepEqual(parseDeployArgs(args('--with-rls', '--rls-member', MEMBER)), expected({ withRls: true, member: MEMBER }));
   assert.equal(parseDeployArgs([]).workspace, undefined, 'a missing workspace is for workspaceFrom to say');
 
   assert.throws(() => parseDeployArgs(args('--with-rls', '--delete')), /--with-rls.*--delete/);
   assert.throws(() => parseDeployArgs(args('--with-rls', '--refresh-only')), /--with-rls.*--refresh-only/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', '--rls-member', MEMBER, '--delete')), /--with-rls.*--delete/);
-  assert.throws(() => parseDeployArgs(args('--rls-member', MEMBER)), /--rls-member needs --with-rls/);
-  assert.throws(() => parseDeployArgs(args('--refresh-only', '--rls-member', MEMBER)), /--rls-member needs --with-rls/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', '--rls-member')), /--rls-member needs a value/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', '--rls-member', '--no-refresh')), /--rls-member needs a value/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', '--rls-member', 'not a member')), /--rls-member must be/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', '--rls-member', MEMBER, '--rls-member', 'other@contoso.com')), /--rls-member can be given once/);
   assert.throws(() => parseDeployArgs([...args('--with-rls'), '--workspace', WORKSPACE]), /--workspace can be given once/);
   assert.throws(() => parseDeployArgs(args('--with-rsl')), /Unknown option: --with-rsl/);
-  assert.throws(() => parseDeployArgs(args('--with-rls', `--rls-member=${MEMBER}`)), /Unknown option: --rls-member=/);
   // A mistyped dash, a word with no dashes and a stray value are refused too: each would otherwise leave the role out of the definition without a word.
   for (const typo of ['-with-rls', '\u2014with-rls', '\u2013with-rls', 'with-rls', 'extra', '-no-refresh', '']) assert.throws(() => parseDeployArgs(args('--with-rls', typo)), /Unexpected argument/, JSON.stringify(typo));
   assert.throws(() => parseDeployArgs([WORKSPACE, '--with-rls']), /Unexpected argument/);
 });
 
+test('--rls-member is refused as an option the script does not know, with the usage, because Fabric does not keep a member that is sent in the definition', () => {
+  for (const argv of [
+    ['--workspace', WORKSPACE, '--with-rls', '--rls-member', 'user@contoso.com'],
+    ['--workspace', WORKSPACE, '--rls-member', 'user@contoso.com'],
+    ['--workspace', WORKSPACE, '--with-rls', '--rls-member=user@contoso.com'],
+    ['--workspace', WORKSPACE, '--with-rls', '--rls-member'],
+  ]) {
+    assert.throws(() => parseDeployArgs(argv), (error) => {
+      const [first, usage, ...more] = error.message.split('\n');
+      assert.match(first, /^Unknown option: --rls-member/);
+      assert.match(usage, /^Usage: node demo-model\/deploy\.mjs --workspace <id> \[--no-refresh\] \[--with-rls\]/);
+      assert.doesNotMatch(usage, /rls-member/, 'the usage does not offer the option');
+      assert.deepEqual(more, []);
+      return true;
+    }, JSON.stringify(argv));
+  }
+});
+
 test('the parts are sorted by path, hold LF text whatever the line endings on disk, and come out the same every time', () => {
   const crlf = (file, encoding) => readFileSync(file, encoding).replace(/\r?\n/g, '\r\n');
-  for (const options of [{}, { withRls: true }, { withRls: true, member: MEMBER }]) {
+  for (const options of [{}, { withRls: true }]) {
     const parts = definitionParts(options);
     const paths = parts.map((part) => part.path);
     assert.deepEqual(paths, [...paths].sort((a, b) => a.localeCompare(b)));
@@ -134,15 +116,15 @@ test('the parts are sorted by path, hold LF text whatever the line endings on di
   }
 });
 
-test('a deployment with no --with-rls says nothing more than it did, and one with it says where the members of the role are managed', () => {
+test('a deployment with no --with-rls says nothing more than it did, and one with it says that the members are added on the Security page, and what later runs do to them', () => {
   assert.deepEqual(rlsNotes({}), []);
-  const without = rlsNotes({ withRls: true }).join('\n');
-  assert.match(without, /Single region/);
-  assert.match(without, /Security page/);
-  assert.match(without, /Viewer/);
-  const withMember = rlsNotes({ withRls: true, member: MEMBER }).join('\n');
-  assert.ok(withMember.includes(MEMBER));
-  assert.match(withMember, /check .*Security page/i);
+  const notes = rlsNotes({ withRls: true }).join('\n');
+  assert.match(notes, /Single region/);
+  assert.match(notes, /Viewer/);
+  assert.match(notes, /no members until you add them on the model's Security page/);
+  assert.match(notes, /A run with --with-rls keeps the members you added there/);
+  assert.match(notes, /a run without it removes the role and its members/);
+  assert.doesNotMatch(notes, /rls-member/);
 });
 
 const MODEL_ID = 'bbbbbbbb-2222-4222-8222-222222222222';
@@ -190,9 +172,9 @@ test('what is sent to Fabric follows the options, for a model that is created an
   assert.ok(!created.calls.some((call) => call.api === 'powerbi'), '--no-refresh starts no refresh');
 
   const model = { id: MODEL_ID };
-  const withRole = await runMain(t, ['--workspace', WORKSPACE, '--with-rls', '--rls-member', MEMBER, '--no-refresh'], { model });
-  assert.deepEqual(sentTo(withRole.calls, '/updateDefinition'), { format: 'TMDL', parts: definitionParts({ withRls: true, member: MEMBER }) });
-  for (const line of rlsNotes({ withRls: true, member: MEMBER })) assert.ok(withRole.printed.includes(line), line);
+  const withRole = await runMain(t, ['--workspace', WORKSPACE, '--with-rls', '--no-refresh'], { model });
+  assert.deepEqual(sentTo(withRole.calls, '/updateDefinition'), { format: 'TMDL', parts: definitionParts({ withRls: true }) });
+  for (const line of rlsNotes({ withRls: true })) assert.ok(withRole.printed.includes(line), line);
   assert.ok(withRole.printed.includes(`Model id: ${MODEL_ID}`));
 
   const again = await runMain(t, ['--workspace', WORKSPACE, '--no-refresh'], { model });
@@ -234,9 +216,13 @@ test('importing deploy.mjs does nothing, and a combination that is refused stops
   const stray = run([file, '--workspace', WORKSPACE, '--with-rsl']);
   assert.equal(stray.status, 1);
   assert.match(stray.stderr, /Unknown option: --with-rsl/);
+  const member = run([file, '--workspace', WORKSPACE, '--with-rls', '--rls-member', 'user@contoso.com']);
+  assert.equal(member.status, 1);
+  assert.match(member.stderr, /^Unknown option: --rls-member\nUsage: node demo-model\/deploy\.mjs /);
+  assert.equal(member.stdout, '');
 });
 
-test('the README of the demo model names the Node.js lines that the repository supports', () => {
+test('the README of the demo model names the Node.js lines that the repository supports, and shows only commands that the script accepts', () => {
   const readme = read('demo-model/README.md');
   assert.doesNotMatch(readme, /Node 18/);
   const needs = /^Needs Node\.js[^\n]*/m.exec(readme)?.[0];
@@ -244,5 +230,13 @@ test('the README of the demo model names the Node.js lines that the repository s
   const clauses = [...JSON.parse(read('package.json')).engines.node.matchAll(/>=(\d+)\.(\d+)\.\d+ </g)];
   assert.equal(clauses.length, 3);
   for (const [, major, minor] of clauses) assert.match(needs, new RegExp(`\\b${Number(minor) > 0 ? `${major}\\.${minor}` : major}\\b`), `the README says nothing of Node.js ${major}`);
-  for (const option of ['--with-rls', '--rls-member']) assert.ok(readme.includes(option), `the README does not describe ${option}`);
+
+  const commands = readme.split('\n').filter((line) => line.startsWith('node demo-model/deploy.mjs '));
+  assert.ok(commands.length >= 5, `only ${commands.length} commands were checked`);
+  for (const command of commands) {
+    const argv = command.replace(/\s+#.*$/, '').trim().split(/\s+/).slice(2).map((word) => (word === '<id>' ? WORKSPACE : word));
+    assert.doesNotThrow(() => parseDeployArgs(argv), command);
+  }
+  assert.doesNotMatch(readme, /rls-member/, 'the README does not offer an option that the script refuses');
+  for (const fact of ['Security page']) assert.ok(readme.includes(fact), `the README does not say ${fact}`);
 });
