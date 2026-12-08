@@ -91,6 +91,27 @@ describe('the data agent’s cost when it was measured', () => {
     expect(run(measured(30, { precisionPct: 8 })).splitNote).toBeNull();
   });
 
+  it('does not take the spread of a handful of questions for how steady their average is: two alike questions are no measurement', () => {
+    // Fewer than 5 questions: the spread counts for nothing, for or against.
+    expect(agentFactor(measured(2, { precisionPct: 0 })).score).toBe(agentFactor(measured(2, { precisionPct: null })).score);
+    expect(agentFactor(measured(4, { precisionPct: 1 })).score).toBe(agentFactor(measured(4, { precisionPct: 90 })).score);
+    expect(agentFactor(measured(2, { precisionPct: 0 })).state).toBe('weak');
+    expect(agentFactor(measured(5, { precisionPct: 1 })).score).toBeGreaterThan(agentFactor(measured(5, { precisionPct: 90 })).score);
+  });
+
+  it('says a spread as large as the mean in words, not as a percentage', () => {
+    expect(agentFactor(measured(10, { precisionPct: 100 })).text).toContain('their average is not steady');
+    expect(agentFactor(measured(10, { precisionPct: 100 })).text).not.toMatch(/100%/);
+    expect(agentFactor(measured(10, { precisionPct: 0 })).text).toContain('no spread to show');
+  });
+
+  it('offers to measure more questions when their average is not steady, and to measure again when the measurement is old', () => {
+    const plan = { recommended: true, recommendedHeadroom: 2 };
+    expect(raiseOptions(run(measured(30, { precisionPct: 38 })), plan).some((o) => /average holds steady/.test(o.text))).toBe(true);
+    expect(raiseOptions(run(measured(30, { precisionPct: 8, ageDays: 300 })), plan).some((o) => /Measure the agent again: this measurement is 10 months old/.test(o.text))).toBe(true);
+    expect(raiseOptions(run(measured(30, { precisionPct: 8, ageDays: 5 })), plan).some((o) => /Measure/.test(o.text))).toBe(false);
+  });
+
   it('is what raises a plan that has no measurement, in the options for the next step', () => {
     const plan = { recommended: true, recommendedHeadroom: 1.4 };
     const options = raiseOptions(run({ kind: 'own' }), plan);

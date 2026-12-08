@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import {
   useId,
   useState,
-  type ButtonHTMLAttributes,
+  type ComponentPropsWithRef,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -37,7 +37,7 @@ export function Button({
   className,
   type = 'button',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<'button'> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
 }) {

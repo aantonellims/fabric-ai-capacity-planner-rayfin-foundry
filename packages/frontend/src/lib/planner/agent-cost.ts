@@ -7,7 +7,7 @@
  */
 import { agentBasisOf, measuredDaxOf } from './agent-basis';
 import { daxFromMean } from './dax-cost';
-import type { MeasurementFigures } from './measurement';
+import { cleanLabel, precisionPctOf, type MeasurementFigures } from './measurement';
 import { DEFAULT_QUERIES_PER_QUESTION } from './scenario';
 import type { AgentMeasured, ParametricProfile, Scenario } from './types';
 
@@ -67,6 +67,9 @@ export function withMeasurementFile(scenario: Scenario, figures: MeasurementFigu
   }
 
   const cuSeconds = round3(figures.agentCuSeconds);
+  // The spread is the questions' own, whatever the figures claim: it is what a saved plan is read back to.
+  const precisionPct = precisionPctOf(figures.agentSamples);
+  const label = cleanLabel(figures.agentName);
   const basis: AgentMeasured = {
     kind: 'measured',
     entry: 'file',
@@ -74,8 +77,8 @@ export function withMeasurementFile(scenario: Scenario, figures: MeasurementFigu
     questions: figures.questions,
     measuredOn: figures.measuredOn,
     method: 'script',
-    ...(figures.agentName.trim() !== '' ? { agentName: figures.agentName.trim().slice(0, 80) } : {}),
-    ...(figures.precisionPct !== null ? { precisionPct: round1(figures.precisionPct) } : {}),
+    ...(label !== '' ? { agentName: label } : {}),
+    ...(precisionPct !== null ? { precisionPct: round1(precisionPct) } : {}),
     billingRows: round2(figures.meanBillingRows),
     ...(dax ? { dax } : {}),
   };

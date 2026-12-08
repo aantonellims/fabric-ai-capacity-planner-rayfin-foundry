@@ -1,6 +1,6 @@
 import { DISCLAIMER_TEXT } from '@/lib/disclaimer';
 import { scoreConfidence, type Confidence } from '@/lib/flow/confidence';
-import { agentProfileOf } from '@/lib/flow/workloads';
+import { measuredProfileOf } from '@/lib/flow/workloads';
 
 import { measuredAgentSentences } from './agent-basis';
 import { describeBaselineSpikes } from './baseline-note';
@@ -72,7 +72,7 @@ export function buildSummary(scenario: Scenario, plan: PlanResult, confidence?: 
   }
 
   const countsAgent = scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
-  const agentSentences = countsAgent ? measuredAgentSentences(agentProfileOf(scenario) ?? undefined) : [];
+  const agentSentences = countsAgent ? measuredAgentSentences(measuredProfileOf(scenario)) : [];
   lines.push(
     '## What the AI workload adds',
     `- Questions per day: ${formatInt(added.dailyQuestions)} (${formatInt(dailyQuestions(scenario))} planned)`,

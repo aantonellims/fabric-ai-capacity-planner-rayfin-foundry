@@ -85,6 +85,18 @@ describe('removing a measurement', () => {
     setup();
     expect(screen.queryByRole('button', { name: 'Remove the measurement' })).toBeNull();
   });
+
+  it('forgets what was said of the last file, and keeps the keyboard where it was: on the button that loads a file', async () => {
+    const { input } = setup({ measured: MEASURED, api: { load: vi.fn(() => ['A note about the last file.']) } });
+    fireEvent.change(input, { target: { files: [fileOf('nope')] } });
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    fireEvent.change(input, { target: { files: [fileOf(FILE)] } });
+    expect(await screen.findByRole('status')).toHaveTextContent('A note about the last file.');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the measurement' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Load a measurement' })).toHaveFocus();
+  });
 });
 
 describe('a figure typed with how it was measured', () => {

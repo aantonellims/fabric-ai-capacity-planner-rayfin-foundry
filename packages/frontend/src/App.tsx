@@ -32,10 +32,9 @@ import { withBuildLine } from '@/lib/build';
 import type { Confidence } from '@/lib/flow/confidence';
 import { STEP_NUMBER, isStarterScenario, loadSummary, previewMessage, type StepKey } from '@/lib/flow/readiness';
 import { createLiveFlowServices, type FlowServices } from '@/lib/flow/services';
-import { withAgentCost, withHandStarter } from '@/lib/flow/workloads';
+import { modelsWithMeasuredDax, withAgentCost, withHandStarter } from '@/lib/flow/workloads';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { withMeasurementFile, withTypedMeasurement, withoutMeasurement } from '@/lib/planner/agent-cost';
-import { measuredDaxOf } from '@/lib/planner/agent-basis';
 import { checkScenarioFile, defaultScenario, parseScenario, serializeScenario, type ScenarioParseResult } from '@/lib/planner/scenario';
 import { buildSummary } from '@/lib/planner/summary';
 import type { Baseline, Policy, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
@@ -314,10 +313,10 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
     type: (input) => takeScenario(withTypedMeasurement(scenarioRef.current, input)),
     remove: () => {
       const before = scenarioRef.current;
-      const daxWasTheFile = before.profiles.some((p) => measuredDaxOf(p) !== null);
+      // Only the models whose cost of a query is still what the file set go back to their history: a cost the admin typed since stays theirs.
+      const models = modelsWithMeasuredDax(before, flow.selected);
       takeScenario(withoutMeasurement(before));
-      // The model's own history gives back the cost of a query that the measurement had replaced (not one the admin typed since).
-      if (daxWasTheFile) flow.chooseHistory();
+      for (const id of models) flow.chooseHistory({ modelId: id });
     },
   };
 

@@ -24,11 +24,11 @@ import {
   type Outcomes,
 } from '@/lib/flow/history';
 import { formatOffset } from '@/lib/flow/time';
-import { METHOD_NAME, measuredLine } from '@/lib/planner/agent-basis';
+import { METHOD_NAME, measuredLine, precisionSentence } from '@/lib/planner/agent-basis';
 import { TOKEN_CU_SECONDS_PER_1K } from '@/lib/planner/constants';
 import { DAX_TAIL, DEFAULT_RLS_EXTRA_PCT, MAX_RLS_EXTRA_PCT, daxMean, rlsFactor } from '@/lib/planner/dax-cost';
 import { measuredDayText } from '@/lib/planner/measurement';
-import { formatInt, formatPct, formatQueryCu } from '@/lib/planner/format';
+import { formatInt, formatQueryCu } from '@/lib/planner/format';
 import { DEFAULT_QUERIES_PER_QUESTION } from '@/lib/planner/scenario';
 import { tokenCuSeconds } from '@/lib/planner/profiles';
 import type { AgentMeasured } from '@/lib/planner/types';
@@ -534,8 +534,17 @@ export function explainBurst(burst: Burst, days: number, scope?: Scope): Explana
   };
 }
 
-/** How many queries a question runs. */
-export function explainQueriesPerQuestion(value: number): Explanation {
+/** How many queries a question runs. `measured`: a measurement of the data agent set it. */
+export function explainQueriesPerQuestion(value: number, options: { measured?: boolean } = {}): Explanation {
+  if (options.measured) {
+    return {
+      kind: 'measured',
+      what: 'Queries per question',
+      source: `A measurement of your data agent: the mean of the DAX queries its questions ran, read from the capacity events of the accelerator by ${MEASURE_SCRIPT} (${MEASURE_DOC}).`,
+      how: 'The forecast draws it at random for each question: 1 query plus a random number of extra ones that averages one less than this. A question that ran no query counts as one: when most did, the DAX of a question is kept as measured, as the cost of a query.',
+      note: 'The questions were asked one at a time, by one person. Type another number to plan with it: it is then yours, and the measurement no longer stands behind it.',
+    };
+  }
   const untouched = value === DEFAULT_QUERIES_PER_QUESTION;
   return {
     kind: untouched ? 'assumed' : 'input',
@@ -629,7 +638,7 @@ export function explainAgentCost(input: {
   const { basis, cuSeconds, tokens, summary, days, measured } = input;
   if (basis === 'measured' && measured) {
     const when = `${plural(measured.questions, 'question', 'questions')}, ${measuredDayText(measured.measuredOn)}`;
-    const steady = measured.precisionPct === undefined ? '' : ` Another run’s mean can be about ${formatPct(measured.precisionPct, measured.precisionPct < 10 ? 1 : 0)} away from this one (the standard error of the mean).`;
+    const steady = precisionSentence(measured.precisionPct);
     return {
       kind: 'measured',
       what: 'Data agent cost per question',
@@ -779,11 +788,11 @@ export function explainMeasuredFigure(): Explanation {
 }
 
 /** The line beside the figure: what the measurement is, who, and what it holds. */
-export function measuredDetail(basis: AgentMeasured): string {
+export function measuredDetail(basis: AgentMeasured, drawn = true): string {
   const who = basis.agentName ? ` · ${basis.agentName}` : basis.entry === 'typed' ? ` · with ${METHOD_NAME[basis.method]}` : '';
   const rows = basis.billingRows === undefined ? '' : ` ${countText(basis.billingRows)} billing rows a question on average.`;
-  const steady = basis.precisionPct === undefined ? '' : ` The mean is good to about ${formatPct(basis.precisionPct, basis.precisionPct < 10 ? 1 : 0)} (one standard error).`;
-  return `${measuredLine(basis)}${who}. The agent’s own rows only: its DAX queries are counted in the cost of a query.${rows}${steady}`;
+  const steady = basis.entry === 'file' && !drawn ? ' The questions of the file are gone: the forecast takes the average and assumes the spread.' : '';
+  return `${measuredLine(basis)}${who}. The agent’s own rows only: its DAX queries are counted in the cost of a query.${rows}${precisionSentence(basis.precisionPct)}${steady}`;
 }
 
 /** The line under the cost of a query when a measurement of the data agent set it: what it holds, and where it comes from. */

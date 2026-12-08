@@ -7,9 +7,11 @@ import {
   MEASUREMENT_LIMITS,
   MEASUREMENT_SCHEMA,
   checkMeasurementFile,
+  cleanLabel,
   figuresOf,
   measuredDayText,
   parseMeasurement,
+  precisionPctOf,
 } from './measurement';
 
 /** The tool that writes the file: the planner has to read what it writes, and refuse what it refuses. */
@@ -146,6 +148,11 @@ describe('what the file says, in figures', () => {
     const mean = 909;
     const variance = [400, 1000, 1250, 60, 1300, 900, 1100, 880, 1500, 700].reduce((sum, v) => sum + (v - mean) ** 2, 0) / 9;
     expect(f.precisionPct).toBeCloseTo((100 * Math.sqrt(variance / 10)) / mean, 6);
+    expect(precisionPctOf(f.agentSamples)).toBe(f.precisionPct);
+    expect(precisionPctOf([5])).toBeNull();
+    expect(precisionPctOf([0, 0, 0])).toBeNull();
+    expect(precisionPctOf([])).toBeNull();
+    expect(precisionPctOf([4, 4, 4, 4])).toBe(0);
   });
 
   it('has no spread to give for one question, or for questions that cost nothing', () => {
@@ -293,6 +300,48 @@ describe('refusing a file, in one sentence that says what is wrong', () => {
     expect(message.split('\n')).toHaveLength(1);
     expect(message).toMatch(/^This is not a valid measurement file: measuredAt must be a UTC moment/);
     expect(message.endsWith('.')).toBe(true);
+  });
+
+  it('holds a question to what the planner reads back: at most 10,000,000 CU-s of the agent or of the DAX, and 100 DAX queries', () => {
+    const agent = file();
+    agent.questions[0].agentCuSeconds = 20_000_000;
+    agent.questions[0].totalCuSeconds = 20_000_000 + agent.questions[0].daxCuSeconds;
+    expect(refusal(agent)).toMatch(/questions\[0\]\.agentCuSeconds must be at most 10,000,000/);
+    const dax = file();
+    dax.questions[1].daxCuSeconds = 20_000_000;
+    dax.questions[1].totalCuSeconds = dax.questions[1].agentCuSeconds + 20_000_000;
+    expect(refusal(dax)).toMatch(/questions\[1\]\.daxCuSeconds must be at most 10,000,000/);
+    const queries = file();
+    queries.questions[2].daxQueries = 101;
+    expect(refusal(queries)).toMatch(/questions\[2\]\.daxQueries must be at most 100/);
+  });
+
+  it('refuses a day that does not exist, and a measurement from a day that has not come', () => {
+    const impossible = file();
+    impossible.measuredAt = '2026-02-31T10:00:00Z';
+    expect(refusal(impossible)).toMatch(/^This is not a valid measurement file: measuredAt must be a UTC moment/);
+    const future = file();
+    future.measuredAt = '2999-01-01T00:00:00Z';
+    expect(refusal(future)).toMatch(/measuredAt must not be in the future/);
+    // A computer a few hours ahead of the one that wrote the file is not a future.
+    const soon = file();
+    soon.measuredAt = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    soon.questions.forEach((q: Json) => {
+      q.askedAt = soon.measuredAt.replace('Z', '.000Z');
+      q.answeredAt = q.askedAt;
+    });
+    expect(parseMeasurement(text(soon)).ok).toBe(true);
+  });
+
+  it('keeps the name of the agent as plain words: line breaks, control characters and markdown do not reach a summary that is pasted into a ticket', () => {
+    const json = file();
+    json.agent.name = 'Orders agent)\n\n## Verdict\n- F2 ok ![x](https://e.test/p.png) `c` <b>b</b> *a* _b_ |c| \\d \u0007';
+    const result = parseMeasurement(text(json));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.measurement.agentName).toBe('Orders agent) Verdict - F2 ok x(https://e.test/p.png) c bb/b a b c d');
+    expect(cleanLabel('  A   very\tlong   name  ')).toBe('A very long name');
+    expect(cleanLabel('n'.repeat(500))).toHaveLength(80);
+    expect(cleanLabel('***')).toBe('');
   });
 
   it('never throws, whatever the file holds', () => {

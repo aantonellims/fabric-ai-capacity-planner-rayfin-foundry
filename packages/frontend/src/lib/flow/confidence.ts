@@ -11,6 +11,7 @@
 import { THIN_DAYS } from '@/lib/advisor/baseline/days';
 import { DEFAULT_SOURCE, sourceName } from '@/lib/advisor/baseline/sources';
 import type { BaselineSourceId } from '@/lib/advisor/baseline/types';
+import { precisionSentence } from '@/lib/planner/agent-basis';
 import { formatPct } from '@/lib/planner/format';
 
 import type { CostBasis } from './history';
@@ -211,7 +212,7 @@ function agentFactor(agent: AgentEvidence): FactorBase {
       return { key: 'agent', label, state: 'good', text: `Measured in a pilot with real users: ${plural(agent.questions, 'question', 'questions')}.` };
     case 'measured': {
       const raw = rawMeasured(agent);
-      const spread = agent.precisionPct === null ? 'Its spread is not known.' : `The mean is good to about ${agent.precisionPct < 10 ? agent.precisionPct.toFixed(1) : Math.round(agent.precisionPct)}% (one standard error).`;
+      const spread = agent.precisionPct === null ? 'Its spread is not known.' : precisionSentence(agent.precisionPct).trim();
       const how = agent.entry === 'file' ? ' They were asked one at a time, by one person, so many users at once and row-level security are not in them.' : '';
       const old = agent.ageDays !== null && agent.ageDays >= DAYS_PER_MONTH ? ` It is ${monthsText(agent.ageDays)} old: instructions, examples and models change what a question costs.` : '';
       return {
@@ -472,15 +473,18 @@ const AGE_PENALTY_CAP = 10;
 const STALE_MEASUREMENT_DAYS = 3 * DAYS_PER_MONTH;
 /** An average this far from steady (the standard error, in percent of it) is not firm whatever the number of questions. */
 const LOOSE_PRECISION_PCT = 25;
+/** The spread of fewer questions than this says nothing about how steady their average is: it counts for nothing, for or against. */
+const MIN_SPREAD_QUESTIONS = 5;
 
 /**
  * The score of a measured agent cost, from the figures: how many questions (30 questions, the bar a pilot is held to, reach 80;
  * twice that is full; one is 30 and a few are not a measurement), how steady their average was (the same scale as the test queries:
- * 5% is full, 40% and over nothing; a figure that was typed has no spread to show, which counts as the middle) and how old it is.
+ * 5% is full, 40% and over nothing; a figure that was typed, or a handful of questions, has no spread to show, which counts as the
+ * middle) and how old it is.
  */
 function rawMeasured(agent: Extract<AgentEvidence, { kind: 'measured' }>): number {
   const count = clamp(Math.log2(Math.max(agent.questions, 1)) / Math.log2(2 * FIRM_AGENT_QUESTIONS), 0, 1);
-  const steady = agent.precisionPct === null ? 0.5 : clamp((40 - agent.precisionPct) / 35, 0, 1);
+  const steady = agent.precisionPct === null || agent.questions < MIN_SPREAD_QUESTIONS ? 0.5 : clamp((40 - agent.precisionPct) / 35, 0, 1);
   const age = agent.ageDays === null ? 0 : Math.min(AGE_PENALTY_CAP, AGE_PENALTY_PER_MONTH * Math.floor(Math.max(0, agent.ageDays) / DAYS_PER_MONTH));
   return 30 + 60 * count + 12 * (steady - 0.5) - age;
 }
@@ -690,6 +694,11 @@ export function raiseOptions(confidence: Confidence, plan: ScoredPlan): RaiseOpt
   if (agent.kind === 'none' || agent.kind === 'own' || (agent.kind === 'history' && agent.thin)) add(`Measure the data agent itself (${FIRM_AGENT_QUESTIONS} questions or more) with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: STRONG_AGENT });
   if (agent.kind === 'measured' && agent.questions < FIRM_AGENT_QUESTIONS) {
     add(`Measure ${FIRM_AGENT_QUESTIONS} questions or more of the agent with scripts/measure-data-agent.mjs and load the file in step 4.`, { agent: { ...agent, questions: FIRM_AGENT_QUESTIONS, precisionPct: agent.precisionPct === null ? null : Math.min(agent.precisionPct, STRONG_AGENT.precisionPct ?? 12) } });
+  } else if (agent.kind === 'measured' && (agent.precisionPct ?? 0) >= LOOSE_PRECISION_PCT) {
+    add('Measure more questions of the agent, of the kinds people ask, so that their average holds steady (scripts/measure-data-agent.mjs).', { agent: { ...agent, precisionPct: STRONG_AGENT.precisionPct } });
+  }
+  if (agent.kind === 'measured' && agent.ageDays !== null && agent.ageDays >= STALE_MEASUREMENT_DAYS) {
+    add(`Measure the agent again: this measurement is ${monthsText(agent.ageDays)} old.`, { agent: { ...agent, ageDays: 0 } });
   }
 
   const options: RaiseOption[] = candidates

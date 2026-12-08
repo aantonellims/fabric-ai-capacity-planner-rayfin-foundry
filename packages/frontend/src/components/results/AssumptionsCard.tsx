@@ -6,7 +6,7 @@ import { explainConfidence, explainInteractiveTail, explainRaiseScore, explainSi
 import type { Explanation } from '@/lib/explain/types';
 import { explainPolicyField } from '@/lib/explain/usage';
 import { raiseOptions, scoreConfidence, type Confidence, type FactorState } from '@/lib/flow/confidence';
-import { agentProfileOf } from '@/lib/flow/workloads';
+import { measuredProfileOf } from '@/lib/flow/workloads';
 import { measuredAgentSentences } from '@/lib/planner/agent-basis';
 import { formatPct } from '@/lib/planner/format';
 import type { PlanResult } from '@/lib/planner/plan';
@@ -36,7 +36,7 @@ export function AssumptionsCard({
 }) {
   const percentile = Math.round(scenario.policy.percentile * 100);
   const countsAgent = scenario.workloads.some((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
-  const agentSentences = countsAgent ? measuredAgentSentences(agentProfileOf(scenario) ?? undefined) : [];
+  const agentSentences = countsAgent ? measuredAgentSentences(measuredProfileOf(scenario)) : [];
   // A pilot is only worth suggesting while there is something it would add.
   const suggestPilot = confidence ? confidence.next !== null : plan.confidence !== 'calibrated';
   const focus = plan.metrics.find((m) => m.sku === plan.focusSku) ?? plan.current;

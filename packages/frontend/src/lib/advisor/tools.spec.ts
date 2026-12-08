@@ -339,7 +339,7 @@ describe('get_scenario', () => {
       kind: 'set',
       queriesPerQuestion: 1.4,
       agentCuSeconds: 909,
-      agentMeasurement: { entry: 'file', questions: 10, measuredOn: '2026-12-08', method: 'script', agentName: 'Contoso orders agent', precisionPct: 11.6, billingRows: 2, daxFromMeasurement: true },
+      agentMeasurement: { entry: 'file', questions: 10, measuredOn: '2026-12-08', method: 'script', agentName: 'Contoso orders agent', precisionPct: 15.1, billingRows: 2, daxFromMeasurement: true },
     });
     // A figure typed with its basis has no agent and no spread to give.
     const typed = withTypedMeasurement(scenario, { cuSeconds: 1200, questions: 12, measuredOn: '2026-12-01', method: 'capacity-metrics' });

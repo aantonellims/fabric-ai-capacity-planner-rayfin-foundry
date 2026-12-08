@@ -12,7 +12,16 @@ export const MEASUREMENT_SCHEMA = 'ai-capacity-planner/data-agent-measurement/1'
 const SCHEMA_PREFIX = 'ai-capacity-planner/data-agent-measurement/';
 const SCHEMA_VERSION = 1;
 
-export const MEASUREMENT_LIMITS = { maxQuestions: 1_000, maxBytes: 1_000_000 } as const;
+export const MEASUREMENT_LIMITS = {
+  maxQuestions: 1_000,
+  maxBytes: 1_000_000,
+  /** What the planner holds for one question: its agent's rows or its DAX cost at most this many CU-seconds (the bound of the field a figure is typed in), and at most this many DAX queries. */
+  maxCuSecondsPerQuestion: 10_000_000,
+  maxQueriesPerQuestion: 100,
+} as const;
+
+/** A measurement from a day this far ahead is the clock of another computer; further ahead is not a measurement. */
+const FUTURE_TOLERANCE_MS = 86_400_000;
 
 // The figures are written with three decimals, so a sum and its parts can differ by their rounding (as the tool allows).
 const TOTAL_TOLERANCE = 0.0015;
@@ -54,8 +63,24 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
-const isMoment = (value: unknown): value is string => typeof value === 'string' && UTC_MOMENT.test(value) && !Number.isNaN(Date.parse(value));
+/** A UTC moment on a day that exists (the tool writes real ones; `2026-02-31` is read by some engines as 3 March). */
+const isMoment = (value: unknown): value is string =>
+  typeof value === 'string' && UTC_MOMENT.test(value) && !Number.isNaN(Date.parse(value)) && new Date(Date.parse(value)).toISOString().startsWith(value.slice(0, 10));
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= max;
+
+/**
+ * An agent's name as a label: plain words. Control characters and line breaks become a space, and what Markdown reads as
+ * more than words (links, images, headings, emphasis, code, tables, escapes) is dropped, so that a name in a file cannot
+ * shape the summary that is pasted into a ticket. At most 80 characters, like every name of a plan.
+ */
+export function cleanLabel(name: string): string {
+  return name
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .replace(/[`*_#!<>[\]|\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 const mean = (values: number[]) => (values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.NaN);
@@ -95,8 +120,8 @@ function summarize(rows: Json[]): Record<(typeof SUMMARY_FIELDS)[number], number
   };
 }
 
-/** Every problem of the file, in the order the tool reports them (the first one is what a refusal says). */
-function problemsOf(json: Json): string[] {
+/** Every problem of the file, in the order the tool reports them (the first one is what a refusal says), then the bounds the planner holds a question to. */
+function problemsOf(json: Json, now: number): string[] {
   const errors: string[] = [];
   const add = (message: string) => {
     if (errors.length < MAX_ERRORS) errors.push(message);
@@ -117,6 +142,7 @@ function problemsOf(json: Json): string[] {
   };
 
   if (!isMoment(json.measuredAt)) add('measuredAt must be a UTC moment (like 2026-12-08T11:00:00Z)');
+  else if (Date.parse(json.measuredAt) > now + FUTURE_TOLERANCE_MS) add('measuredAt must not be in the future');
   const agent = json.agent;
   if (!isObject(agent)) add('agent must be an object');
   else {
@@ -162,6 +188,10 @@ function problemsOf(json: Json): string[] {
       count(q.toolCalls, `${at}.toolCalls`);
       if (q.modelLoads !== undefined) count(q.modelLoads, `${at}.modelLoads`);
       if (q.modelLoadCuSeconds !== undefined) number(q.modelLoadCuSeconds, `${at}.modelLoadCuSeconds`);
+      const mostCu = MEASUREMENT_LIMITS.maxCuSecondsPerQuestion;
+      if (isNumber(q.agentCuSeconds) && q.agentCuSeconds > mostCu) add(`${at}.agentCuSeconds must be at most ${mostCu.toLocaleString('en-US')} (the most the planner reads)`);
+      if (isNumber(q.daxCuSeconds) && q.daxCuSeconds > mostCu) add(`${at}.daxCuSeconds must be at most ${mostCu.toLocaleString('en-US')} (the most the planner reads)`);
+      if (isCount(q.daxQueries) && q.daxQueries > MEASUREMENT_LIMITS.maxQueriesPerQuestion) add(`${at}.daxQueries must be at most ${MEASUREMENT_LIMITS.maxQueriesPerQuestion} (the most the planner reads)`);
       if (isNumber(q.agentCuSeconds) && isNumber(q.daxCuSeconds) && isNumber(q.totalCuSeconds) && Math.abs(q.totalCuSeconds - (q.agentCuSeconds + q.daxCuSeconds)) > TOTAL_TOLERANCE) {
         add(`${at}.totalCuSeconds must be the agent plus the DAX (${round3(q.agentCuSeconds + q.daxCuSeconds)}), not ${q.totalCuSeconds}`);
       }
@@ -184,7 +214,7 @@ function problemsOf(json: Json): string[] {
 }
 
 /** The sentence a file is refused with, or null when it is a measurement the planner reads. */
-function refusalOf(json: unknown): string | null {
+function refusalOf(json: unknown, now: number): string | null {
   if (!isObject(json)) return NOT_A_MEASUREMENT;
   if (json.schema !== MEASUREMENT_SCHEMA) {
     const version = typeof json.schema === 'string' && json.schema.startsWith(SCHEMA_PREFIX) ? json.schema.slice(SCHEMA_PREFIX.length) : '';
@@ -193,12 +223,12 @@ function refusalOf(json: unknown): string | null {
     }
     return NOT_A_MEASUREMENT;
   }
-  const [first] = problemsOf(json);
+  const [first] = problemsOf(json, now);
   return first === undefined ? null : `This is not a valid measurement file: ${first}.`;
 }
 
-/** Reads a measurement file's text. Refuses what the planner does not read, with one sentence; never throws. */
-export function parseMeasurement(text: string): MeasurementParse {
+/** Reads a measurement file's text. Refuses what the planner does not read, with one sentence; never throws. `now` is the clock, for a day that has not come. */
+export function parseMeasurement(text: string, now: number = Date.now()): MeasurementParse {
   if (text.length > MEASUREMENT_LIMITS.maxBytes) return { ok: false, error: TOO_LARGE };
   let json: unknown;
   try {
@@ -207,7 +237,7 @@ export function parseMeasurement(text: string): MeasurementParse {
     return { ok: false, error: 'The file is not valid JSON.' };
   }
   try {
-    const refusal = refusalOf(json);
+    const refusal = refusalOf(json, now);
     if (refusal !== null) return { ok: false, error: refusal };
     const file = json as Json;
     const agent = file.agent as Json;
@@ -215,7 +245,7 @@ export function parseMeasurement(text: string): MeasurementParse {
       ok: true,
       measurement: {
         measuredAt: file.measuredAt as string,
-        agentName: (agent.name as string).trim(),
+        agentName: cleanLabel(agent.name as string),
         questions: (file.questions as Json[]).map((q) => ({
           id: q.id as string,
           agentCuSeconds: q.agentCuSeconds as number,
@@ -253,16 +283,21 @@ export interface MeasurementFigures {
   daxCuPerQuery: number | null;
 }
 
+/** How far the mean of the questions can be from another run's, as a share of it (the standard error of the mean, in percent). Null for fewer than two questions, or questions that cost nothing. */
+export function precisionPctOf(samples: readonly number[]): number | null {
+  const n = samples.length;
+  if (n < 2) return null;
+  const average = samples.reduce((sum, value) => sum + value, 0) / n;
+  if (!(average > 0)) return null;
+  const variance = samples.reduce((sum, value) => sum + (value - average) ** 2, 0) / (n - 1);
+  return (100 * Math.sqrt(variance / n)) / average;
+}
+
 export function figuresOf(measurement: Measurement): MeasurementFigures {
   const { questions } = measurement;
   const n = questions.length;
   const samples = questions.map((q) => q.agentCuSeconds);
   const average = mean(samples);
-  let precisionPct: number | null = null;
-  if (n >= 2 && average > 0) {
-    const variance = samples.reduce((sum, value) => sum + (value - average) ** 2, 0) / (n - 1);
-    precisionPct = (100 * Math.sqrt(variance / n)) / average;
-  }
   const daxQueries = questions.reduce((sum, q) => sum + q.daxQueries, 0);
   const daxCuSecondsTotal = questions.reduce((sum, q) => sum + q.daxCuSeconds, 0);
   return {
@@ -271,7 +306,7 @@ export function figuresOf(measurement: Measurement): MeasurementFigures {
     agentName: measurement.agentName,
     agentCuSeconds: average,
     agentSamples: samples,
-    precisionPct,
+    precisionPct: precisionPctOf(samples),
     meanBillingRows: mean(questions.map((q) => q.agentBillingRows)),
     meanDaxQueries: daxQueries / n,
     daxQueries,

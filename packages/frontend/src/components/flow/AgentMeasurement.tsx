@@ -65,6 +65,7 @@ function MeasuredFigureForm({ today, onUse }: { today: string; onUse: (input: Ty
  */
 export function AgentMeasurement({ measured, api, today = todayUtc() }: { measured: AgentMeasured | null; api: MeasurementApi; today?: string }) {
   const input = useRef<HTMLInputElement>(null);
+  const loadButton = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
   const [typing, setTyping] = useState(false);
@@ -115,14 +116,24 @@ export function AgentMeasurement({ measured, api, today = todayUtc() }: { measur
             event.target.value = '';
           }}
         />
-        <Button size="sm" onClick={() => input.current?.click()}>
+        <Button ref={loadButton} size="sm" onClick={() => input.current?.click()}>
           Load a measurement
         </Button>
         <Button size="sm" variant="ghost" aria-expanded={typing} onClick={() => setTyping((open) => !open)}>
           I have a measured figure
         </Button>
         {measured ? (
-          <Button size="sm" variant="ghost" onClick={api.remove}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              // What was said of the last file is not true of what is left, and the button that was pressed goes: the keyboard stays here.
+              setError(null);
+              setNotes([]);
+              loadButton.current?.focus();
+              api.remove();
+            }}
+          >
             Remove the measurement
           </Button>
         ) : null}
@@ -143,6 +154,7 @@ export function AgentMeasurement({ measured, api, today = todayUtc() }: { measur
           onUse={(figure) => {
             setTyping(false);
             setNotes([]);
+            setError(null);
             api.type(figure);
           }}
         />

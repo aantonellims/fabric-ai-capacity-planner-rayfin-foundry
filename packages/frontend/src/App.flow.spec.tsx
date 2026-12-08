@@ -303,12 +303,15 @@ describe('the model-first flow', () => {
     await waitFor(() => expect(within(step(4)).getByLabelText('Data agent cost per question')).toHaveValue('500'));
     expect(within(step(4)).queryByRole('alert')).toBeNull();
     expect(within(step(4)).getByText(/^Measured on 2 questions, 8 Dec 2026 · Contoso orders agent\. The agent’s own rows only/)).toBeInTheDocument();
-    // Two questions are few: the agent's figure and the cost of a query it set both say so.
+    // The agent's figure and the cost of a query it set both say so: two questions are few.
     expect(within(step(4)).getAllByText('Few questions')).toHaveLength(2);
-    const estimate = within(step(4)).getByRole('group', { name: 'Estimate with' });
-    expect(within(estimate).getByRole('radio', { name: 'Measured · 500' })).toBeChecked();
-    // Its queries are measured too: 1.5 a question, and 1.5 CU-s of DAX over 3 queries, 0.5 CU-s each.
+    // Another basis is not offered while a measurement is held: Remove is the one way out of it, never a keystroke on a radio.
+    expect(within(step(4)).queryByRole('group', { name: 'Estimate with' })).toBeNull();
+    expect(within(step(4)).queryByLabelText('Input tokens')).toBeNull();
+    // Its queries are measured too: 1.5 a question, and 1.5 CU-s of DAX over 3 queries, 0.5 CU-s each, and the field no longer calls them an assumption.
     expect(within(step(4)).getByLabelText('Queries per question')).toHaveValue('1.5');
+    expect(within(step(4)).queryByText('An assumption: the app does not measure it.')).toBeNull();
+    expect(within(step(4)).getByText('Set by your measurement of the data agent.')).toBeInTheDocument();
     expect(within(step(4)).getByLabelText('Cost of a query')).toHaveValue('0.5');
     expect(within(step(4)).getByText(/^Set by your measurement of Contoso orders agent \(2 questions\): 1\.5 queries a question at 0\.5 CU-s each\./)).toBeInTheDocument();
     // It changed nothing else: not the capacity, nor the people, nor the model.

@@ -95,6 +95,7 @@ function QueryFields({
   mean,
   queries,
   rlsExtraPct,
+  measured = false,
   costTip,
   onMean,
   onQueries,
@@ -103,6 +104,8 @@ function QueryFields({
   queries: number;
   /** The extra cost planned for row-level security, when it applies. */
   rlsExtraPct?: number;
+  /** A measurement of the data agent set the queries per question: they are not an assumption. */
+  measured?: boolean;
   /** Where the cost of a query comes from. */
   costTip: Explanation;
   onMean: (mean: number) => void;
@@ -124,7 +127,15 @@ function QueryFields({
           onChange={onMean}
           info={costTip}
         />
-        <NumberField label="Queries per question" hint="An assumption: the app does not measure it." min={1} max={100} value={queries} onChange={onQueries} info={explainQueriesPerQuestion(queries)} />
+        <NumberField
+          label="Queries per question"
+          hint={measured ? 'Set by your measurement of the data agent.' : 'An assumption: the app does not measure it.'}
+          min={1}
+          max={100}
+          value={queries}
+          onChange={onQueries}
+          info={explainQueriesPerQuestion(queries, { measured })}
+        />
       </div>
       {mean > 0 ? (
         <div data-explains="" className="flex items-start gap-100">
@@ -641,6 +652,7 @@ function QueryCostCard({ model, named, profile, calibration, everyDay, security,
         mean={mean}
         queries={profile.queriesPerQuestion}
         rlsExtraPct={profile.rlsExtraPct}
+        measured={measuredDaxOf(profile) !== null}
         costTip={costTip}
         onMean={(next) => flow.editCost(model.id, { mean: next })}
         onQueries={(next) => flow.editCost(model.id, { queriesPerQuestion: next })}
@@ -700,6 +712,8 @@ export interface AgentCostValue {
   cuSeconds: number | null;
   /** The measurement the figure rests on, while the plan still holds the figure it gave. */
   measured?: AgentMeasured | null;
+  /** The forecast draws the agent's cost from the questions of that measurement (they are still there and still average the figure). */
+  questionsKept?: boolean;
 }
 
 interface AgentReference {
@@ -779,7 +793,6 @@ function AgentCostSection({
 
   const options: { value: AgentBasis; label: string }[] = [{ value: 'tokens', label: fromTokens > 0 ? `Tokens · ${formatInt(fromTokens)}` : 'Tokens' }];
   if (capacity !== null) options.push({ value: 'agents', label: `This capacity’s agents · ${formatInt(capacity)}` });
-  if (measured !== null) options.unshift({ value: 'measured', label: `Measured · ${formatInt(Math.round(measured.cuSeconds))}` });
 
   let tone: Tone = 'neutral';
   let badge = 'Your number';
@@ -792,7 +805,7 @@ function AgentCostSection({
     const firm = measured.questions >= FIRM_AGENT_QUESTIONS;
     tone = firm ? 'success' : 'warning';
     badge = firm ? 'Measured' : 'Few questions';
-    text = measuredDetail(measured);
+    text = measuredDetail(measured, agent.questionsKept ?? true);
   } else if (basis === 'tokens') {
     tone = 'neutral';
     badge = 'Your estimate';
@@ -842,15 +855,18 @@ function AgentCostSection({
 
           <AgentMeasurement measured={measured} api={measurement} />
 
-          <Segmented
-            legend="Estimate with"
-            value={basis ?? 'none'}
-            onChange={(next) => {
-              if (next === 'tokens' || next === 'agents') onChange({ cuSeconds: next === 'agents' && capacity !== null ? capacity : fromTokens });
-            }}
-            options={options}
-            info={explainAgentBasis({ tokensCuSeconds: fromTokens, summary: capacity !== null ? summary : null, days: reference?.days ?? 14 })}
-          />
+          {/* While a measurement is held, Remove is the one way out of it: another basis is not a keystroke on a radio away. */}
+          {measured === null ? (
+            <Segmented
+              legend="Estimate with"
+              value={basis ?? 'none'}
+              onChange={(next) => {
+                if (next === 'tokens' || next === 'agents') onChange({ cuSeconds: next === 'agents' && capacity !== null ? capacity : fromTokens });
+              }}
+              options={options}
+              info={explainAgentBasis({ tokensCuSeconds: fromTokens, summary: capacity !== null ? summary : null, days: reference?.days ?? 14 })}
+            />
+          ) : null}
 
           {basis === 'tokens' ? (
             <div className="flex flex-col gap-200">
@@ -1223,6 +1239,7 @@ export function ByHandCost({
             <QueryFields
               mean={meanOf(profile)}
               queries={profile.queriesPerQuestion}
+              measured={measuredDaxOf(profile) !== null}
               costTip={explainByHandQueryCost()}
               onMean={(mean) => onProfileChange(profile.id, { mean })}
               onQueries={(queriesPerQuestion) => onProfileChange(profile.id, { queriesPerQuestion })}

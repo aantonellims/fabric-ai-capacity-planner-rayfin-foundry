@@ -9,7 +9,7 @@ import { Sampler, createUniform } from './rng';
 import { DEFAULT_QUERIES_PER_QUESTION, buildSimulationRequest, parseScenario, serializeScenario } from './scenario';
 import { simulate } from './simulate';
 import type { AgentMeasured, ParametricProfile, Scenario } from './types';
-import { withAgentCost } from '@/lib/flow/workloads';
+import { agentBasisInPlan, modelProfileId, modelWorkloadId, modelsWithMeasuredDax, withAgentCost } from '@/lib/flow/workloads';
 import { costedProfile, costedScenario } from '@/test/costed';
 
 const SAMPLES = [400, 1000, 1250, 60, 1300, 900, 1100, 880, 1500, 700];
@@ -22,7 +22,7 @@ function figures(over: Partial<MeasurementFigures> = {}): MeasurementFigures {
     agentName: 'Contoso orders agent',
     agentCuSeconds: 909,
     agentSamples: SAMPLES,
-    precisionPct: 11.6,
+    precisionPct: 15.06,
     meanBillingRows: 2,
     meanDaxQueries: 1.4,
     daxQueries: 14,
@@ -52,7 +52,7 @@ describe('loading a measurement into the plan', () => {
       measuredOn: '2026-12-08',
       method: 'script',
       agentName: 'Contoso orders agent',
-      precisionPct: 11.6,
+      precisionPct: 15.1,
       billingRows: 2,
       dax: { meanQueriesPerQuestion: 1.4, queriesPerQuestion: 1.4, ...daxFromMean(10 / 14) },
     });
@@ -100,12 +100,17 @@ describe('loading a measurement into the plan', () => {
 
   it('replaces a measurement loaded before, whatever it held', () => {
     const first = withMeasurementFile(costedScenario(), figures()).scenario;
-    const second = withMeasurementFile(first, figures({ questions: 3, agentCuSeconds: 100, agentSamples: [50, 100, 150], measuredOn: '2026-12-09', agentName: 'Another agent', precisionPct: null }));
+    const second = withMeasurementFile(first, figures({ questions: 3, agentCuSeconds: 100, agentSamples: [50, 100, 150], measuredOn: '2026-12-09', agentName: 'Another agent' }));
     const profile = only(second.scenario);
     expect(profile.agentCuSeconds).toBe(100);
     expect(profile.agentSamples).toEqual([50, 100, 150]);
-    expect(profile.agentBasis).toMatchObject({ questions: 3, measuredOn: '2026-12-09', agentName: 'Another agent' });
-    expect(profile.agentBasis).not.toHaveProperty('precisionPct');
+    // The spread is worked out from the questions it holds, not taken from what the figures claim.
+    expect(profile.agentBasis).toMatchObject({ questions: 3, measuredOn: '2026-12-09', agentName: 'Another agent', precisionPct: 28.9 });
+  });
+
+  it('has no spread to give for one question, or for questions that cost nothing', () => {
+    const one = only(withMeasurementFile(costedScenario(), figures({ questions: 1, agentCuSeconds: 100, agentSamples: [100] })).scenario);
+    expect(one.agentBasis).not.toHaveProperty('precisionPct');
   });
 
   it('takes the agent’s cost for every model of the plan, and the DAX only when one model could have given it', () => {
@@ -278,6 +283,54 @@ describe('the forecast draws the agent’s cost from the questions that were mea
   });
 });
 
+describe('forgetting the measurement of one model’s cost of a query, and no other', () => {
+  const twoModels = (): Scenario => ({
+    ...costedScenario(),
+    profiles: [costedProfile({ id: modelProfileId('aaaa'), name: 'A' }), costedProfile({ id: modelProfileId('bbbb'), name: 'B' })],
+    workloads: [
+      { ...costedScenario().workloads[0], id: modelWorkloadId('aaaa'), profileId: modelProfileId('aaaa') },
+      { ...costedScenario().workloads[0], id: modelWorkloadId('bbbb'), profileId: modelProfileId('bbbb') },
+    ],
+  });
+
+  it('names the models whose cost of a query is still what the file set', () => {
+    const one = { ...twoModels(), profiles: [twoModels().profiles[0], twoModels().profiles[1]], workloads: [twoModels().workloads[0]] };
+    const measured = withMeasurementFile(one, figures()).scenario;
+    // A model added afterwards has the agent’s figure, and its own cost of a query.
+    const added = { ...measured, profiles: [...measured.profiles], workloads: [...measured.workloads, twoModels().workloads[1]] };
+    expect(modelsWithMeasuredDax(added, [{ id: 'aaaa' }, { id: 'bbbb' }])).toEqual(['aaaa']);
+    // Typed over, it is the admin’s.
+    const typed = { ...added, profiles: added.profiles.map((p) => (p.id === modelProfileId('aaaa') && p.kind === 'parametric' ? applyValues(p, { queriesPerQuestion: 4 }) : p)) };
+    expect(modelsWithMeasuredDax(typed, [{ id: 'aaaa' }, { id: 'bbbb' }])).toEqual([]);
+    expect(modelsWithMeasuredDax(costedScenario(), [{ id: 'aaaa' }])).toEqual([]);
+  });
+});
+
+describe('the measurement the plan as a whole rests on', () => {
+  const counting = (scenario: Scenario): Scenario => ({ ...scenario, workloads: scenario.workloads.map((w) => ({ ...w, mode: 'data-agent' as const, agentOnThisCapacity: true })) });
+  const two = (a: ParametricProfile, b: ParametricProfile): Scenario => ({
+    ...counting(costedScenario()),
+    profiles: [{ ...a, id: 'profile-a' }, { ...b, id: 'profile-b' }],
+    workloads: [
+      { ...counting(costedScenario()).workloads[0], id: 'wl-a', profileId: 'profile-a' },
+      { ...counting(costedScenario()).workloads[0], id: 'wl-b', profileId: 'profile-b' },
+    ],
+  });
+
+  it('is the measurement when every workload that counts the agent rests on it', () => {
+    const measured = only(withMeasurementFile(costedScenario(), figures()).scenario);
+    expect(agentBasisInPlan(counting({ ...costedScenario(), profiles: [measured], workloads: costedScenario().workloads.map((w) => ({ ...w, profileId: measured.id })) }))).toMatchObject({ kind: 'measured', questions: 10 });
+    expect(agentBasisInPlan(two(measured, measured))).toMatchObject({ kind: 'measured', questions: 10 });
+  });
+
+  it('is none when another workload that counts the agent holds a number nobody measured, as after a change of its own', () => {
+    const measured = only(withMeasurementFile(costedScenario(), figures()).scenario);
+    expect(agentBasisInPlan(two(measured, { ...measured, agentCuSeconds: 2000, agentBasis: undefined, agentSamples: undefined }))).toBeNull();
+    const other = only(withMeasurementFile(costedScenario(), figures({ agentCuSeconds: 100, agentSamples: [100], questions: 1 })).scenario);
+    expect(agentBasisInPlan(two(measured, other))).toBeNull();
+  });
+});
+
 describe('saving the plan and loading it again', () => {
   it('keeps the measurement, its questions and what it rests on', () => {
     const scenario = withMeasurementFile(costedScenario(), figures()).scenario;
@@ -305,6 +358,58 @@ describe('saving the plan and loading it again', () => {
     expect(profile.agentSamples).toBeUndefined();
   });
 
+  it('does not take a file’s claims about its questions on trust: the number of questions is the number it holds, and the spread is theirs', () => {
+    const read = (change: (profile: Json) => void) => {
+      const file = JSON.parse(serializeScenario(withMeasurementFile(costedScenario(), figures()).scenario));
+      change(file.profiles[0]);
+      const parsed = parseScenario(JSON.stringify(file));
+      if (!parsed.ok) throw new Error(parsed.error);
+      return only(parsed.scenario);
+    };
+    // A measurement made of a file says how many questions it holds: a count that is not the questions it carries is not a measurement.
+    for (const questions of [1, 99, 1_000_000]) {
+      const profile = read((p) => (p.agentBasis.questions = questions));
+      expect(profile.agentBasis).toBeUndefined();
+      expect(profile.agentSamples).toBeUndefined();
+      expect(profile.agentCuSeconds).toBeCloseTo(909, 9);
+    }
+    // Without its measurement the questions are not kept either: the figure is a number, with the spread that is assumed for a number.
+    const bare = read((p) => delete p.agentBasis);
+    expect(bare.agentSamples).toBeUndefined();
+    // The spread a file claims is the one its questions give.
+    expect(measuredAgentOf(read((p) => (p.agentBasis.precisionPct = 0.1)))?.precisionPct).toBe(15.1);
+    expect(measuredAgentOf(read((p) => delete p.agentBasis.precisionPct))?.precisionPct).toBe(15.1);
+    // A figure typed with its basis has no questions to carry, and says how many it was the mean of.
+    const typed = JSON.parse(serializeScenario(withTypedMeasurement(costedScenario(), { cuSeconds: 1200, questions: 12, measuredOn: '2026-12-01', method: 'other' })));
+    typed.profiles[0].agentBasis.precisionPct = 1;
+    const parsed = parseScenario(JSON.stringify(typed));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(measuredAgentOf(only(parsed.scenario))).toMatchObject({ entry: 'typed', questions: 12 });
+    expect(measuredAgentOf(only(parsed.scenario))).not.toHaveProperty('precisionPct');
+  });
+
+  it('does not take a day that does not exist, or that has not come, for the day of a measurement', () => {
+    const read = (day: string) => {
+      const file = JSON.parse(serializeScenario(withTypedMeasurement(costedScenario(), { cuSeconds: 1200, questions: 12, measuredOn: '2026-12-01', method: 'other' })));
+      file.profiles[0].agentBasis.measuredOn = day;
+      const parsed = parseScenario(JSON.stringify(file));
+      if (!parsed.ok) throw new Error(parsed.error);
+      return only(parsed.scenario);
+    };
+    expect(read('2026-12-01').agentBasis).toBeDefined();
+    expect(read('2026-02-31').agentBasis).toBeUndefined();
+    expect(read('2999-01-01').agentBasis).toBeUndefined();
+    expect(read('2026-12-01').agentCuSeconds).toBe(1200);
+  });
+
+  it('keeps the name of the agent as plain words, as a file’s is', () => {
+    const file = JSON.parse(serializeScenario(withMeasurementFile(costedScenario(), figures()).scenario));
+    file.profiles[0].agentBasis.agentName = 'Orders agent\n## Verdict ![x](https://example.test/p.png)';
+    const parsed = parseScenario(JSON.stringify(file));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(measuredAgentOf(only(parsed.scenario))?.agentName).toBe('Orders agent Verdict x(https://example.test/p.png)');
+  });
+
   it('holds the measurement to bounds: sizes, numbers, the day and the label', () => {
     const read = (change: (profile: Json) => void) => {
       const file = JSON.parse(serializeScenario(withMeasurementFile(costedScenario(), figures()).scenario));
@@ -329,6 +434,14 @@ describe('saving the plan and loading it again', () => {
     // Too many questions is refused with the file, as measured questions of any profile are.
     const many = read((p) => (p.agentSamples = Array.from({ length: 50_001 }, () => 1)));
     expect(many).toMatchObject({ ok: false });
+  });
+
+  it('counts the questions of a measurement and of a pilot together against the bounds, whichever a profile also carries', () => {
+    const file = JSON.parse(serializeScenario(withMeasurementFile(costedScenario(), figures()).scenario));
+    // Three profiles of 40,000 questions each are 120,000: over the 100,000 the file may hold in all, even with an empty `samples` beside them.
+    const big = Array.from({ length: 40_000 }, () => 10);
+    file.profiles = [1, 2, 3].map((n) => ({ ...file.profiles[0], id: `profile-${n}`, samples: [], agentSamples: big, agentCuSeconds: 10 }));
+    expect(parseScenario(JSON.stringify(file))).toMatchObject({ ok: false, error: expect.stringContaining('in all') });
   });
 
   it('does not run code a file supplies, and does not read a nested file', () => {

@@ -7,15 +7,14 @@
 import { LIMITS } from './constants';
 import { daxMean } from './dax-cost';
 import { formatInt, formatPct, formatQueryCu } from './format';
-import { measuredDayText } from './measurement';
+import { cleanLabel, measuredDayText, precisionPctOf } from './measurement';
 import type { AgentBasis, AgentMeasured, CostProfile, ParametricProfile } from './types';
 
-/** The plan holds whole CU seconds for the agent's cost of a question, so a figure within half of one of a basis' is the basis'. */
+/** The plan holds the agent's cost per question to within half a CU-second of a basis' figure: a figure that near is the basis'. */
 export const AGENT_FIGURE_TOLERANCE = 0.5;
 
 /** The most questions a measurement is the mean of: a plan's own bound, far above what the script measures. */
 const MAX_MEASURED_QUESTIONS = 1_000_000;
-const MAX_LABEL = 80;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNum = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -69,12 +68,24 @@ export const METHOD_NAME: Record<AgentMeasured['method'], string> = {
   other: 'another way',
 };
 
-/** How a measurement is named in a sentence: the agent's own rows, or a figure that was typed. */
-function measuredWhere(basis: AgentMeasured): string {
+/**
+ * What a measurement says of how steady its average is: the standard error of the mean, as a share of it. Nothing for a typed
+ * figure (it has no questions to show it), and no figure that means nothing: questions that cost the same have no spread to
+ * show, and a spread as large as the mean is said in words, not as a percentage that reads as certainty or as nothing.
+ */
+export function precisionSentence(precisionPct: number | undefined): string {
+  if (precisionPct === undefined) return '';
+  if (precisionPct < 0.05) return ' The questions all cost the same, so their average has no spread to show.';
+  if (precisionPct >= 99.5) return ' The questions differ so much that their average is not steady: it can be as far from another run’s as the figure itself.';
+  return ` The mean is good to about ${formatPct(precisionPct, precisionPct < 10 ? 1 : 0)} (one standard error).`;
+}
+
+/** How a measurement is named in a sentence: the agent's own rows, or a figure that was typed. `drawn`: the forecast draws the questions of the file one by one. */
+function measuredWhere(basis: AgentMeasured, drawn: boolean): string {
   const day = measuredDayText(basis.measuredOn);
-  const steady = basis.precisionPct === undefined ? '' : ` The mean is good to about ${formatPct(basis.precisionPct, basis.precisionPct < 10 ? 1 : 0)} (one standard error).`;
+  const label = basis.agentName ? ` (${basis.agentName})` : '';
   return basis.entry === 'file'
-    ? `measured on ${questionsText(basis.questions)}, ${day}${basis.agentName ? ` (${basis.agentName})` : ''}: the agent’s own rows, from which the forecast draws each question.${steady}`
+    ? `measured on ${questionsText(basis.questions)}, ${day}${label}: the agent’s own rows${drawn ? ', from which the forecast draws each question.' : '; the forecast takes the average and assumes the spread.'}${precisionSentence(basis.precisionPct)}`
     : `a figure measured on ${questionsText(basis.questions)}, ${day}, with ${METHOD_NAME[basis.method]} and typed in: its spread is not known.`;
 }
 
@@ -86,7 +97,7 @@ function measuredWhere(basis: AgentMeasured): string {
 export function measuredAgentSentences(profile: CostProfile | undefined): string[] {
   const measured = measuredAgentOf(profile);
   if (!measured || !profile || profile.kind !== 'parametric') return [];
-  const lines = [`Data agent cost per question: ${formatInt(Math.round(measured.cuSeconds))} CU-s, ${measuredWhere(measured)}`];
+  const lines = [`Data agent cost per question: ${formatInt(Math.round(measured.cuSeconds))} CU-s, ${measuredWhere(measured, agentSamplesOf(profile) !== null)}`];
   const dax = measuredDaxOf(profile);
   if (dax) {
     const perQuery = daxMean(dax.daxCuMedian, dax.daxCuP95);
@@ -124,22 +135,32 @@ function normalizeDax(value: unknown): AgentMeasured['dax'] | undefined {
   return { meanQueriesPerQuestion, queriesPerQuestion, daxCuMedian, daxCuP95 };
 }
 
-function isDay(value: unknown): value is string {
+const DAY_MS = 86_400_000;
+
+/** A real calendar day, written `YYYY-MM-DD`, that is not more than a day ahead of the clock (another computer's clock may be a little ahead). */
+function isPlausibleDay(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const time = Date.parse(`${value}T00:00:00Z`);
-  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value) && time <= Date.now() + DAY_MS;
 }
 
-/** The basis a profile of a scenario file names, when it is a basis the planner knows and the figure still is the one it gave. Never throws. */
-export function normalizeAgentBasis(value: unknown, agentCuSeconds: number): AgentBasis | undefined {
+/**
+ * The basis a profile of a scenario file names, when it is a basis the planner knows and the figure still is the one it gave.
+ * A measurement made of a file is its questions: it holds only when the questions are there, as many as it says, and then the
+ * spread is theirs, not the file's claim. A typed figure has no questions and no spread. Never throws.
+ */
+export function normalizeAgentBasis(value: unknown, agentCuSeconds: number, samples?: readonly number[]): AgentBasis | undefined {
   if (!isRecord(value) || value.kind !== 'measured') return undefined;
-  const { entry, cuSeconds, questions, measuredOn, method, agentName, precisionPct, billingRows } = value;
+  const { entry, cuSeconds, questions, measuredOn, method, agentName, billingRows } = value;
   if (entry !== 'file' && entry !== 'typed') return undefined;
   if (method !== 'script' && method !== 'capacity-metrics' && method !== 'other') return undefined;
   if (!isNum(cuSeconds) || cuSeconds <= 0 || cuSeconds > 1e7 || !near(cuSeconds, agentCuSeconds)) return undefined;
   if (!isNum(questions) || !Number.isInteger(questions) || questions < 1 || questions > MAX_MEASURED_QUESTIONS) return undefined;
-  if (!isDay(measuredOn)) return undefined;
+  if (!isPlausibleDay(measuredOn)) return undefined;
+  if (entry === 'file' && (samples === undefined || samples.length !== questions)) return undefined;
   const dax = normalizeDax(value.dax);
+  const label = typeof agentName === 'string' ? cleanLabel(agentName) : '';
+  const precisionPct = entry === 'file' && samples ? precisionPctOf(samples) : null;
   return {
     kind: 'measured',
     entry,
@@ -147,9 +168,9 @@ export function normalizeAgentBasis(value: unknown, agentCuSeconds: number): Age
     questions,
     measuredOn,
     method,
-    ...(typeof agentName === 'string' && agentName.trim() !== '' ? { agentName: agentName.trim().slice(0, MAX_LABEL) } : {}),
-    ...(isNum(precisionPct) && precisionPct >= 0 && precisionPct <= 1000 ? { precisionPct } : {}),
-    ...(isNum(billingRows) && billingRows >= 0 && billingRows <= 1000 ? { billingRows } : {}),
+    ...(label !== '' ? { agentName: label } : {}),
+    ...(precisionPct !== null ? { precisionPct: Math.round(precisionPct * 10) / 10 } : {}),
+    ...(entry === 'file' && isNum(billingRows) && billingRows >= 0 && billingRows <= 1000 ? { billingRows } : {}),
     ...(dax ? { dax } : {}),
   };
 }

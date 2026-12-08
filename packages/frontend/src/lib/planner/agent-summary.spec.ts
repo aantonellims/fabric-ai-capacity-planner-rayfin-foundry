@@ -16,7 +16,7 @@ const figures = (over: Partial<MeasurementFigures> = {}): MeasurementFigures => 
   agentName: 'Contoso orders agent',
   agentCuSeconds: 909,
   agentSamples: [400, 1000, 1250, 60, 1300, 900, 1100, 880, 1500, 700],
-  precisionPct: 11.6,
+  precisionPct: 15.06,
   meanBillingRows: 2,
   meanDaxQueries: 1.4,
   daxQueries: 14,
@@ -35,9 +35,26 @@ describe('what the plan says of a measured data agent cost', () => {
     const { scenario } = withMeasurementFile(costedScenario(), figures());
     const [agent, dax] = measuredAgentSentences(scenario.profiles[0]);
     expect(agent).toBe(
-      'Data agent cost per question: 909 CU-s, measured on 10 questions, 8 Dec 2026 (Contoso orders agent): the agent’s own rows, from which the forecast draws each question. The mean is good to about 12% (one standard error).'
+      'Data agent cost per question: 909 CU-s, measured on 10 questions, 8 Dec 2026 (Contoso orders agent): the agent’s own rows, from which the forecast draws each question. The mean is good to about 15% (one standard error).'
     );
     expect(dax).toBe('DAX: 1.4 queries per question at 0.71 CU-s each, from the same measurement, read from the capacity events of the accelerator.');
+  });
+
+  it('says that the forecast draws each question only while it does: with the questions gone the figure is an average with the spread that is assumed', () => {
+    const { scenario } = withMeasurementFile(costedScenario(), figures());
+    const [agent] = measuredAgentSentences({ ...scenario.profiles[0], agentSamples: undefined } as typeof scenario.profiles[0]);
+    expect(agent).toContain('measured on 10 questions, 8 Dec 2026 (Contoso orders agent)');
+    expect(agent).not.toContain('draws each question');
+    expect(agent).toContain('the forecast takes the average and assumes the spread');
+  });
+
+  it('does not write a spread that means nothing: none from questions that cost the same, and no 100% for a spread as large as the mean', () => {
+    const same = withMeasurementFile(costedScenario(), figures({ questions: 4, agentCuSeconds: 500, agentSamples: [500, 500, 500, 500] })).scenario;
+    expect(measuredAgentSentences(same.profiles[0])[0]).toContain('The questions all cost the same, so their average has no spread to show.');
+    const wide = withMeasurementFile(costedScenario(), figures({ questions: 3, agentCuSeconds: 100, agentSamples: [0, 0, 300] })).scenario;
+    const [line] = measuredAgentSentences(wide.profiles[0]);
+    expect(line).toContain('The questions differ so much that their average is not steady: it can be as far from another run’s as the figure itself.');
+    expect(line).not.toMatch(/100%/);
   });
 
   it('says of a figure the admin typed that it has no spread to show', () => {

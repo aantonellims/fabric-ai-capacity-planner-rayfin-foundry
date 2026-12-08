@@ -12,7 +12,8 @@ import type { ProbeSettings } from '@/lib/advisor/probe-settings';
 import { daxUsable } from '@/lib/flow/history';
 import { marginNote } from '@/lib/flow/cost-checks';
 import type { ModelChoice } from '@/lib/flow/models';
-import { agentBasisInPlan, agentCostOf } from '@/lib/flow/workloads';
+import { agentBasisInPlan, agentCostOf, agentProfileOf } from '@/lib/flow/workloads';
+import { agentSamplesOf } from '@/lib/planner/agent-basis';
 import type { Baseline, Scenario, UsagePattern, Workload } from '@/lib/planner/types';
 
 export interface FlowStepsProps {
@@ -101,7 +102,8 @@ export function FlowSteps({
   const byHand = flow.selected.length === 0 && (flow.acks.capacity || flow.acks.usage || flow.acks.cost);
   const [modelStatus, loadStatus, usageStatus, costStatus] = statuses(flow, byHand);
   const { workloads, profiles } = scenario;
-  const agent = { ...agentCostOf(scenario), measured: agentBasisInPlan(scenario) };
+  const agentProfile = agentProfileOf(scenario);
+  const agent = { ...agentCostOf(scenario), measured: agentBasisInPlan(scenario), questionsKept: agentProfile !== null && agentSamplesOf(agentProfile) !== null };
 
   return (
     <>

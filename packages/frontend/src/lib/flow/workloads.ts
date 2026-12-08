@@ -3,7 +3,7 @@
  * each with a cost profile of its own (the DAX cost differs by model, the data agent's does not). The
  * workloads the flow makes are told apart by their id, so anything the admin added by hand is left alone.
  */
-import { agentBasisOf } from '@/lib/planner/agent-basis';
+import { agentBasisOf, measuredDaxOf } from '@/lib/planner/agent-basis';
 import { daxFromMean } from '@/lib/planner/dax-cost';
 import { UNMEASURED_NAME } from '@/lib/planner/profiles';
 import { STARTER_PROFILE_ID, defaultWorkload, unmeasuredProfile } from '@/lib/planner/scenario';
@@ -35,9 +35,28 @@ export function agentProfileOf(scenario: Pick<Scenario, 'workloads' | 'profiles'
   return profile?.kind === 'parametric' ? profile : null;
 }
 
-/** The measurement the plan's agent cost rests on, while the plan still holds the figure it gave. */
+/**
+ * The measurement the plan's agent cost rests on: the one every workload that counts the agent rests on, while the plan still holds the
+ * figure it gave. Null when one of them holds another number, or a measurement of its own: the plan is not measured as a whole.
+ */
 export function agentBasisInPlan(scenario: Pick<Scenario, 'workloads' | 'profiles'>): AgentBasis | null {
-  return agentBasisOf(agentProfileOf(scenario) ?? undefined);
+  const counting = scenario.workloads.filter((w) => w.mode === 'data-agent' && w.agentOnThisCapacity);
+  const considered = counting.length > 0 ? counting : scenario.workloads.slice(0, 1);
+  const bases = considered.map((w) => agentBasisOf(scenario.profiles.find((p) => p.id === w.profileId)));
+  const [first] = bases;
+  if (!first || bases.some((b) => b === null)) return null;
+  const same = bases.every((b) => b !== null && b.entry === first.entry && b.cuSeconds === first.cuSeconds && b.questions === first.questions && b.measuredOn === first.measuredOn);
+  return same ? first : null;
+}
+
+/** The profile the plan's agent figure is read from, when the plan as a whole rests on a measurement: what the summary and the assumptions say it is made of. */
+export function measuredProfileOf(scenario: Pick<Scenario, 'workloads' | 'profiles'>): ParametricProfile | undefined {
+  return agentBasisInPlan(scenario) === null ? undefined : (agentProfileOf(scenario) ?? undefined);
+}
+
+/** The chosen models whose cost of a query is still what a measurement of the data agent set: the ones that go back to their history when it is removed. */
+export function modelsWithMeasuredDax(scenario: Pick<Scenario, 'profiles'>, models: readonly { id: string }[]): string[] {
+  return models.filter((m) => measuredDaxOf(scenario.profiles.find((p) => p.id === modelProfileId(m.id))) !== null).map((m) => m.id);
 }
 
 /** The data agent's figure on a profile, with the questions it was made from and its basis: what a profile added later is given. */

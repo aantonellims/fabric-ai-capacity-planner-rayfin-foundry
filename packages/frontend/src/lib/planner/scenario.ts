@@ -313,9 +313,11 @@ function normalizeProfile(value: unknown, notes: ProfileNotes): CostProfile | nu
     const median = num(value.daxCuMedian, 0, 0, 1e6);
     const rlsExtraPct = typeof value.rlsExtraPct === 'number' ? num(value.rlsExtraPct, 0, 0, MAX_RLS_EXTRA_PCT) : undefined;
     const agentCuSeconds = agentCuSecondsOf(value);
-    // What the agent's cost rests on counts only while the file's own figure is the one it gave.
-    const agentBasis = normalizeAgentBasis(value.agentBasis, agentCuSeconds);
-    const agentSamples = normalizeAgentSamples(value.agentSamples, agentCuSeconds);
+    // What the agent's cost rests on counts only while the file's own figure is the one it gave. The questions of a measurement
+    // are kept with the measurement they make (a file's, which is its questions): without it the figure is a number.
+    const questions = normalizeAgentSamples(value.agentSamples, agentCuSeconds);
+    const agentBasis = normalizeAgentBasis(value.agentBasis, agentCuSeconds, questions);
+    const agentSamples = agentBasis?.entry === 'file' ? questions : undefined;
     return {
       kind: 'parametric',
       id,
@@ -355,15 +357,16 @@ function profileLimitError(profiles: readonly unknown[]): string | null {
   let measured = 0;
   for (const item of profiles) {
     if (!isRecord(item)) continue;
-    // The measured questions of a pilot, or the questions a measurement of the data agent was made from.
-    const questions = Array.isArray(item.samples) ? item.samples : Array.isArray(item.agentSamples) ? item.agentSamples : null;
-    if (questions === null) continue;
-    if (questions.length > LIMITS.maxProfileSamples) {
-      return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
-    }
-    measured += questions.length;
-    if (measured > LIMITS.maxScenarioSamples) {
-      return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
+    // The measured questions of a pilot, and the questions a measurement of the data agent was made from: both count, whatever else a profile carries.
+    for (const questions of [item.samples, item.agentSamples]) {
+      if (!Array.isArray(questions)) continue;
+      if (questions.length > LIMITS.maxProfileSamples) {
+        return `A cost profile in this file holds more than ${LIMITS.maxProfileSamples.toLocaleString('en-US')} measured questions, which is more than the planner reads.`;
+      }
+      measured += questions.length;
+      if (measured > LIMITS.maxScenarioSamples) {
+        return `The cost profiles in this file hold more than ${LIMITS.maxScenarioSamples.toLocaleString('en-US')} measured questions in all, which is more than the planner reads.`;
+      }
     }
   }
   return null;

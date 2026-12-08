@@ -119,3 +119,12 @@ test('a reader may ignore what it does not know: fields that a later version add
   assert.deepEqual(errorsAfter((json) => { json.summary.meanCuSeconds += 0.0009; json.questions[0].totalCuSeconds += 0.001; }), []);
   assert.deepEqual(errorsAfter((json) => { json.measuredAt = '2026-12-08T11:00:00.250Z'; }), []);
 });
+
+test('a file that holds objects in place of text is refused, not thrown at: the validator reads what the app reads', () => {
+  for (const field of ['workspaceId', 'agentId']) {
+    const hostile = { toString: 1 };
+    const errors = errorsAfter((json) => { json.agent[field] = hostile; });
+    assert.match(errors.join('\n'), new RegExp(`agent\\.${field} must be a GUID`));
+  }
+  assert.match(errorsAfter((json) => { json.agent.name = { toString: 1 }; }).join('\n'), /agent\.name must be text/);
+});
