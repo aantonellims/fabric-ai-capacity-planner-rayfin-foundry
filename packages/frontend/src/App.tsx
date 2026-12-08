@@ -12,6 +12,7 @@ import type { ImportedLoad } from '@/components/inputs/CapacitySection';
 import { GrowthSection, PolicySection, UsageSection } from '@/components/inputs/PlanningSections';
 import { MethodView } from '@/components/MethodView';
 import { ResultsPanel } from '@/components/results/ResultsPanel';
+import { ChooseModelCard } from '@/components/results/ChooseModelCard';
 import { Button, Collapsible, TabPanel, Tabs } from '@/components/ui';
 import { useAdvisor } from '@/hooks/use-advisor';
 import { useFlow } from '@/hooks/use-flow';
@@ -190,7 +191,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   }
   useEffect(() => {
     if (!notice) return undefined;
-    const timer = setTimeout(() => setNotice(null), 3500);
+    // A notice with more to read than a few words stays longer.
+    const timer = setTimeout(() => setNotice(null), notice.text.length > 120 ? 12_000 : 3500);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -215,7 +217,7 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
       setLastImport(null);
       // A plan from a file is the admin's own, unless it is only the placeholders saved as they were.
       flow.loadedFromFile(isStarterScenario(result.scenario));
-      setNotice({ tone: 'success', text: 'Scenario loaded.' });
+      setNotice({ tone: 'success', text: ['Scenario loaded.', ...result.notes].join(' ') });
     } else {
       setNotice({ tone: 'danger', text: result.error });
     }
@@ -246,6 +248,8 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
   const previewText = waitingOn ?? (settling ? 'Working out the forecast from your numbers…' : null);
   const preview = previewText !== null;
   if (preview !== showingPreview) setShowingPreview(preview);
+  // With no model chosen and nothing entered by hand there is nothing of the admin's to forecast from: no forecast is shown, not even a greyed one.
+  const chooseModel = flow.selected.length === 0 && !byHand && !flow.readiness.ready;
 
   // The dialog reads from the chosen source (FUAM to start) or takes hourly values by hand. What it applies stands in for the flow's own reading.
   const applyImportedLoad = (next: Baseline, info: BaselineImportInfo) => {
@@ -520,19 +524,23 @@ function App({ flowServices }: { /** The outside world of the flow. Tests pass a
               </aside>
 
               <section id="forecast" tabIndex={-1} aria-label="Forecast" className="min-w-0">
-                <ResultsPanel
-                  scenario={scenario}
-                  planner={planner}
-                  preview={previewText}
-                  previewAction={previewAction}
-                  confidence={flow.confidence}
-                  onFocus={setFocusSku}
-                  onCalibrate={() => setTab('calibrate')}
-                  onMethod={() => setTab('method')}
-                  onCountAgent={showAgentCost}
-                  loadMode={flow.load.status === 'ready' && flow.imported === null ? flow.mode : null}
-                  loadDay={flow.load.status === 'ready' && flow.imported === null && flow.profile?.days === 1 ? flow.profile.label : null}
-                />
+                {chooseModel ? (
+                  <ChooseModelCard />
+                ) : (
+                  <ResultsPanel
+                    scenario={scenario}
+                    planner={planner}
+                    preview={previewText}
+                    previewAction={previewAction}
+                    confidence={flow.confidence}
+                    onFocus={setFocusSku}
+                    onCalibrate={() => setTab('calibrate')}
+                    onMethod={() => setTab('method')}
+                    onCountAgent={showAgentCost}
+                    loadMode={flow.load.status === 'ready' && flow.imported === null ? flow.mode : null}
+                    loadDay={flow.load.status === 'ready' && flow.imported === null && flow.profile?.days === 1 ? flow.profile.label : null}
+                  />
+                )}
               </section>
             </div>
           </TabPanel>

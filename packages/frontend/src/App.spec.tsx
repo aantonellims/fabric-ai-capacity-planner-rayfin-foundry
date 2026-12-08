@@ -21,26 +21,37 @@ const enterByHand = () => fireEvent.click(screen.getByRole('button', { name: 'En
 const countAgent = () => fireEvent.click(screen.getByRole('checkbox', { name: /Also count the data agent’s own cost/ }));
 
 describe('AI Capacity Planner', () => {
-  it('shows the starter scenario only as a preview until a model is chosen', async () => {
+  it('shows no forecast, only what the four steps will read, until a model is chosen', async () => {
     renderApp();
 
-    expect(
-      await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT)
-    ).toBeInTheDocument();
-    expect(screen.getByRole('note')).toHaveTextContent(/Choose a semantic model to start/);
-    expect(within(screen.getByRole('note')).queryByRole('button', { name: /^Go to step/ })).toBeNull();
-    expect(within(screen.getByRole('note')).getByRole('button', { name: 'About the greyed-out forecast' })).toBeInTheDocument();
+    const forecast = screen.getByRole('region', { name: 'Forecast' });
+    expect(await within(forecast).findByRole('heading', { level: 2, name: 'Choose a semantic model to start' })).toBeInTheDocument();
+    // What each step will read, in the order of the steps.
+    const reads = within(forecast).getAllByRole('listitem').map((item) => item.textContent ?? '');
+    expect(reads).toHaveLength(4);
+    expect(reads[0]).toMatch(/^The semantic model\./);
+    expect(reads[1]).toMatch(/^The capacity\..*FUAM/);
+    expect(reads[2]).toMatch(/^The usage\./);
+    expect(reads[3]).toMatch(/^The cost of a query\./);
+
+    // No size, percentage, score or figure of CU-seconds, and no chart: nothing of the admin's stands behind one yet.
+    const text = forecast.textContent ?? '';
+    expect(text).not.toMatch(/\bF\d+\b/);
+    expect(text).not.toContain('%');
+    expect(text).not.toMatch(/confidence/i);
+    expect(text).not.toMatch(/\bCU\b|\bCUs\b|CU-s|CU seconds/i);
+    expect(screen.queryAllByTestId('chart')).toHaveLength(0);
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Go to step/ })).toBeNull();
+
+    // The disclaimer is still in view, in the card as in the header.
+    expect(forecast).toHaveTextContent('This is an estimate and may not be accurate. This planner is not official Microsoft tooling');
+    expect(within(forecast).getByRole('link', { name: /Fabric Capacity Estimator/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy summary' })).toBeDisabled();
-    expect(screen.getAllByTestId('chart').length).toBe(3);
-    // The month sits beside the day, for the capacity the day shows, with what it comes to in words.
-    expect(screen.getByRole('heading', { level: 2, name: 'A month on F64' })).toBeInTheDocument();
-    expect(screen.getByText(/of a typical month goes over the 80% ceiling|of 30 days (go|goes) over the 80% ceiling|No day of a typical month goes over the 80% ceiling/)).toBeInTheDocument();
-    expect(screen.getByText(/The forecast does not know weekdays, so the bars are ranked, not dated/)).toBeInTheDocument();
   });
 
   it('counts the data agent from tokens when there is no history to compare with, and the cost follows the tokens', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT);
 
     enterByHand();
     countAgent();
@@ -60,13 +71,13 @@ describe('AI Capacity Planner', () => {
 
   it('forecasts again when the number of users changes', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT);
 
     enterByHand();
-    countAgent();
-    expect(await screen.findByRole('heading', { level: 2, name: /F64\s*F(128|256)/ }, FORECAST_WAIT)).toBeInTheDocument();
+    // 200 people asking 8 questions a day, each question running 3 queries of 20 CU-seconds, need a bigger capacity; one person does not.
+    fireEvent.change(within(step(4)).getByLabelText('Cost of a query'), { target: { value: '20' } });
+    expect(await screen.findByRole('heading', { level: 2, name: /F64\s*F128/ }, FORECAST_WAIT)).toBeInTheDocument();
 
-    fireEvent.change(within(step(3)).getByLabelText('People using it per day'), { target: { value: '10' } });
+    fireEvent.change(within(step(3)).getByLabelText('People using it per day'), { target: { value: '1' } });
 
     expect(
       await screen.findByRole('heading', { level: 2, name: /F64 is enough/ }, FORECAST_WAIT)
@@ -75,7 +86,6 @@ describe('AI Capacity Planner', () => {
 
   it('starts from the smallest capacity when sizing a new dedicated capacity', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT);
 
     enterByHand();
     fireEvent.click(within(step(2)).getByLabelText('New capacity'));
@@ -87,11 +97,11 @@ describe('AI Capacity Planner', () => {
 
   it('asks what a query costs, not for token settings, and the forecast follows', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT);
 
     enterByHand();
     expect(screen.queryByLabelText(/input tokens|output tokens|served from cache/i)).toBeNull();
     expect(screen.queryByLabelText(/^(Light|Typical|Heavy)$/)).toBeNull();
+    expect(screen.queryByRole('radio', { name: /Light|Typical|Heavy/ })).toBeNull();
     // Nothing is assumed: what a query costs starts empty, and the forecast stays a preview until it is typed.
     expect(within(step(4)).getByLabelText('Cost of a query')).toHaveValue('');
     expect(screen.getByRole('button', { name: 'Copy summary' })).toBeDisabled();
@@ -99,6 +109,11 @@ describe('AI Capacity Planner', () => {
     fireEvent.change(within(step(4)).getByLabelText('Cost of a query'), { target: { value: '1' } });
     await screen.findByRole('heading', { level: 2, name: /F64 is enough/ }, FORECAST_WAIT);
     expect(screen.getByRole('button', { name: 'Copy summary' })).toBeEnabled();
+    // The month sits beside the day, for the capacity the day shows, with what it comes to in words.
+    expect(screen.getAllByTestId('chart').length).toBe(3);
+    expect(screen.getByRole('heading', { level: 2, name: 'A month on F64' })).toBeInTheDocument();
+    expect(screen.getByText(/of a typical month goes over the 80% ceiling|of 30 days (go|goes) over the 80% ceiling|No day of a typical month goes over the 80% ceiling/)).toBeInTheDocument();
+    expect(screen.getByText(/The forecast does not know weekdays, so the bars are ranked, not dated/)).toBeInTheDocument();
 
     // A query that costs 500 CU-seconds on average is heavy enough to need a bigger capacity.
     fireEvent.change(within(step(4)).getByLabelText('Cost of a query'), { target: { value: '500' } });
@@ -110,7 +125,7 @@ describe('AI Capacity Planner', () => {
 
   it('keeps the assumptions that shape the answer under one plain heading, without an adoption ramp', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F\d+/ }, FORECAST_WAIT);
+    await screen.findByRole('heading', { level: 2, name: 'Choose a semantic model to start' }, FORECAST_WAIT);
 
     const summary = screen.getByText('Fine-tune the assumptions');
     const section = summary.closest('details') as HTMLDetailsElement;
@@ -146,7 +161,6 @@ describe('AI Capacity Planner', () => {
 
   it('asks for the hours people ask in with the usage, and says when the peak hour is left outside them', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F\d+/ }, FORECAST_WAIT);
     enterByHand();
 
     const when = within(step(3)).getByRole('group', { name: 'When will they ask?' });
@@ -168,7 +182,6 @@ describe('AI Capacity Planner', () => {
 
   it('asks for a margin on the AI’s CU-seconds beside the cost, starts it at 25%, and says so in the forecast', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F\d+/ }, FORECAST_WAIT);
     // With no model chosen, step 4 only waits for one: the margin comes with the cost it pads.
     expect(within(step(4)).queryByLabelText(/Margin on the AI/)).toBeNull();
 
@@ -213,7 +226,6 @@ describe('AI Capacity Planner', () => {
 
   it('reports inputs that prevent a forecast instead of waiting forever', async () => {
     renderApp();
-    await screen.findByRole('heading', { level: 2, name: /F64\s*F256/ }, FORECAST_WAIT);
 
     enterByHand();
     fireEvent.change(within(step(3)).getByLabelText('People using it per day'), { target: { value: '900000' } });
@@ -223,12 +235,15 @@ describe('AI Capacity Planner', () => {
     expect(within(alert).getByText(/questions a day/i)).toBeInTheDocument();
   });
 
-  it('keeps the method and its sources one tab away', () => {
+  it('keeps the method and its sources one tab away, with the page the data agent rates come from', () => {
     renderApp();
     fireEvent.click(screen.getByRole('tab', { name: 'Method' }));
     expect(screen.getByRole('heading', { name: 'What the planner estimates' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: /Copilot consumption, usage, and billing in Fabric/ })
-    ).toHaveAttribute('href', expect.stringContaining('learn.microsoft.com'));
+    const rates = screen.getByRole('link', { name: /Data agent consumption/ });
+    expect(rates).toHaveAttribute('href', 'https://learn.microsoft.com/fabric/fundamentals/data-agent-consumption');
+    expect(rates.closest('li')).toHaveTextContent('AI Query');
+    expect(screen.getByRole('link', { name: /Manage surge protection/ })).toHaveAttribute('href', expect.stringContaining('learn.microsoft.com'));
+    // The Copilot page gave the same rates for the Copilot, not for the data agent: it is not the source of these.
+    expect(screen.queryByRole('link', { name: /Copilot consumption, usage, and billing in Fabric/ })).toBeNull();
   });
 });

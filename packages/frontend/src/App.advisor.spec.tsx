@@ -236,6 +236,8 @@ describe('the advisor in the planner', () => {
         )
         .mockResolvedValueOnce(answer([say('Now on F32.')]));
       render(<App />);
+      // Without a model chosen there is no forecast to look at: the numbers by hand give the plan's own capacity (F64) to start from.
+      enterByHand();
       await screen.findByText('A day on F64', undefined, FORECAST_WAIT);
 
       fireEvent.click(screen.getByRole('button', { name: /^F128/ }));

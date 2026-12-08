@@ -9,6 +9,7 @@ import { stubCapacityBaseline } from '@/lib/advisor/services';
 import {
   CATALOG,
   F8,
+  FINANCE,
   SALES,
   baselineWithDays,
   failure,
@@ -213,11 +214,21 @@ describe('the model-first flow', () => {
     expect(within(step(4)).getByLabelText('Input tokens')).toHaveValue('');
     expect(within(step(4)).getByLabelText('Output tokens')).toHaveValue('');
 
+    // Whenever the tokens are the basis, a warning stands beside their fields: what a run reports is a fraction of what is billed.
+    const warning = () => within(step(4)).getByText(/^The tokens a run reports leave out most of the billed calls \(measured in a lab: about a tenth of the billed CU-s\), so this basis understates the cost\./);
+    expect(warning()).toHaveTextContent('Measure the agent itself with scripts/measure-data-agent.mjs (see docs/measuring-data-agents.md): that is the way to size it.');
+    // The same words are in the tip of the field, which the keyboard reaches too.
+    const tip = within(step(4)).getByRole('button', { name: 'About Input tokens' });
+    fireEvent.focus(tip);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('so this basis understates the cost');
+    fireEvent.blur(tip);
+
     // The tokens the admin gives are priced at the published rates, and the sum is spelled out.
     fireEvent.change(within(step(4)).getByLabelText('Input tokens'), { target: { value: '50000' } });
     fireEvent.change(within(step(4)).getByLabelText('Cached'), { target: { value: '50' } });
     fireEvent.change(within(step(4)).getByLabelText('Output tokens'), { target: { value: '2000' } });
     expect(cost).toHaveValue('3550');
+    expect(warning()).toBeInTheDocument();
     expect(within(step(4)).getByText('Your estimate')).toBeInTheDocument();
     expect(
       within(step(4)).getByText(/A question reads 25,000 tokens at 100 CU-s per 1,000 and 25,000 cached tokens at 10, and writes 2,000 at 400: 2,500 \+ 250 \+ 800 = about 3,550 CU-s\./)
@@ -236,6 +247,8 @@ describe('the model-first flow', () => {
     expect(within(step(4)).getByText(/4,389 CU-s on average over 205 requests to 1 data agent on this capacity \(last 14 days\)\./)).toBeInTheDocument();
     expect(within(step(4)).getByText(/On this capacity, 205 requests from 1 data agent averaged 4,389 CU-s each/)).toBeInTheDocument();
     expect(within(step(4)).queryByLabelText('Output tokens')).toBeNull();
+    // The warning belongs to the tokens: another basis has no tokens to understate.
+    expect(within(step(4)).queryByText(/The tokens a run reports leave out most of the billed calls/)).toBeNull();
     expect(within(step(4)).queryByRole('button', { name: /^Use / })).toBeNull();
     expect(await screen.findByText(/Upscale to F\d+/, undefined, SLOW)).toBeInTheDocument();
     expect(screen.getByText('Added load from the data agent')).toBeInTheDocument();
@@ -633,6 +646,128 @@ describe('the model-first flow', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  describe('with the allow-list of the app', () => {
+    const withAllowance = (allowance: Catalog['allowance'], over: Partial<ReturnType<typeof fakeFlowServices>> = {}) =>
+      fakeFlowServices({ loadCatalog: vi.fn(async () => ({ ok: true as const, catalog: { ...CATALOG, allowance } })), ...over });
+
+    it('offers every model, and says nothing about a list, when the app may read them all', async () => {
+      render(<App flowServices={withAllowance({ mode: 'all' })} />);
+      expect(await within(step(1)).findAllByRole('checkbox')).toHaveLength(3);
+      expect(within(step(1)).getByText('3 models')).toBeInTheDocument();
+      expect(within(step(1)).queryByText(/may read only/)).toBeNull();
+      expect(within(step(1)).queryByText(/not set up to read/)).toBeNull();
+    });
+
+    it('offers only the models the app may read, finds among them, and says why the others are not there', async () => {
+      render(<App flowServices={withAllowance({ mode: 'list', ids: new Set([FINANCE.id, SALES.id]) })} />);
+
+      const list = await within(step(1)).findByRole('list', { name: 'Semantic models' });
+      expect(within(list).getAllByRole('checkbox')).toHaveLength(2);
+      expect(within(list).getByRole('checkbox', { name: /Finance/ })).toBeInTheDocument();
+      expect(within(list).getByRole('checkbox', { name: /Sales/ })).toBeInTheDocument();
+      expect(within(list).queryByRole('checkbox', { name: /Elsewhere/ })).toBeNull();
+      expect(within(step(1)).getByText('2 models')).toBeInTheDocument();
+      expect(within(step(1)).getByText(/This app may read only the 2 models its owner allowed/)).toBeInTheDocument();
+
+      fireEvent.change(within(step(1)).getByLabelText('Find a model'), { target: { value: 'elsewhere' } });
+      expect(within(step(1)).getByText('No model matches.')).toBeInTheDocument();
+    });
+
+    it('says none of the allowed models is in the list yet, and points to the lookup by link or id', async () => {
+      render(<App flowServices={withAllowance({ mode: 'list', ids: new Set(['d0000000-0000-0000-0000-00000000000d']) })} />);
+      expect(await within(step(1)).findByText(/^FUAM lists none of the 1 model this app may read\./)).toBeInTheDocument();
+      expect(within(step(1)).queryAllByRole('checkbox')).toHaveLength(0);
+      expect(within(step(1)).getByText('Not in the list? Look it up by link or name')).toBeInTheDocument();
+    });
+
+    it('says the app reads no model, and who can change that, when its allow-list is not set, and offers no model, search or lookup', async () => {
+      render(<App flowServices={withAllowance({ mode: 'not-configured' })} />);
+
+      const alert = await within(step(1)).findByRole('alert');
+      expect(alert).toHaveTextContent('This app is not set up to read any semantic model.');
+      expect(alert).toHaveTextContent(/The person who deployed it has not said which models it may read/);
+      expect(alert).toHaveTextContent(/deploy it again with the models it may read/);
+      expect(alert).toHaveTextContent(/--allowed-models/);
+      expect(alert).toHaveTextContent(/allowed_model_ids/);
+      expect(alert).toHaveTextContent(/--allow-all-models/);
+      expect(within(step(1)).queryAllByRole('checkbox')).toHaveLength(0);
+      expect(within(step(1)).queryByLabelText('Find a model')).toBeNull();
+      expect(within(step(1)).queryByText(/Look it up by link or name/)).toBeNull();
+      // Sizing a capacity by hand reads no model, so it stays possible.
+      expect(within(step(1)).getByRole('button', { name: 'Enter the numbers by hand' })).toBeInTheDocument();
+    });
+
+    it('tells a model that is looked up by link or id and is not on the list apart: it is not on the list of models this app may read', async () => {
+      const findModel = vi.fn(async () => ({
+        ok: false as const,
+        code: 'not-allowed',
+        message: 'This semantic model is not on the list of models this app may read.',
+        remedy: 'Ask the app owner to add the model to the list of models this app may read, or choose another model.',
+      }));
+      render(<App flowServices={withAllowance({ mode: 'list', ids: new Set([SALES.id]) }, { findModel })} />);
+
+      await within(step(1)).findByRole('list', { name: 'Semantic models' });
+      fireEvent.click(within(step(1)).getByText('Not in the list? Look it up by link or name'));
+      expect(within(step(1)).getByText(/This app may read only the models its owner allowed: another model is refused/)).toBeInTheDocument();
+      fireEvent.change(within(step(1)).getByLabelText('Link, id or name of the semantic model'), { target: { value: FINANCE.id } });
+      fireEvent.click(within(step(1)).getByRole('button', { name: 'Find' }));
+
+      const notice = await within(step(1)).findByText('This semantic model is not on the list of models this app may read.');
+      expect(notice.closest('[role="alert"]')).toHaveTextContent('Ask the app owner to add the model to the list of models this app may read');
+      expect(within(step(1)).queryByRole('button', { name: /^Add / })).toBeNull();
+    });
+
+    it('says why the models could not be listed when the app cannot say which it may read, and tries again', async () => {
+      const loadCatalog = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, code: 'unavailable', message: 'The app could not read which semantic models it may use.', remedy: 'Check the connection and try again.' })
+        .mockResolvedValue({ ok: true, catalog: CATALOG });
+      render(<App flowServices={fakeFlowServices({ loadCatalog })} />);
+
+      const alert = await within(step(1)).findByRole('alert');
+      expect(alert).toHaveTextContent('The app could not read which semantic models it may use.');
+      expect(within(step(1)).queryAllByRole('checkbox')).toHaveLength(0);
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+      expect(await within(step(1)).findByRole('checkbox', { name: /Sales/ })).toBeInTheDocument();
+    });
+  });
+
+  describe('a model in a workspace the source does not list', () => {
+    const lookedUp = { artifactId: 'e0000000-0000-0000-0000-00000000000e', name: 'Budget (PPU)', workspaceName: 'Premium Per User workspace', type: 'SemanticModel' };
+    const services = () =>
+      fakeFlowServices({
+        loadCatalog: vi.fn(async () => ({ ok: true as const, catalog: { ...CATALOG, models: [] } })),
+        findModel: vi.fn(async () => ({ ok: true as const, models: [lookedUp], note: null })),
+        capacityOfModel: vi.fn(async () => null),
+      });
+    const addIt = async () => {
+      fireEvent.click(await within(step(1)).findByText('Not in the list? Look it up by link or name'));
+      fireEvent.change(within(step(1)).getByLabelText('Link, id or name of the semantic model'), { target: { value: 'Budget' } });
+      fireEvent.click(within(step(1)).getByRole('button', { name: 'Find' }));
+      fireEvent.click(await within(step(1)).findByRole('button', { name: 'Add Budget (PPU)' }));
+    };
+
+    it('says the planner sizes Fabric capacities, instead of only asking for a capacity', async () => {
+      render(<App flowServices={services()} />);
+      await addIt();
+
+      const notice = (await within(step(1)).findByText('The planner sizes Fabric capacities.')).closest('p') as HTMLElement;
+      expect(notice).toHaveTextContent(/Premium Per User or on shared\s+capacity/);
+      expect(notice).toHaveTextContent(/there is no Fabric capacity to size here/);
+      expect(within(step(1)).getByLabelText('FUAM does not list this model. Which capacity does it run on?')).toBeInTheDocument();
+      expect(within(step(1)).getByRole('button', { name: 'Remove this model' })).toBeInTheDocument();
+    });
+
+    it('takes the model out of the plan when the admin says it is not on a Fabric capacity', async () => {
+      render(<App flowServices={services()} />);
+      await addIt();
+
+      fireEvent.click(await within(step(1)).findByRole('button', { name: 'Remove this model' }));
+      expect(within(step(1)).queryByRole('list', { name: 'Chosen models' })).toBeNull();
+      expect(within(step(1)).queryByText('The planner sizes Fabric capacities.')).toBeNull();
+    });
+  });
+
   it('says why the load could not be read, and reads it again on request', async () => {
     const readLoad = vi
       .fn()
@@ -651,12 +786,12 @@ describe('the model-first flow', () => {
     expect(readLoad.mock.calls[1][0]).toMatchObject({ capacityId: F8, sku: 'F8' });
   });
 
-  it('lets the admin enter the numbers by hand, in the steps themselves, and goes back to a preview on reset', async () => {
+  it('lets the admin enter the numbers by hand, in the steps themselves, and goes back to the plain card on reset', async () => {
     render(<App flowServices={fakeFlowServices()} />);
-    expect(await screen.findByRole('note')).toHaveTextContent(/Choose a semantic model to start/);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Choose a semantic model to start' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter the numbers by hand' }));
-    expect(screen.queryByText(/Choose a semantic model to start/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Choose a semantic model to start' })).toBeNull();
     expect(screen.getByText(/You are entering the numbers by hand/)).toBeInTheDocument();
     // Nothing is assumed: the forecast stays a preview until the cost of a query is typed.
     expect(await screen.findByRole('note')).toHaveTextContent(/Still needed: the cost of a query \(step 4\)\./);
@@ -680,7 +815,7 @@ describe('the model-first flow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset to starter scenario' }));
     fireEvent.click(screen.getByRole('button', { name: 'Click again to reset' }));
-    expect(await screen.findByRole('note')).toHaveTextContent(/Choose a semantic model to start/);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Choose a semantic model to start' })).toBeInTheDocument();
     expect(screen.queryByText(/You are entering the numbers by hand/)).toBeNull();
   });
 

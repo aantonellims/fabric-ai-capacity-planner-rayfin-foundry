@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { daxMean } from '@/lib/planner/dax-cost';
-import { STARTER_PROFILE_ID, costIssues, daxCostKnown, defaultScenario, scenarioIssues, starterProfile } from '@/lib/planner/scenario';
+import { STARTER_PROFILE_ID, costIssues, daxCostKnown, defaultScenario, scenarioIssues } from '@/lib/planner/scenario';
 import type { Scenario } from '@/lib/planner/types';
+import { costedProfile, costedScenario } from '@/test/costed';
 
 import {
   agentCostOf,
@@ -17,7 +18,7 @@ import {
 
 const A = { id: 'AAAAAAAA-0000-0000-0000-00000000000A', name: 'Sales' };
 const B = { id: 'bbbbbbbb-0000-0000-0000-00000000000b', name: 'Finance' };
-const base = { ...starterProfile('light'), id: 'ignored', name: 'ignored' };
+const base = { ...costedProfile({ queriesPerQuestion: 2, daxCuMedian: 1, daxCuP95: 10, agentCuSeconds: 1500 }), id: 'ignored', name: 'ignored' };
 
 describe('withModelWorkloads', () => {
   it('replaces the starter workload with one workload per chosen model, each with no users yet and its own cost', () => {
@@ -165,8 +166,8 @@ describe('the data agent’s own cost in the plan', () => {
 });
 
 describe('withHandStarter', () => {
-  it('empties the placeholders of the starter plan for the admin to fill in: no cost of a query, no data agent tokens', () => {
-    const next = withHandStarter(defaultScenario());
+  it('empties the cost of the plan for the admin to fill in: no cost of a query, no data agent tokens', () => {
+    const next = withHandStarter(costedScenario());
     expect(next.workloads.every((w) => !w.agentOnThisCapacity && w.daxOnThisCapacity)).toBe(true);
     const profile = next.profiles[0];
     expect(profile.kind === 'parametric' && daxMean(profile.daxCuMedian, profile.daxCuP95)).toBe(0);
@@ -175,6 +176,10 @@ describe('withHandStarter', () => {
     // The plan can be simulated, it only stays a preview until a cost is typed.
     expect(scenarioIssues(next)).toEqual([]);
     expect(costIssues(next)).toEqual(['The cost of a query on "Data agent on a semantic model" is not measured yet.']);
+  });
+
+  it('has nothing to empty in the plan the app starts with: it already holds no cost', () => {
+    expect(withHandStarter(defaultScenario()).profiles).toEqual(defaultScenario().profiles);
   });
 });
 
