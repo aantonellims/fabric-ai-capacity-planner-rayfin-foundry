@@ -222,7 +222,7 @@ test('importing deploy.mjs does nothing, and a combination that is refused stops
   assert.equal(member.stdout, '');
 });
 
-test('the README of the demo model names the Node.js lines that the repository supports, and shows only commands that the script accepts', () => {
+test('the README of the demo model names the Node.js lines that the repository supports, shows only commands that the script accepts, and says what was measured about the members', () => {
   const readme = read('demo-model/README.md');
   assert.doesNotMatch(readme, /Node 18/);
   const needs = /^Needs Node\.js[^\n]*/m.exec(readme)?.[0];
@@ -231,12 +231,16 @@ test('the README of the demo model names the Node.js lines that the repository s
   assert.equal(clauses.length, 3);
   for (const [, major, minor] of clauses) assert.match(needs, new RegExp(`\\b${Number(minor) > 0 ? `${major}\\.${minor}` : major}\\b`), `the README says nothing of Node.js ${major}`);
 
-  const commands = readme.split('\n').filter((line) => line.startsWith('node demo-model/deploy.mjs '));
+  // Every mention of the command, in a code block or in a sentence, up to the end of the line or the closing backtick.
+  const commands = [...readme.matchAll(/node demo-model\/deploy\.mjs ([^\n`]*)/g)].map(([, args]) => args.replace(/\s+#.*$/, '').trim());
   assert.ok(commands.length >= 5, `only ${commands.length} commands were checked`);
   for (const command of commands) {
-    const argv = command.replace(/\s+#.*$/, '').trim().split(/\s+/).slice(2).map((word) => (word === '<id>' ? WORKSPACE : word));
+    const argv = command.split(/\s+/).map((word) => (word === '<id>' ? WORKSPACE : word));
     assert.doesNotThrow(() => parseDeployArgs(argv), command);
   }
   assert.doesNotMatch(readme, /rls-member/, 'the README does not offer an option that the script refuses');
-  for (const fact of ['Security page']) assert.ok(readme.includes(fact), `the README does not say ${fact}`);
+  for (const fact of [
+    'The deployment does not add members', 'by hand on the **Security page**', '**What a later deployment does.**', 'keeps the members that were added', 'removes the role and its members',
+    '`impersonatedUserName`', 'The caller needs Build permission on the model', '`RLSNotAuthorizedForModel`',
+  ]) assert.ok(readme.includes(fact), `the README does not say: ${fact}`);
 });
