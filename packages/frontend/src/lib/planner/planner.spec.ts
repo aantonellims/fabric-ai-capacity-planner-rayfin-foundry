@@ -220,7 +220,7 @@ describe('capacity evaluation', () => {
 
   it('absorbs a short interactive overage inside the 10 minute protection window', () => {
     // 120% of interactive use for 30 minutes carries 0.2 x 30 min = 6 minutes of future capacity. Together with the tail
-    // of the five minutes still to be smoothed (4.5 x 120% of a timepoint), that is 17 of the 20 timepoints of the next 10 minutes.
+    // of the five minutes still to be smoothed (5.5 x 120% of a timepoint), that is 18.6 of the 20 timepoints of the next 10 minutes.
     const result = evaluate(baselineWithBurst(1.2, 60));
     expect(result.planningPeakPct).toBeCloseTo(120, 6);
     expect(result.pDelay).toBe(0);
@@ -230,14 +230,15 @@ describe('capacity evaluation', () => {
   });
 
   it('starts delaying interactive work once the capacity of the next 10 minutes is used up', () => {
-    // 150% of interactive use for 30 minutes: the carry-forward plus the smoothing tail fill the next 10 minutes after about 13 minutes,
-    // and it takes about 12 more to burn down below that once the burst is over.
+    // 150% of interactive use for 30 minutes: the carry-forward plus the smoothing tail (5.5 x 150% of a timepoint) fill the next 10
+    // minutes after about 12 minutes (the 24th of 60 timepoints), and it takes about 12.5 more to burn down below that once the
+    // burst is over: 37 + 25 timepoints, 31 minutes in all.
     const result = evaluate(baselineWithBurst(1.5, 60));
     expect(result.maxDebtMinutesP95).toBeGreaterThan(14.9);
     expect(result.pDelay).toBe(1);
     expect(result.pRejection).toBe(0);
-    expect(result.minutesDelayed).toBeGreaterThan(28);
-    expect(result.minutesDelayed).toBeLessThan(30);
+    expect(result.minutesDelayed).toBeGreaterThan(30.5);
+    expect(result.minutesDelayed).toBeLessThan(31.5);
     expect(result.verdict).toBe('insufficient');
   });
 
