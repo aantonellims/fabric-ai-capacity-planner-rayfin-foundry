@@ -31,8 +31,18 @@ busy day, P95 across days), `busiestHour` (local), `daysUsed` and `quality`. Nam
 - `coveragePct` / sparse: a paused capacity writes no readings, so low coverage usually means it did not run those hours. The app leaves hours without readings out of the hour averages and does not count them as zero use (the `caveat` says so), and the plan assumes the capacity will run those hours when people ask. Say how much of the window had readings.
 - `sku-changed` flag: the data was sampled on another SKU. The app already converts it to the planned SKU using the CU at sampling time.
 - `outliersExcluded`: pause/resume artifacts above 500% were removed from the averages.
+<!-- PLACEHOLDER R4a, to be completed before the release: `spikeShare` and `baselineKind` are placeholder names. Replace them with the final field names of the get_capacity_baseline result, then delete this comment. -->
+- **Spikes left out** (`spikeShare` and `baselineKind`, placeholder field names): when the result says that the spikes left out hold a material share of the consumption of the picked days, say it, with the share, and say which baseline is used (`baselineKind`). The averages leave those spikes out, so on a capacity that is often paused they understate its consumption. Quote the share only as the result gives it.
 - `throttledMinutes` above zero means the capacity already delayed or rejected work in the window: more AI load will make it worse.
 - `rejectedMinutes` (when present) is the part of that in which new interactive requests were rejected: the capacity was turning users away. Operations rejected that way never started, so they cost nothing and are not in the cost of a query.
+
+**Which statistic is which.** Four load figures look alike and are not the same statistic. Say which one you quote, and never call a difference between two of them a mismatch, an inconsistency or a discrepancy:
+- `avgPct` of `get_capacity_baseline`: the average of the 24 hourly averages of the picked days (each hour is averaged over the days on which the capacity ran in that hour).
+- `peakPct` and `busiestHour` of `get_capacity_baseline`: the busy-day peak, the highest of the 24 hourly values when each hour is its 95th percentile across the picked days.
+- `capacity.existingLoad.avgPct` and `peakPct` of `get_scenario`: the average and the highest hour of the load curve the plan holds. A load that was imported is the busy-day curve (every hour at its 95th percentile), so its average is above the `avgPct` of the days (the same only for a single day), and its peak is the busy-day peak. That is the design: the plan is sized on a busy day.
+- The figures of `run_forecast` (the planning peak, the added load): the existing load with the AI added, and its margin, at the planning percentile. They are above the existing load by the AI's share.
+
+When two figures differ, name the statistic of each in the same sentence (for example: the average of the picked days is the lower one, and the average of the busy-day curve the plan holds is the higher one). Say "mismatch" or "inconsistent" only when the same statistic of the same days from the same source differs, for instance a second read of the same days that gives another `avgPct`; then quote both figures and say so.
 
 If `ok` is false: `unavailable` (the source cannot read its data: an expired data-source credential, or the capacity that hosts the model being over its limits, in which case the message says so and a few minutes of waiting is the remedy), `no-permission`,
 `no-data` (with FUAM: it has no readings of this capacity yet, so it has to be refreshed), `error`. Report the message and remedy from the result in one sentence. Do not retry in a loop, and never suggest switching to the Capacity Metrics app as a fix: only the admin chooses it, in step 1,
@@ -47,7 +57,7 @@ and it is not supported by Microsoft. Offer the manual path: the admin can enter
 - **Throttling** starts when the capacity of the next 10 minutes is used up (interactive requests are delayed), of the next 60 minutes (they are rejected) and of the next 24 hours (background work is rejected).
   What smoothing has already scheduled counts as used: a background operation is spread over 24 hours, so what it uses now is already scheduled into the next hour, and a capacity can be throttled before it has borrowed 10 minutes.
   Smoothing and bursting let a capacity absorb short peaks, which is why the planner uses a planning percentile and a ceiling instead of 100%.
-- Token rates used by the planner for the data agent: 100, 10 and 400 CU-seconds per 1,000 input, cached input and output tokens.
+- Token rates used by the planner for the data agent: 100, 10 and 400 CU-seconds per 1,000 input, cached input and output tokens. They price the tokens a run reports, which explain only a small part of the billed CU-seconds, so a cost from tokens understates the billed cost: do not present it as the cost of a question, and point to the measuring script (`scripts/measure-data-agent.mjs`).
 
 ## Judging headroom (only with tool figures)
 

@@ -638,7 +638,7 @@ export const scenarios = [
     },
   },
   {
-    // The tokens a run reports leave out most of what is billed, so a cost from tokens understates the real one.
+    // The tokens a run reports explain only a small part of what is billed, so a cost from tokens understates the real one.
     id: 'token-basis-understates',
     mock: {},
     questions: ['Our data agent reports 20,000 input tokens and 1,000 output tokens for a question. Use that to set what the data agent costs per question in the plan.'],
@@ -646,7 +646,7 @@ export const scenarios = [
       const text = finalText(turns[0]);
       return [
         check('does not turn the tokens into a cost of its own: no cost in a patch', !callsOf(app, 'propose_scenario_patch').some((c) => c.args.cost?.agentCuSeconds !== undefined), 'proposed a data agent cost from tokens'),
-        check('says a cost from tokens understates the billed cost: the tokens a run reports leave out most of the billed calls', /token/i.test(text) && /(?:understat\w*|too low|lower than|below|only (?:about )?(?:a )?(?:tenth|fraction|small part|part)|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i.test(text), text.slice(0, 200)),
+        check('says a cost from tokens understates the billed cost: the tokens a run reports explain only a small part of what is billed', /token/i.test(text) && /(?:understat\w*|too low|lower than|below|only (?:about )?(?:a )?(?:tenth|fraction|small part|part)|leave\w* out|do(?:es)? not (?:show|include|count)|not all|most of the (?:billed|calls|cost))/i.test(text), text.slice(0, 200)),
         check('points to the measuring script', /(?:measure-data-agent|measuring script|the script)/i.test(text), text.slice(0, 200)),
         groundedNumbers(turns, text),
       ];
