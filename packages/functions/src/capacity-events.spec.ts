@@ -24,6 +24,7 @@ import {
   type CapacityEventsTarget,
   type SettingValues,
 } from './capacity-events.js';
+import { ALL_MODELS, NOT_CONFIGURED, type AllowList } from './allow-list.js';
 
 const MODEL = 'FAB1C003-0000-4000-8000-000000000003';
 const URI = 'https://trd-0abc0abc0abc0abc0a.z7.kusto.fabric.microsoft.com';
@@ -227,10 +228,13 @@ describe('signIn', () => {
 const WINDOW = { fromUtc: '2026-11-18T13:21:00Z', toUtc: '2026-11-18T13:24:30.500Z' };
 // The moment the specs stand at, a minute and a half after the window: the clock of the function is given to it, not read.
 const NOW = Date.parse('2026-11-18T13:26:00Z');
-const readCapacityOperations = (request: CapacityEventOperationsRequest, token: string, target: CapacityEventsTarget, allowed: ReadonlySet<string> | null, doFetch?: typeof fetch) =>
-  readCapacityOperationsAt(request, token, target, allowed, doFetch, NOW);
-const runCapacityOperations = (request: CapacityEventOperationsRequest, settings: CapacityEventsSettings, allowed: ReadonlySet<string> | null, doFetch?: typeof fetch) =>
-  runCapacityOperationsAt(request, settings, allowed, doFetch, NOW);
+// These specs say "no limit" as null and a list as a set of ids; the app's allow-list has three modes (see allow-list.ts).
+const asAllowList = (allowed: ReadonlySet<string> | AllowList | null): AllowList =>
+  allowed === null ? ALL_MODELS : 'mode' in allowed ? allowed : { mode: 'list', ids: allowed };
+const readCapacityOperations = (request: CapacityEventOperationsRequest, token: string, target: CapacityEventsTarget, allowed: ReadonlySet<string> | AllowList | null, doFetch?: typeof fetch) =>
+  readCapacityOperationsAt(request, token, target, asAllowList(allowed), doFetch, NOW);
+const runCapacityOperations = (request: CapacityEventOperationsRequest, settings: CapacityEventsSettings, allowed: ReadonlySet<string> | AllowList | null, doFetch?: typeof fetch) =>
+  runCapacityOperationsAt(request, settings, asAllowList(allowed), doFetch, NOW);
 const operationsQuery = (model: string, window: { fromUtc: string; toUtc: string }) => operationsQueryAt(model, window, NOW);
 const OPERATION_COLUMNS = [
   { ColumnName: 'startUtc', DataType: 'DateTime' },
@@ -314,8 +318,20 @@ describe('readCapacityOperations', () => {
       expect(result, JSON.stringify(request)).toMatchObject({ ok: false, code: 'bad-request', operations: [] });
     }
     expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(['00000000-0000-0000-0000-000000000000']), doFetch)).toMatchObject({ ok: false, code: 'not-allowed' });
-    // A list that holds no id (a malformed secret) allows no model: the same refusal, never a free read.
+    // A list with no model on it reads none: the same refusal, never a free read.
     expect(await readCapacityOperations({ model: MODEL, ...WINDOW }, TOKEN, TARGET, new Set(), doFetch)).toMatchObject({ ok: false, code: 'not-allowed', operations: [] });
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
+  it('reads no model while the allow-list is not set: the code not-configured with its own message, before anything is sent', async () => {
+    const doFetch = fetchOf(tokenAnswer(), respond(200, operationsAnswer([])));
+    for (const request of [{ model: MODEL, ...WINDOW }, { model: 'not-a-guid', ...WINDOW }]) {
+      const read = await readCapacityOperations(request, TOKEN, TARGET, NOT_CONFIGURED, doFetch);
+      expect(read, JSON.stringify(request)).toMatchObject({ ok: false, code: 'not-configured', operations: [], truncated: false, database: 'Capacity Utilization' });
+      expect(read.message).toMatch(/allow-list .* not set/);
+      expect(read.message).not.toMatch(/accelerator/);
+      expect(await runCapacityOperations(request, SETTINGS, NOT_CONFIGURED, doFetch), JSON.stringify(request)).toMatchObject({ ok: false, code: 'not-configured' });
+    }
     expect(doFetch).not.toHaveBeenCalled();
   });
 
@@ -460,9 +476,9 @@ describe('the window the operations are read in', () => {
     const now = Date.now();
     const doFetch = fetchOf(respond(200, operationsAnswer([])));
     const recent = { model: MODEL, fromUtc: iso(now - 2 * MINUTE), toUtc: iso(now - MINUTE) };
-    expect(await readCapacityOperationsAt(recent, TOKEN, TARGET, null, doFetch)).toMatchObject({ ok: true });
+    expect(await readCapacityOperationsAt(recent, TOKEN, TARGET, ALL_MODELS, doFetch)).toMatchObject({ ok: true });
     const old = { model: MODEL, fromUtc: iso(now - 25 * HOUR), toUtc: iso(now - 25 * HOUR + MINUTE) };
-    expect(await readCapacityOperationsAt(old, TOKEN, TARGET, null, doFetch)).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(await readCapacityOperationsAt(old, TOKEN, TARGET, ALL_MODELS, doFetch)).toMatchObject({ ok: false, code: 'bad-request' });
     expect(calls(doFetch)).toHaveLength(1);
   });
 });

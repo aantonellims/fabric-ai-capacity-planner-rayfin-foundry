@@ -3,9 +3,11 @@ import {
   UserDataFunctions,
   type RayfinContext,
 } from '@microsoft/fabric-user-data-functions';
+import { BUILD_INFO } from '@rayfin-app/shared';
 import type { AgentTurnRequest, AgentTurnResult } from './agent-types.js';
 
 import { SETTING_NAMES as AGENT_SETTING_NAMES, readAgentTarget, type AgentSettingValues } from './agent-config.js';
+import { NOT_CONFIGURED, describeAllowList, parseAllowList, type AllowList, type AllowedModels } from './allow-list.js';
 import { failedResult } from './agent-protocol.js';
 import { runAgentTurn } from './agent-turn.js';
 import {
@@ -20,7 +22,7 @@ import {
   type SettingValues,
 } from './capacity-events.js';
 import { listFabricCapacities, type CapacityList } from './capacities.js';
-import { callFabricIq, parseAllowList, type FabricIqRequest, type FabricIqResult } from './fabric-iq.js';
+import { callFabricIq, type FabricIqRequest, type FabricIqResult } from './fabric-iq.js';
 
 const udf = new UserDataFunctions();
 
@@ -33,6 +35,18 @@ function agentSettings(ctx: RayfinContext<Record<string, any>>): AgentSettingVal
     agentName: ctx.getSecret(AGENT_SETTING_NAMES.agentName),
   };
   /* eslint-enable @typescript-eslint/no-deprecated */
+}
+
+// The models the app may read: `ALLOWED_MODEL_IDS`, which every deployment sets to a list of model ids or to `*` (every
+// model). A secret that is missing, blank or holds no id reads as "not configured", and then every model is refused. A
+// secret that cannot be read at all counts the same: the answer is never "every model" by default.
+function allowList(ctx: RayfinContext<Record<string, any>>): AllowList {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
+    return parseAllowList(ctx.getSecret('ALLOWED_MODEL_IDS'));
+  } catch {
+    return NOT_CONFIGURED;
+  }
 }
 
 udf.func(
@@ -61,15 +75,20 @@ udf.func(
   async (
     request: FabricIqRequest,
     ctx: RayfinContext<Record<string, any>, AudienceType.Fabric>
-  ): Promise<FabricIqResult> => {
-    // Optional hardening: `npx rayfin secret set ALLOWED_MODEL_IDS "<guid>,<guid>"` limits the models the app may read.
-    // Not declared in rayfin.yml on purpose, so a missing secret means "no list" instead of an error.
-    // eslint-disable-next-line @typescript-eslint/no-deprecated
-    const list = parseAllowList(ctx.getSecret('ALLOWED_MODEL_IDS'));
-    return callFabricIq(request, ctx.Tokens.Fabric, fetch, { allowedArtifactIds: list });
-  },
+  ): Promise<FabricIqResult> => callFabricIq(request, ctx.Tokens.Fabric, fetch, { allowList: allowList(ctx) }),
   []
 );
+
+// Which models the app may read, for step 1 of the app (it lists only those) and for the message when none is
+// allowed. It reads the one secret and nothing else; the ids are model ids, not credentials.
+udf.func(
+  'allowedModels',
+  async (ctx: RayfinContext<Record<string, any>>): Promise<AllowedModels> => describeAllowList(allowList(ctx)),
+  []
+);
+
+// Which build the deployed app is: what the deployment's smoke check compares with the source it deployed.
+udf.func('buildInfo', async (): Promise<{ version: string; commit: string }> => ({ version: BUILD_INFO.version, commit: BUILD_INFO.commit }), []);
 
 // The five settings that connect the app to a Capacity Events accelerator. All are optional and none is declared in
 // rayfin.yml until `rayfin secret set` adds it: unset means "not connected", not an error.
@@ -104,8 +123,7 @@ udf.func(
   async (request: CapacityEventOperationsRequest, ctx: RayfinContext<Record<string, any>>): Promise<CapacityEventOperationsResult> => {
     const { settings } = readSettings(capacityEventsSettings(ctx));
     if (settings === null) return operationsNotConfigured();
-    // eslint-disable-next-line @typescript-eslint/no-deprecated
-    return runCapacityOperations(request, settings, parseAllowList(ctx.getSecret('ALLOWED_MODEL_IDS')));
+    return runCapacityOperations(request, settings, allowList(ctx));
   },
   []
 );

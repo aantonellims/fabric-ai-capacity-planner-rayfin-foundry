@@ -12,9 +12,12 @@
  * when the query is one of the metadata reads of the app's own model inspection (`isMetadataOnlyDax`); for every
  * other query it gives the number of rows and the column names and no text of the engine (a query that fails is
  * `QUERY_FAILED`, because the engine words its errors with the values of the query), whatever `summaryOnly` says.
- * A model allow-list (the ALLOWED_MODEL_IDS secret) narrows which models can be read at all.
+ * The allow-list (the ALLOWED_MODEL_IDS secret, which every deployment sets) says which models can be read at all: a
+ * list of models, every model (`*`), or none while it is not set (`allow-list.ts`).
  */
 import { isMetadataOnlyDax } from '@rayfin-app/shared';
+
+import { NOT_ALLOWED_MESSAGE, NOT_CONFIGURED, NOT_CONFIGURED_MESSAGE, allows, type AllowList } from './allow-list.js';
 
 export interface FabricIqRequest {
   /** DiscoverArtifacts, ResolveFabricItem, GetSemanticModelSchema, ValueSearch or ExecuteQuery (MCP), or DatasetProperties (Power BI REST). */
@@ -39,12 +42,13 @@ export interface FabricIqResult {
   truncated: boolean;
 }
 
-/** Which semantic models the app may read. `null` means every model the app owner can read; an empty set means none. */
+/** Which semantic models the app may read. */
 export interface FabricIqPolicy {
-  allowedArtifactIds: ReadonlySet<string> | null;
+  allowList: AllowList;
 }
 
-export const OPEN_POLICY: FabricIqPolicy = { allowedArtifactIds: null };
+/** What a call gets when the caller gives no policy: no model may be read. */
+export const CLOSED_POLICY: FabricIqPolicy = { allowList: NOT_CONFIGURED };
 
 const MCP_URL = 'https://api.fabric.microsoft.com/v1/mcp/fabriciq';
 const POWER_BI_API = 'https://api.powerbi.com/v1.0/myorg';
@@ -77,44 +81,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * What a shell or an editor can leave around an id: white space (a byte order mark counts as white space here),
- * straight quotes and apostrophes, and the curly and low quotes (U+2018 to U+201F). `echo "<id>,<id>"` in cmd.exe stores
- * its quotes, so the first and the last id of a list arrive as `"<id>` and `<id>"`.
- */
-const AROUND_AN_ID = /^[\s"'\u2018-\u201f]+|[\s"'\u2018-\u201f]+$/g;
-
-/**
- * Model ids from a comma, semicolon or white space separated list, in lower case.
- *
- * Null (no list, so every model) only when the value is missing, empty or white space. A value that holds anything
- * else is a list, and the list never gets wider than what it says: a token that is not a model id (a typo, a stray
- * word) allows nothing and is left out, and a value with no model id at all is an empty list, which allows no model.
- * The way to lift the limit is to delete the secret.
- */
-export function parseAllowList(text: string | null | undefined): ReadonlySet<string> | null {
-  if (typeof text !== 'string' || text.trim() === '') return null;
-  const ids = text
-    .split(/[\s,;]+/)
-    .map((part) => part.replace(AROUND_AN_ID, ''))
-    .filter((part) => GUID.test(part))
-    .map((part) => part.toLowerCase());
-  return new Set(ids);
-}
-
-const NOT_ALLOWED = 'This semantic model is not on the list of models the app may read.';
-
-/** Returns an error message, or null when the call may proceed. */
-export function checkArguments(tool: string, args: Record<string, unknown>, policy: FabricIqPolicy = OPEN_POLICY): string | null {
+/** Returns an error message, or null when the call may proceed. While the allow-list is not set, no call may. */
+export function checkArguments(tool: string, args: Record<string, unknown>, policy: FabricIqPolicy = CLOSED_POLICY): string | null {
+  const list = policy.allowList;
+  if (list.mode === 'not-configured') return NOT_CONFIGURED_MESSAGE;
   if (!ALLOWED_TOOLS.has(tool)) return `The tool ${tool} is not available.`;
   const unexpected = Object.keys(args).find((name) => !TOOL_ARGUMENTS[tool].includes(name));
   if (unexpected !== undefined) return `${tool} does not take the argument "${unexpected.slice(0, 40)}".`;
-  const allowed = policy.allowedArtifactIds;
   if (tool === 'ResolveFabricItem') {
     const id = args.fabricItemId;
-    if (allowed === null) return typeof id === 'string' && id.length > 0 && id.length <= 2_000 ? null : 'fabricItemId is required.';
+    if (list.mode === 'all') return typeof id === 'string' && id.length > 0 && id.length <= 2_000 ? null : 'fabricItemId is required.';
     if (typeof id !== 'string' || !GUID.test(id)) return 'Use the item id (a GUID) to resolve an item.';
-    return allowed.has(id.toLowerCase()) ? null : NOT_ALLOWED;
+    return allows(list, id) ? null : NOT_ALLOWED_MESSAGE;
   }
   if (tool === 'DiscoverArtifacts') {
     if (typeof args.searchQuery !== 'string' || args.searchQuery.length === 0 || args.searchQuery.length > 200) {
@@ -127,7 +105,7 @@ export function checkArguments(tool: string, args: Record<string, unknown>, poli
     return null;
   }
   if (typeof args.artifactId !== 'string' || !GUID.test(args.artifactId)) return 'artifactId must be a GUID.';
-  if (allowed !== null && !allowed.has(args.artifactId.toLowerCase())) return NOT_ALLOWED;
+  if (!allows(list, args.artifactId)) return NOT_ALLOWED_MESSAGE;
   if (tool === 'DatasetProperties' && (typeof args.workspaceId !== 'string' || !GUID.test(args.workspaceId))) {
     return 'workspaceId must be a GUID.';
   }
@@ -383,8 +361,10 @@ export async function callFabricIq(
   request: FabricIqRequest,
   token: string,
   doFetch: typeof fetch = fetch,
-  policy: FabricIqPolicy = OPEN_POLICY
+  policy: FabricIqPolicy = CLOSED_POLICY
 ): Promise<FabricIqResult> {
+  // While the allow-list is not set no model may be read: nothing is parsed, nothing is sent.
+  if (policy.allowList.mode === 'not-configured') return fail('not-configured', NOT_CONFIGURED_MESSAGE);
   let args: unknown;
   try {
     args = JSON.parse(typeof request?.argsJson === 'string' ? request.argsJson : '{}');
@@ -438,8 +418,8 @@ export async function callFabricIq(
     }
 
     if (tool === 'ExecuteQuery' && !raw) parts = parts.map(summarizeExecution);
-    if (tool === 'DiscoverArtifacts' && policy.allowedArtifactIds !== null) {
-      const allowed = policy.allowedArtifactIds;
+    if (tool === 'DiscoverArtifacts' && policy.allowList.mode === 'list') {
+      const allowed = policy.allowList.ids;
       const filtered = parts.map((part) => filterDiscovered(part, allowed));
       if (filtered.some((part) => part === null)) return fail('tool_error', 'The search answer could not be read.');
       parts = filtered as string[];

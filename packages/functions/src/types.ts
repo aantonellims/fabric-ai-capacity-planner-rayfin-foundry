@@ -29,6 +29,14 @@ export type AppFunctionsSchema = {
     input: { request: { tool: string; argsJson: string; summaryOnly?: undefined | false | true } };
     output: { ok: boolean; code: string; message: string; text: string; truncated: boolean };
   };
+  allowedModels: {
+    input: Record<string, never>;
+    output: { mode: 'list' | 'all' | 'not-configured'; ids: string[] };
+  };
+  buildInfo: {
+    input: Record<string, never>;
+    output: { version: string; commit: string };
+  };
   capacityEventsStatus: {
     input: Record<string, never>;
     output: { configured: boolean; database: string; message: string; serverTimeMs: number };
