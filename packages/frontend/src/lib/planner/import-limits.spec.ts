@@ -123,8 +123,9 @@ describe('scenario import: hostile files fail safely', () => {
   };
 
   it.each([
-    ['nesting a few hundred thousand levels deep', '['.repeat(300_000)],
-    ['nesting objects deep', '{"a":'.repeat(100_000)],
+    ['nesting a few hundred thousand levels deep, never closed', '['.repeat(300_000)],
+    ['nesting objects deep, never closed', '{"a":'.repeat(100_000)],
+    ['nesting arrays deep and closing them', `${'['.repeat(20_000)}${']'.repeat(20_000)}`],
     ['an empty file', ''],
     ['only whitespace', ' \n\t '],
     ['a number', '42'],
@@ -135,6 +136,40 @@ describe('scenario import: hostile files fail safely', () => {
   ])('is refused when it is %s', (_name, text) => {
     const result = survives(text);
     expect(result.ok).toBe(false);
+  });
+
+  it('is read with what cannot be used dropped, when a number is an object that would run its own code, or is nested as deep as can be written', () => {
+    const deep = `${'['.repeat(10_000)}${']'.repeat(10_000)}`;
+    const hostile = '{"toString":0,"valueOf":"x"}';
+    const text = `{"version":1,
+      "baseline":{"avgPct":${hostile},"peakPct":${deep},"hourlyPct":[${Array.from({ length: 24 }, () => hostile).join(',')}],"growthPct":${deep},
+        "backgroundSharePct":[${Array.from({ length: 24 }, () => deep).join(',')}],"spikes":{"mode":"kept","count":${hostile},"sharePct":${deep}}},
+      "usage":{"startHour":${hostile},"endHour":${deep},"peakSharePct":${hostile}},
+      "policy":{"ceilingPct":${hostile},"percentile":${deep},"runs":${hostile},"seed":${deep},"aiMarginPct":${hostile}},
+      "workloads":[{"id":"w","dailyActiveUsers":${hostile},"questionsPerUserPerDay":${deep}}],
+      "profiles":[{"kind":"parametric","id":"p","name":"p","daxCuMedian":${hostile},"daxCuP95":${deep},"queriesPerQuestion":${hostile}}]}`;
+    const result = survives(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const defaults = defaultScenario();
+    expect(result.scenario.policy.ceilingPct).toBe(defaults.policy.ceilingPct);
+    expect(result.scenario.policy.runs).toBe(defaults.policy.runs);
+    expect(result.scenario.baseline.growthPct).toBe(0);
+    expect(result.scenario.baseline.hourlyPct).toEqual(Array<number>(24).fill(0));
+    expect(result.scenario.workloads[0].dailyActiveUsers).toBe(0);
+    expect(result.scenario.baseline).not.toHaveProperty('spikes');
+  });
+
+  it('takes a number written as text, as it always did, and not an empty text or a list for one', () => {
+    const file = { version: 1, policy: { ceilingPct: '70', percentile: '', runs: [60] }, usage: { startHour: ' ' } };
+    const result = survives(JSON.stringify(file));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const defaults = defaultScenario();
+    expect(result.scenario.policy.ceilingPct).toBe(70);
+    expect(result.scenario.policy.percentile).toBe(defaults.policy.percentile);
+    expect(result.scenario.policy.runs).toBe(defaults.policy.runs);
+    expect(result.scenario.usage.startHour).toBe(defaults.usage.startHour);
   });
 
   it('is read with what cannot be used dropped, when the shapes are wrong', () => {
@@ -185,14 +220,21 @@ describe('scenario import: hostile files fail safely', () => {
     expect(ms).toBeLessThan(scaled(2_000));
   });
 
-  it('reads many workloads as the first few only, in no time', () => {
+  it('refuses more workloads than the limit, and says so, in no time: it does not read the first few and say the file is loaded', () => {
     const file = JSON.parse(serializeScenario(defaultScenario()));
     file.workloads = Array.from({ length: 150_000 }, (_, i) => ({ id: `w${i}`, dailyActiveUsers: 1 }));
     const text = JSON.stringify(file);
     expect(text.length).toBeLessThan(LIMITS.maxScenarioFileBytes);
     const { value, ms } = timed(() => survives(text));
-    expect(value.ok).toBe(true);
-    expect(value.ok && value.scenario.workloads).toHaveLength(LIMITS.maxWorkloads);
+    expect(value.ok).toBe(false);
+    expect(!value.ok && value.error).toContain(`more than ${LIMITS.maxWorkloads} workloads`);
     expect(ms).toBeLessThan(scaled(2_000));
+  });
+
+  it('reads exactly as many workloads as the limit', () => {
+    const file = JSON.parse(serializeScenario(defaultScenario()));
+    file.workloads = Array.from({ length: LIMITS.maxWorkloads }, (_, i) => ({ id: `w${i}`, dailyActiveUsers: 1 }));
+    const result = survives(JSON.stringify(file));
+    expect(result.ok && result.scenario.workloads).toHaveLength(LIMITS.maxWorkloads);
   });
 });

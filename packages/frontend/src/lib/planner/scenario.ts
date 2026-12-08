@@ -234,7 +234,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function num(value: unknown, fallback: number, min: number, max: number): number {
-  const n = typeof value === 'number' ? value : Number(value);
+  // Only a number, or a number written as text, is read as one. Anything else is not converted: turning an object into a
+  // number runs a `toString` the file supplies, and turning a list into one recurses as deep as the file nests.
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
   if (!Number.isFinite(n)) return fallback;
   return Math.min(Math.max(n, min), max);
 }
@@ -331,7 +333,8 @@ function profileLimitError(profiles: readonly unknown[]): string | null {
 
 /**
  * Validates untrusted JSON and returns a safe scenario, clamping out-of-range numbers. A file over a bound of `LIMITS`
- * (its size, its cost profiles, their measured questions) is refused with a message, and every part is read once.
+ * (its size, its cost profiles, their measured questions, its workloads) is refused with a message, and every part is read
+ * once. It never throws: a file the planner cannot read is a refusal with a message.
  */
 export function parseScenario(text: string): ScenarioParseResult {
   if (text.length > LIMITS.maxScenarioFileBytes) return { ok: false, error: SCENARIO_TOO_LARGE };
@@ -344,7 +347,14 @@ export function parseScenario(text: string): ScenarioParseResult {
   if (!isRecord(raw) || raw.version !== 1) {
     return { ok: false, error: 'This is not a planner scenario file (version 1).' };
   }
+  try {
+    return readScenarioFile(raw);
+  } catch {
+    return { ok: false, error: 'This file could not be read as a planner scenario.' };
+  }
+}
 
+function readScenarioFile(raw: Record<string, unknown>): ScenarioParseResult {
   const defaults = defaultScenario();
 
   const profiles: CostProfile[] = [];
@@ -364,7 +374,10 @@ export function parseScenario(text: string): ScenarioParseResult {
 
   const workloads: Workload[] = [];
   if (Array.isArray(raw.workloads)) {
-    for (const item of raw.workloads.slice(0, LIMITS.maxWorkloads)) {
+    if (raw.workloads.length > LIMITS.maxWorkloads) {
+      return { ok: false, error: `This file holds more than ${LIMITS.maxWorkloads} workloads, which is more than the planner reads.` };
+    }
+    for (const item of raw.workloads) {
       if (!isRecord(item)) continue;
       const mode: AgentMode = item.mode === 'external-skill' ? 'external-skill' : 'data-agent';
       const requestedProfile = str(item.profileId, profiles[0].id);
