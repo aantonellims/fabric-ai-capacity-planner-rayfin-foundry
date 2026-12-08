@@ -46,8 +46,9 @@ export function CapacitySection({
   const [pasted, setPasted] = useState('');
   const [pasteError, setPasteError] = useState<string | null>(null);
 
-  // What was said of the spikes of the reading described the hours it made: once the hours are changed by hand, it no longer does.
-  const edited = (next: Baseline): Baseline => ({ ...next, spikes: undefined });
+  // What was said of the hours of the reading (their share of background use, and what its spikes hold) described the hours it
+  // made: once the hours are changed by hand, it no longer does.
+  const edited = (next: Baseline): Baseline => ({ ...next, spikes: undefined, backgroundSharePct: undefined });
 
   const withPreset = (preset: BaselinePreset) =>
     onChange(
