@@ -25,16 +25,16 @@ test('the allow-list secret is declared like the others: in rayfin.yml with a de
   assert.equal(SECRET_NAME, 'ALLOWED_MODEL_IDS');
 });
 
-test('the functions read the secret that the deployment sets, and know its * value (until the app is merged this fails: it adds the value)', () => {
+test('the functions read the secret that the deployment sets, and know its * value', () => {
   assert.ok(read('packages/functions/src/function_app.ts').includes(`'${SECRET_NAME}'`), 'function_app.ts reads the secret by that name');
-  assert.match(read('packages/functions/src/fabric-iq.ts'), /['"]\*['"]/, 'parseAllowList in fabric-iq.ts knows the single character * (every model)');
+  assert.match(read('packages/functions/src/allow-list.ts'), /['"]\*['"]/, 'parseAllowList in allow-list.ts knows the single character * (every model)');
 });
 
 test('git archive writes the commit into the build info: the file has the export-subst attribute', () => {
   assert.match(read('.gitattributes'), /^packages\/shared\/src\/build-info\.ts export-subst$/m);
 });
 
-test('the version of the root package.json is the version in the build info of the app (until both are merged this fails: the app adds the file, the release sets the version)', () => {
+test('the version of the root package.json is the version in the build info of the app', () => {
   const file = BUILD_INFO_FILE.split('\\').join('/');
   assert.ok(existsSync(join(root, file)), `${file} is missing: the app adds it (build info, contract B)`);
   const source = read(file);
