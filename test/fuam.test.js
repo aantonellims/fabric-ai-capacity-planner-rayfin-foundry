@@ -92,7 +92,7 @@ test('a workspace and a model named by their ids are read from those ids, withou
 test('what is not found, or not readable, says what to check, and a name that fits two is never picked', async () => {
   const { request } = tenant();
   const reason = async (named, request_ = request) => (await findSemanticModel(named, request_)).reason;
-  assert.match(await reason({ workspace: 'Nope', model: 'x' }), /^No workspace called "Nope" is available to this account\. Give its name as the Fabric portal shows it, or its id.*has a role in it\.$/);
+  assert.match(await reason({ workspace: 'Nope', model: 'x' }), /^No workspace called "Nope" is available to this account\. Give its name as the Fabric portal shows it, or its id.*has a role in it\. The least it needs is the Viewer role: an Admin of the workspace adds it \(Manage access\)\.$/);
   assert.equal(await reason({ workspace: 'FUAM', model: 'Nope' }), 'The workspace "FUAM" has no semantic model called "Nope" that this account can read. Its semantic models: FUAM_Core_SM, FUAM_Item_Analyzer_SM.');
   assert.match(await reason({ workspace: MODEL, model: MODEL }), /^The workspace .* is not available to this account \(HTTP 404\)\.$/);
   assert.match(await reason({ workspace: WS, model: WS2 }), /^The item .* is not available in the workspace "FUAM" \(HTTP 404\)\.$/);

@@ -92,13 +92,18 @@ export async function executeQuery({ workspaceId, modelId, dax, token, request =
   return { status: response.status, json };
 }
 
-const NEEDS_BUILD = 'This account cannot run a query on the model with the Power BI REST API. It needs the Build permission on FUAM_Core_SM (read access alone is not enough), and the tenant setting "Dataset Execute Queries REST API" has to be on (Fabric admin portal, Tenant settings, Integration settings).';
+// The tenant setting that opens the Execute Queries REST API: its title was "Dataset Execute Queries REST API" and is "Semantic Model Execute Queries REST API" (settingName DatasetExecuteQueries).
+const EXECUTE_QUERIES_SETTING = 'the tenant setting "Semantic Model Execute Queries REST API" (earlier "Dataset Execute Queries REST API") has to be on (Fabric admin portal, Tenant settings, Integration settings)';
+const NEEDS_BUILD = `This account cannot run a query on the model with the Power BI REST API. It needs the Build permission on FUAM_Core_SM (read access alone is not enough), and ${EXECUTE_QUERIES_SETTING}.`;
+// The API gives the same 404 ("you cannot query the dataset by using the REST API because the dataset was not found or you do not have permission") for a model that it does not find and for an
+// account that has Read on it without Build: measured with an account that was a Viewer of the workspace with the right Read on the model (404) and then with Build (200).
+const NOT_FOUND_OR_NO_BUILD = `The Power BI API answers 404 both for a model it does not find and for an account that can read the model but not query it: Read alone gets the same 404, Build gets the answer. Ask the owner of FUAM_Core_SM for the Build permission on it (its Manage permissions page), and check that ${EXECUTE_QUERIES_SETTING}. If the account does have Build, check that the workspace and the model are the ones this line names. Then run the check again.`;
 
 // What was asked of the Power BI API and could not be answered: { problem, fix }. A query that the engine refuses (a DAX error) is an HTTP 400 with the engine's message.
 function refusal(status, body) {
   const said = oneLine(body?.error?.message ?? body?.error?.code ?? (typeof body === 'string' ? body : ''), 160);
   if (status === 401 || status === 403) return { problem: `the Power BI API turned this account away (HTTP ${status})`, fix: NEEDS_BUILD };
-  if (status === 404) return { problem: 'the Power BI API does not find the model for this account (HTTP 404)', fix: 'Check that this account can open the model in Fabric, then run the check again.' };
+  if (status === 404) return { problem: 'the Power BI API does not find the model for this account, or this account has no right to query it (HTTP 404)', fix: NOT_FOUND_OR_NO_BUILD };
   if (status === 400) return { problem: `the query failed: ${body?.error ? reasonOf(body.error) : said || 'no reason given'}`, fix: QUERY_FAILED };
   return { problem: `the Power BI API answered HTTP ${status}${said ? ` (${said})` : ''}`, fix: 'Run the check again in a minute.' };
 }

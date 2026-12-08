@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  appConnection, connectorBlock, desiredConnectors, forgetRayfinRecord, planConnectors, rayfinCli, rayfinEnv, readConnectors, receiptItemId, withConnectors, withoutHostingUrls,
+  appConnection, connectorBlock, desiredConnectors, forgetRayfinRecord, keytarProblemIn, planConnectors, rayfinCli, rayfinEnv, readConnectors, receiptItemId, withConnectors, withoutHostingUrls,
 } from '../scripts/lib/rayfin.mjs';
 
 const FUAM = { name: 'fuamcore', workspaceId: 'aaaaaaaa-1111-4111-8111-111111111111', itemId: 'bbbbbbbb-2222-4222-8222-222222222222' };
@@ -143,21 +143,74 @@ test('the Rayfin CLI is signed in with the Azure CLI token and tenant, unless th
   assert.deepEqual(rayfinEnv({}, { token: () => 'a-token' }), { RAYFIN_TOKEN: 'a-token' });
 });
 
-test('the dependencies of the app are installed once, when the CLI is not there yet, and the CLI of the project is the one that runs', () => {
+// A project folder whose install is faked: `install` writes the manifest of the CLI the way `npm ci` would, and records what it was asked.
+const withProject = (work) => {
   const dir = mkdtempSync(join(tmpdir(), 'cup-cli-'));
   try {
-    const manifest = join(dir, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json');
     const calls = [];
     const install = (command, args, options) => {
       calls.push([command, ...args, options.cwd]);
       mkdirSync(join(dir, 'node_modules', '@microsoft', 'rayfin-cli'), { recursive: true });
-      writeFileSync(manifest, JSON.stringify({ bin: { rayfin: 'dist/index.js' } }));
+      writeFileSync(join(dir, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json'), JSON.stringify({ bin: { rayfin: 'dist/index.js' } }));
     };
-    const quiet = () => {};
-    const cli = rayfinCli({ dir, run: install, say: quiet });
-    assert.equal(cli, join(dir, 'node_modules', '@microsoft', 'rayfin-cli', 'dist/index.js'));
-    assert.deepEqual(calls, [['npm', 'ci', '--no-audit', '--no-fund', dir]]);
-    rayfinCli({ dir, run: install, say: quiet });
-    assert.equal(calls.length, 1, 'nothing is installed the second time');
+    return work({ dir, calls, install, quiet: () => {} });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('the dependencies of the app are installed once, without running their install scripts, and the CLI of the project is the one that runs', () => {
+  withProject(({ dir, calls, install, quiet }) => {
+    const unused = () => { throw new Error('the OS keychain module is only looked at for --rayfin-login'); };
+    const cli = rayfinCli({ dir, run: install, say: quiet, keytarProblem: unused });
+    assert.equal(cli, join(dir, 'node_modules', '@microsoft', 'rayfin-cli', 'dist/index.js'));
+    assert.deepEqual(calls, [['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund', dir]], 'the install scripts are the one place where github.com, Python and a C++ compiler could be needed');
+    rayfinCli({ dir, run: install, say: quiet, keytarProblem: unused });
+    assert.equal(calls.length, 1, 'nothing is installed the second time');
+  });
+});
+
+test('--rayfin-login installs with the install scripts, even when the npm configuration skips them, and stops with the remedy and Node.js\'s own words when keytar does not load', () => {
+  withProject(({ dir, calls, install, quiet }) => {
+    const looked = [];
+    const loads = (folder) => { looked.push(folder); return undefined; };
+    rayfinCli({ dir, run: install, say: quiet, rayfinLogin: true, keytarProblem: loads });
+    assert.deepEqual(calls, [['npm', 'ci', '--ignore-scripts=false', '--no-audit', '--no-fund', dir]], 'an `ignore-scripts=true` in an .npmrc would otherwise leave keytar without its binary');
+    assert.deepEqual(looked, [dir], 'and keytar is tried in the project');
+    rayfinCli({ dir, run: install, say: quiet, rayfinLogin: true, keytarProblem: loads });
+    assert.equal(calls.length, 1, 'an install that is there is not made again');
+    assert.equal(looked.length, 2, 'but keytar is tried again: that install may have been made without its scripts, by a run without --rayfin-login');
+    assert.throws(() => rayfinCli({ dir, run: install, say: quiet, rayfinLogin: true, keytarProblem: () => 'Error: libsecret-1.so.0: cannot open shared object file' }), (error) => {
+      assert.match(error.message, /keytar, the native module that the sign-in cache of the Rayfin CLI loads.*does not load, and --rayfin-login/);
+      assert.match(error.message, /installed without running install scripts[\s\S]*npm rebuild keytar --ignore-scripts=false/);
+      assert.match(error.message, /github\.com[\s\S]*C\+\+ compiler[\s\S]*libsecret library/);
+      assert.match(error.message, /leave --rayfin-login out/);
+      assert.match(error.message, /What Node\.js said: Error: libsecret-1\.so\.0: cannot open shared object file$/);
+      return true;
+    });
+  });
+});
+
+test('an install that fails because of --rayfin-login says that the install scripts are the reason, and one that fails without it does not', () => {
+  const failing = () => { throw new Error('npm ci --ignore-scripts=false --no-audit failed (exit 1).\nnpm error gyp ERR! find Python'); };
+  withProject(({ dir, quiet }) => {
+    assert.throws(() => rayfinCli({ dir, run: failing, say: quiet, rayfinLogin: true }), /gyp ERR! find Python\n--rayfin-login installs the dependencies with their install scripts.*Without --rayfin-login the install runs no install script/s);
+    assert.throws(() => rayfinCli({ dir, run: failing, say: quiet }), (error) => !/--rayfin-login/.test(error.message) && /gyp ERR!/.test(error.message));
+  });
+});
+
+test('keytar is tried by loading it in the project: a module that loads is fine, and one that throws is explained by the line that Node.js printed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cup-keytar-'));
+  try {
+    assert.match(String(keytarProblemIn(dir)), /^Error: Cannot find module 'keytar'/, 'a project without it');
+    const stub = join(dir, 'node_modules', 'keytar');
+    mkdirSync(stub, { recursive: true });
+    writeFileSync(join(stub, 'package.json'), JSON.stringify({ name: 'keytar', main: 'index.js' }));
+    writeFileSync(join(stub, 'index.js'), 'module.exports = {};\n');
+    assert.equal(keytarProblemIn(dir), undefined, 'a module that loads');
+    writeFileSync(join(stub, 'index.js'), "throw new Error('libsecret-1.so.0: cannot open shared object file');\n");
+    assert.equal(keytarProblemIn(dir), 'Error: libsecret-1.so.0: cannot open shared object file');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the deployment hands the choice of the sign-in to the installation of the Rayfin CLI', () => {
+  assert.ok(/rayfinCli\(\{ rayfinLogin: options\.rayfinLogin \}\)/.test(readFileSync(new URL('../scripts/deploy.mjs', import.meta.url), 'utf8')), 'deploy.mjs gives rayfinCli the --rayfin-login choice');
 });

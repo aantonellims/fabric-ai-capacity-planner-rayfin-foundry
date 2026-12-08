@@ -12,6 +12,8 @@ npx rayfin login      # local development signs in with the Rayfin CLI session
 npm run dev           # Rayfin services, local functions and the frontend
 ```
 
+If you deployed from this clone, the deployment scripts installed the packages without their install scripts, and `npx rayfin login` then fails because `keytar` has no binary: run `npm rebuild keytar --ignore-scripts=false` first (`npm install` does not run the scripts that were skipped).
+
 | Command | Purpose |
 | --- | --- |
 | `npm run typecheck` | Type-check the workspace (also validates the functions) |

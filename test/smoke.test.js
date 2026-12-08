@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, allowListVerdict, appCallProblems, callApp, formatSmoke, hostingVerdict, loadRayfinAuth, networkCause, runSmoke, secretNames, versionVerdict } from '../scripts/smoke.mjs';
+import { APP_LOGIN, APP_SCOPE, REQUIRED_SECRETS, TOKEN_REFUSED, agentProblems, allowListVerdict, appCallProblems, appToken, callApp, formatSmoke, hostingVerdict, keychainProblem, loadRayfinAuth, networkCause, runSmoke, secretNames, versionVerdict } from '../scripts/smoke.mjs';
 
 const agent = JSON.parse(readFileSync(fileURLToPath(new URL('../agent/agent.json', import.meta.url)), 'utf8'));
 const WS = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -104,7 +104,7 @@ function depsFor(overrides = {}) {
   const slept = [];
   const deps = {
     state: stateOf(), az: azRun(), fabric: fabricStub(), fetch: fetchStub(), token: () => 'tok', sleep: async (ms) => { slept.push(ms); }, agentAnswers: async () => ({ ok: true, seconds: 4.6 }),
-    cli: () => 'rayfin.js', exec: () => secretsOutput([...REQUIRED_SECRETS, 'OTHER']), env: {}, appToken: async () => 'app-token', source: () => SOURCE,
+    cli: () => 'rayfin.js', exec: () => secretsOutput([...REQUIRED_SECRETS, 'OTHER']), env: {}, appToken: async () => 'app-token', source: () => SOURCE, keychainProblem: () => undefined,
     caller: answersOf(), ...overrides,
   };
   return { deps, slept };
@@ -341,6 +341,25 @@ test('the sign-in module of the pinned Rayfin CLI is found (a path that does not
   assert.deepEqual(asked, ['@microsoft/rayfin-cli/_internal/auth', '@microsoft/rayfin-cli/auth']);
   assert.equal(older.ensureAuthenticated, 'older');
   await assert.rejects(loadRayfinAuth(async () => { throw new Error('nothing here'); }), /nothing here/);
+});
+
+test('without keytar the sign-in cache of the Rayfin CLI is not asked for a token, and the warning says what to do instead of sending the person to a sign-in that cannot work here', async () => {
+  const loaded = [];
+  const cliAuth = async () => { loaded.push('the sign-in module of the Rayfin CLI'); return { ensureAuthenticated: async () => ({ token: 'cli-token' }) }; };
+  const refused = () => ({ status: 1, stdout: '', stderr: 'AADSTS65002' });
+  assert.equal(await appToken({ azure: { tenantId: 'tenant' } }, { run: refused, problem: () => 'Error: Cannot find module keytar', load: cliAuth }), undefined);
+  assert.deepEqual(loaded, [], 'the CLI would only refuse, or discard a cache that it cannot read');
+  assert.equal(await appToken({ azure: { tenantId: 'tenant' } }, { run: refused, problem: () => undefined, load: cliAuth }), 'cli-token');
+  assert.equal(await appToken({}, { run: () => ({ status: 0, stdout: 'az-token\n' }), problem: () => { throw new Error('not looked at: the Azure CLI had a token'); }, load: cliAuth }), 'az-token');
+  assert.equal(keychainProblem(() => 'no binary', {}), 'no binary');
+  assert.equal(keychainProblem(() => 'no binary', { RAYFIN_ENCRYPTION_FALLBACK_ENABLED: 'true' }), undefined, 'plain-text token storage, when it was turned on, needs no keytar');
+
+  const result = await runSmoke({ environment: 'cuplanner' }, depsFor({ appToken: async () => undefined, keychainProblem: () => 'Error: Cannot find module keytar' }).deps);
+  const warned = result.checks.find((entry) => entry.id === 'app');
+  assert.equal(warned.status, 'warn');
+  assert.equal(result.ok, true);
+  assert.match(warned.detail, /no token with the Item\.Execute\.All permission is available, and the Rayfin CLI cannot hold a sign-in in this project \(keytar does not load: Error: Cannot find module keytar\)$/);
+  assert.match(warned.fix, /^Open the app in Fabric and send the Advisor one message instead; or run npm rebuild keytar --ignore-scripts=false in the project folder \(.*\), sign in once with npx rayfin login --tenant tenant, then: node scripts\/smoke\.mjs$/);
 });
 
 test('the app itself is only asked when it can be: --skip-app, a missing token or a missing connection leave that check out or make it a warning', async () => {

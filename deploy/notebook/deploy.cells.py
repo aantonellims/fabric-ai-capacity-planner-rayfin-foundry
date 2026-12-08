@@ -33,7 +33,7 @@
 # 4. **Select Run all.** The notebook installs the tools it needs in this session and asks you to sign in: it prints a code and an address; open the
 #    address in a browser, enter the code and sign in. Read the result of the check. When it is clean, set `mode = "deploy"` and select **Run all** again.
 #    Plan for 15 to 25 minutes in all (an estimate, not yet measured for this project); keep this tab open while it runs.
-# 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core semantic model (the last cell says how).
+# 5. **Open the app** at the address that the last cell prints. Each person who uses it needs read access to FUAM's core semantic model (Read and Build, the permissions the Rayfin connector's queries need; the last cell says how).
 #
 # **The modes**
 #
@@ -50,7 +50,7 @@
 # - **FUAM** (Fabric Unified Admin Monitoring) deployed in the tenant: the planner reads the capacity's load from its core semantic model, `FUAM_Core_SM`. Name the workspace that holds it in
 #   `fuam_workspace` (and the model in `fuam_model` when it is not called `FUAM_Core_SM`); to deploy without FUAM, set `skip_fuam = True`.
 # - For the account that signs in: Owner of the Azure subscription (or Contributor with User Access Administrator), and an active Fabric capacity on which it can create a
-#   workspace and a Rayfin app, with read access to FUAM's core model. Enough model quota in the region.
+#   workspace and a Rayfin app, with the Viewer role on FUAM's workspace and Build on its core model. Enough model quota in the region.
 # - For the optional connection to the Capacity Events accelerator (`capacity_events_uri`): administrator of its KQL database, and permission to create a Microsoft Entra
 #   app registration.
 #
@@ -1094,7 +1094,7 @@ def summary_lines(p, facts, deploy_output, build=None):
         lines.append(f"  Capacity Events:      {facts['capacity_events']} (its reader's secret expires on {facts.get('capacity_events_expires')}; run again before then)")
     lines += [""]
     if facts.get("fuam"):
-        lines.append("Each person who uses the app needs read access to FUAM's core semantic model (with a valid data-source credential) and to the models they plan for.")
+        lines.append("Each person who uses the app needs read access to FUAM's core semantic model (Read and Build, the permissions the Rayfin connector's queries need, and a valid data-source credential) and to the models they plan for.")
     else:
         lines.append("Each person who uses the app needs read access to the models they plan for. Without FUAM the app takes the capacity's load typed by hand in step 2 (or read from the Capacity Metrics app, when you connected it).")
     lines.append("The first message to the Advisor can take up to a minute: the agent loads its Skills.")
@@ -1171,7 +1171,7 @@ attempt(p, "outbound", check_outbound)
 # Takes the project from the zip in `source_zip` (a zip uploaded to the Resources of this notebook, such as `builtin/<name>.zip`, or a file of a lakehouse), or, when
 # that is blank, downloads the repository at `ref` as a zip from GitHub (the way FUAM's deployment notebook does), and unpacks it. Running this again in the same
 # session keeps the folder when the version is the same, with its deployment state and installed dependencies. The app's own dependencies are installed by the
-# project's scripts (`npm ci` at the root of the project), so the notebook does not do it.
+# project's scripts (`npm ci --ignore-scripts` at the root of the project: the install scripts of the packages are not run), so the notebook does not do it.
 
 # %%
 attempt(p, "repository", download_repo, p)

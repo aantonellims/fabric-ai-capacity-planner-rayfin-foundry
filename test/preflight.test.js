@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseArgs } from '../scripts/deploy.mjs';
 import { DEFAULT_CAPACITY, DEFAULT_MODEL, MIN_CAPACITY } from '../scripts/lib/model.mjs';
+import { TENANT_SETTINGS } from '../scripts/lib/tenant-settings.mjs';
 import {
   NODE_FLOORS, NODE_HELP, atLeast, describeCapacity, eligibleCapacities, findCapacityByName, findModelDeployment, formatChecks, listCapacities, lookUpModelDeployment, lookUpResourceGroup, modelNotes,
   nodeNewer, nodeSupported, ownsResourceGroup, parseVersion, pickCapacity, quotaCheck, runPreflight,
@@ -141,13 +142,21 @@ const baseTable = () => [
   [/^az cognitiveservices usage list/, ok(usage(2000, 1000))],
   [/^az cognitiveservices account/, ok([])],
   [/^azd version/, ok('azd version 1.37.3 (commit abc)')],
+  // A first deployment: the resource group of the environment is not there yet.
+  [/^az group show/, { status: 3, stderr: "ERROR: (ResourceGroupNotFound) Resource group 'rg-cuplanner-foundry' could not be found." }],
 ];
 const fuamModel = { type: 'SemanticModel', displayName: 'FUAM_Core_SM', id: MODEL, hierarchy: { workspace: { id: WS, displayName: 'FUAM' } } };
+// What Microsoft Graph answers about the policy of the tenant on registering applications: every user may, unless a test says otherwise.
+const POLICY_CALL = /^az rest --method get --url https:\/\/graph\.microsoft\.com\/v1\.0\/policies\/authorizationPolicy --query defaultUserRolePermissions\.allowedToCreateApps -o tsv$/;
+const allowedToRegister = [[POLICY_CALL, ok('true\n')]];
 // The model the app may read in most tests: in a workspace of its own, on the capacity of the other tests.
 const SALES = '77777777-7777-4777-8777-777777777777';
 const SALES_WS = '88888888-8888-4888-8888-888888888888';
 // What Fabric answers: the capacities, the workspaces (one, FUAM), the semantic models of that workspace and the catalog search, for the models that are given as catalog entries.
-const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel] } = {}) => async (method, route) => {
+// The tenant settings are answered as to a Fabric administrator, with every setting as it should be (a test that needs another answer says so).
+const settingsAsNeeded = (changes = {}) => TENANT_SETTINGS.map(({ name, kind }) => ({ settingName: name, title: name, enabled: changes[name] ?? kind === 'needed' }));
+const fabricStub = ({ capacities = [capacity(CAP, 'Cap One')], models = [fuamModel], settings = settingsAsNeeded() } = {}) => async (method, route) => {
+  if (route === '/admin/tenantsettings') return { status: 200, json: { value: settings } };
   if (route.startsWith('/capacities')) return { status: 200, json: { value: capacities } };
   if (route === '/catalog/search') return { status: 200, json: { value: models } };
   if (route === '/workspaces') return { status: 200, json: { value: [{ id: WS, displayName: 'FUAM' }] } };
@@ -162,8 +171,14 @@ const resolveSales = async (ids) => new Map(ids.map((id) => [id, { kind: 'found'
 const NOW = Date.parse('2026-11-12T12:00:00Z');
 const newestReading = (time) => async () => ({ status: 200, json: { results: [{ tables: [{ rows: [{ '[newest]': time }] }] }] } });
 const freshFuam = newestReading('2026-11-12T10:00:00');
+// What Azure answers about the permissions of the account that deploys: Owner unless a test gives other roles. Every other call goes to `handler`. No test reaches the network.
+const OWNER = { actions: ['*'], notActions: [], dataActions: [], notDataActions: [] };
+const armAnswering = (handler = async () => ({ status: 404, json: {} }), roles = [OWNER]) => async (method, url, body) => (
+  /\/providers\/Microsoft\.Authorization\/permissions\?api-version=/.test(url) ? { status: 200, json: { value: roles } } : handler(method, url, body)
+);
 const checksOf = (options, { table = baseTable(), ...deps } = {}) => runPreflight(parseArgs(options), {
   run: routed(table), fabric: fabricStub(), token: () => 'a-token', pause: async () => {}, nodeVersion: '24.1.0', exists: () => true, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW,
+  arm: armAnswering(),
   // The folder of the project is not under test unless a test says so: where no shell runs the build, any folder is fine.
   platform: 'linux', ...deps,
 });
@@ -177,7 +192,7 @@ const statusOf = (result) => Object.fromEntries(result.checks.map((entry) => [en
 test('everything in place: every check is ok and the run may go on', async () => {
   const result = await preflight([]);
   assert.equal(result.ok, true);
-  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
+  assert.deepEqual(statusOf(result), { node: 'ok', az: 'ok', login: 'ok', subscription: 'ok', entra: 'ok', 'azure-rights': 'ok', quota: 'ok', azd: 'ok', fabric: 'ok', 'tenant-settings': 'ok', rayfin: 'ok', fuam: 'ok', 'allowed-model-1': 'ok', 'fuam-data-1': 'ok' });
   assert.match(result.checks.find((entry) => entry.id === 'fuam').detail, /FUAM_Core_SM in "FUAM" will be connected/);
   assert.equal(result.checks.find((entry) => entry.id === 'allowed-model-1').detail, `"Sales model" (${SALES}) in the workspace "Sales", on the capacity Cap One (F8, Active)`);
   assert.match(formatChecks(result.checks), /Ready to deploy\./);
@@ -218,6 +233,120 @@ test('what is missing is reported with how to fix it, and a problem stops the ru
   assert.equal(statusOf(await preflight([], { nodeVersion: '26.0.0' })).node, 'warn');
 });
 
+test('a deployer who is not an owner is told every right that the Azure deployment lacks, all at once, before anything is created, and the other checks still run', async () => {
+  const CONTRIBUTOR = { actions: ['*'], notActions: ['Microsoft.Authorization/*/Write', 'Microsoft.Authorization/*/Delete', 'Microsoft.Authorization/elevateAccess/Action'], dataActions: [], notDataActions: [] };
+  const ACCESS_ADMINISTRATOR = { actions: ['*/read', 'Microsoft.Authorization/*', 'Microsoft.Support/*'], notActions: [], dataActions: [], notDataActions: [] };
+  const READER = { actions: ['*/read'], notActions: [], dataActions: [], notDataActions: [] };
+
+  const contributor = await preflight([], { arm: armAnswering(undefined, [CONTRIBUTOR]) });
+  const rights = contributor.checks.find((entry) => entry.id === 'azure-rights');
+  assert.equal(rights.status, 'fail');
+  assert.equal(contributor.ok, false, 'the run stops before step 1 creates anything');
+  assert.equal(rights.detail, 'Your account cannot assign roles on this subscription (Microsoft.Authorization/roleAssignments/write): ask for Owner, or Contributor and User Access Administrator');
+  assert.ok(['quota', 'azd', 'fabric', 'fuam', 'allowed-model-1'].every((id) => contributor.checks.some((entry) => entry.id === id)), 'what else is wrong is still found in the same run');
+  assert.match(formatChecks(contributor.checks), /\[FAIL\] Azure rights +Your account cannot assign roles on this subscription[^\n]*\n +-> Ask the owner of the subscription for the rights above, then run again\./);
+  assert.match(formatChecks(contributor.checks), /1 problem to fix before deploying\./);
+
+  assert.equal(statusOf(await preflight([], { arm: armAnswering(undefined, [CONTRIBUTOR, ACCESS_ADMINISTRATOR]) }))['azure-rights'], 'ok', 'Contributor and User Access Administrator');
+  assert.equal(statusOf(await preflight([], { arm: armAnswering(undefined, [OWNER]) }))['azure-rights'], 'ok', 'Owner');
+
+  // Several lacks and another failure of a different kind: each is named, in one run, and the multi-line answer stays under its label.
+  const reader = await preflight(['--capacity-name', 'Nope'], { arm: armAnswering(undefined, [READER]) });
+  assert.equal(statusOf(reader)['azure-rights'], 'fail');
+  assert.equal(statusOf(reader).fabric, 'fail');
+  assert.equal(reader.checks.find((entry) => entry.id === 'azure-rights').detail.split('\n').length, 6);
+  assert.match(formatChecks(reader.checks), /\[FAIL\] Azure rights +Your account cannot start a deployment on this subscription[^\n]*\n {19,}Your account cannot create the resource group \(/);
+  assert.match(formatChecks(reader.checks), /2 problems to fix before deploying\./);
+});
+
+test('the permissions are read from the subscription of the run, and from the resource group too when it exists, whichever way its name was chosen', async () => {
+  const urls = [];
+  const arm = armAnswering(async () => ({ status: 404, json: {} }));
+  const recording = async (method, url, body) => { urls.push(url); return arm(method, url, body); };
+  const base = `https://management.azure.com/subscriptions/${SUB}`;
+  const tail = '/providers/Microsoft.Authorization/permissions?api-version=2022-04-01';
+
+  await preflight([], { arm: recording });
+  assert.deepEqual(urls, [`${base}${tail}`], 'the group of the environment does not exist yet: only the subscription');
+  urls.length = 0;
+  await preflight([], { arm: recording, table: [[/^az group show --name rg-cuplanner-foundry /, ok({ tags: {} })], ...baseTable()] });
+  assert.deepEqual(urls, [`${base}${tail}`, `${base}/resourceGroups/rg-cuplanner-foundry${tail}`], 'the group of the environment exists: its roles count too');
+  urls.length = 0;
+  await preflight(['--resource-group', 'rg-team'], { arm: recording, table: [[/^az group show --name rg-team /, ok({ tags: {} })], ...baseTable()] });
+  assert.deepEqual(urls, [`${base}${tail}`, `${base}/resourceGroups/rg-team${tail}`], 'a group that was named');
+  urls.length = 0;
+  await preflight([], { arm: recording, state: { azure: { resourceGroupName: 'rg-recorded' } }, table: [[/^az group show --name rg-recorded /, ok({ tags: {} })], ...baseTable()] });
+  assert.deepEqual(urls, [`${base}${tail}`, `${base}/resourceGroups/rg-recorded${tail}`], 'the group that step 1 recorded');
+  urls.length = 0;
+  const stepTwoOnly = await preflight(['--skip-azure'], { arm: recording });
+  assert.deepEqual(urls, [], 'step 2 creates nothing in Azure: nothing is read');
+  assert.equal(statusOf(stepTwoOnly)['azure-rights'], undefined);
+});
+
+test('a permission call that Azure refuses is a warning that says the run finds the rights itself, and a preview only warns about what it would not need', async () => {
+  const refused = await preflight([], { arm: armAnswering(async () => ({ status: 403, json: {} }), []) });
+  const normal = await preflight([], { arm: async () => ({ status: 403, json: { error: { code: 'AuthorizationFailed' } } }) });
+  assert.equal(statusOf(normal)['azure-rights'], 'warn');
+  assert.equal(normal.ok, true, 'a call that cannot be made does not stop the run');
+  assert.equal(normal.checks.find((entry) => entry.id === 'azure-rights').detail, 'your permissions on the subscription could not be read (HTTP 403): the rights the deployment needs are then found by the deployment itself, which stops at the first one that is missing');
+  assert.equal(statusOf(await preflight([], { arm: async () => { throw new Error('az account get-access-token failed'); } }))['azure-rights'], 'warn');
+  assert.equal(statusOf(refused)['azure-rights'], 'fail', 'an answer that lists no role is not a refusal: the account has no right here');
+
+  const none = { actions: ['*/read'], notActions: [], dataActions: [], notDataActions: [] };
+  const preview = await preflight(['--what-if'], { arm: armAnswering(undefined, [none]) });
+  assert.equal(statusOf(preview)['azure-rights'], 'warn');
+  assert.equal(preview.ok, true, 'a preview creates nothing, so it is not stopped');
+  assert.match(preview.checks.find((entry) => entry.id === 'azure-rights').detail, /^the preview runs the same permission check as the deployment, and may stop at the rights below:\n/);
+});
+
+test('a resource group that cannot be looked up keeps its roles in play: the rights are not judged from the subscription alone, and a lookup that blows up is not a failure of the check', async () => {
+  const CONTRIBUTOR = { actions: ['*'], notActions: ['Microsoft.Authorization/*/Write'], dataActions: [], notDataActions: [] };
+  const ACCESS_ADMINISTRATOR = { actions: ['*/read', 'Microsoft.Authorization/*'], notActions: [], dataActions: [], notDataActions: [] };
+  const GROUP = `https://management.azure.com/subscriptions/${SUB}/resourceGroups/rg-cuplanner-foundry/providers/Microsoft.Authorization/permissions?api-version=2022-04-01`;
+  const roles = (onGroup) => async (method, url) => (url === GROUP ? onGroup : { status: 200, json: { value: [CONTRIBUTOR] } });
+  const lookups = {
+    'a throttled lookup': [/^az group show/, { status: 1, stderr: 'ERROR: (TooManyRequests) Too many requests' }],
+    'a lookup that throws': [/^az group show/, () => { throw new Error('spawn EPERM'); }],
+    'a lookup that answers nothing readable': [/^az group show/, { status: 0, stdout: 'not json' }],
+  };
+  for (const [what, lookup] of Object.entries(lookups)) {
+    const table = [lookup, ...baseTable()];
+    const completed = await preflight([], { table, arm: roles({ status: 200, json: { value: [CONTRIBUTOR, ACCESS_ADMINISTRATOR] } }) });
+    assert.equal(statusOf(completed)['azure-rights'], 'ok', `${what}: the roles of the group complete what the subscription gives`);
+    const refused = await preflight([], { table, arm: roles({ status: 403, json: {} }) });
+    assert.equal(statusOf(refused)['azure-rights'], 'warn', `${what}: roles that cannot be read are undecided, not missing`);
+    assert.match(refused.checks.find((entry) => entry.id === 'azure-rights').detail, /^your permissions on the resource group rg-cuplanner-foundry could not be read \(HTTP 403\)/);
+    assert.equal(refused.ok, true, what);
+  }
+  const absent = await preflight([], { arm: roles({ status: 403, json: {} }) });
+  assert.equal(statusOf(absent)['azure-rights'], 'fail', 'a group that is not there has no roles of its own: the subscription alone decides');
+});
+
+test('without --subscription the permissions are read for the default subscription of the Azure CLI, which the preflight says it is using', async () => {
+  const urls = [];
+  const result = await checksOf(['--fuam-workspace', 'FUAM', '--allowed-models', SALES], { arm: async (method, url) => { urls.push(url); return { status: 200, json: { value: [OWNER] } }; } });
+  assert.deepEqual(urls, [`https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01`]);
+  assert.equal(statusOf(result)['azure-rights'], 'ok');
+  assert.equal(statusOf(result).subscription, 'warn', 'none given: the default is used, and said');
+});
+
+test('a sign-in as a service principal is judged by its roles like a person\'s', async () => {
+  const principal = { ...account, user: { name: '99999999-9999-4999-8999-999999999999', type: 'servicePrincipal' } };
+  const READER = { actions: ['*/read'], notActions: [], dataActions: [], notDataActions: [] };
+  const table = [[/^az ad sp show/, ok('object-id\n')], [/^az account show/, ok(principal)], ...baseTable()];
+  assert.equal(statusOf(await preflight([], { table, arm: armAnswering(undefined, [OWNER]) }))['azure-rights'], 'ok');
+  assert.equal(statusOf(await preflight([], { table, arm: armAnswering(undefined, [READER]) }))['azure-rights'], 'fail');
+});
+
+test('the details of a check that has several lines stay under their label', () => {
+  const lines = formatChecks([
+    { id: 'a', label: 'Azure rights', status: 'fail', detail: 'one\ntwo', fix: 'mend it\nthen this' },
+    { id: 'b', label: 'Node.js', status: 'ok', detail: 'v24' },
+  ]).split('\n');
+  assert.deepEqual(lines.slice(0, 4), ['  [FAIL] Azure rights  one', `${' '.repeat(2 + 6 + 1 + 'Azure rights'.length + 2)}two`, '         -> mend it', '            then this']);
+  assert.equal(lines[4], '  [ ok ] Node.js       v24');
+});
+
 test('a sign-in that cannot be used stops the checks at once, before any call would be made to another tenant', async () => {
   const noAz = await preflight([], { table: [[/^az version/, { status: 1, stderr: 'not found' }]] });
   assert.deepEqual(noAz.checks.map((entry) => entry.id), ['node', 'az']);
@@ -237,21 +366,21 @@ test('a resource group and a Foundry name that were chosen are checked, and only
   const mine = { tags: { workload: 'ai-capacity-planner', environment: 'cuplanner' } };
   const foreign = { tags: { workload: 'something' } };
   const group = (answer) => [/^az group show/, answer];
-  const free = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: true } }) };
+  const free = { arm: armAnswering(async () => ({ status: 200, json: { isSubdomainAvailable: true } })) };
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(mine)), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group(ok(foreign)), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 3, stderr: 'ResourceGroupNotFound' }), ...baseTable()] })).group, 'ok');
   assert.equal(statusOf(await preflight(['--resource-group', 'rg-x'], { table: [group({ status: 1, stderr: 'AuthorizationFailed' }), ...baseTable()] })).group, 'fail');
   assert.equal(statusOf(await preflight([])).group, undefined, 'the default group is made from the environment: nothing is looked up');
   assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], free))['foundry-name'], 'ok');
-  const taken = { arm: async () => ({ status: 200, json: { isSubdomainAvailable: false, reason: 'AlreadyExists' } }) };
+  const taken = { arm: armAnswering(async () => ({ status: 200, json: { isSubdomainAvailable: false, reason: 'AlreadyExists' } })) };
   assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { ...taken, table: [[/^az cognitiveservices account show/, { status: 1 }], ...baseTable()] }))['foundry-name'], 'fail');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => ({ status: 403, json: {} }) }))['foundry-name'], 'warn');
-  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: async () => { throw new Error('no network'); } }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: armAnswering(async () => ({ status: 403, json: {} })) }))['foundry-name'], 'warn');
+  assert.equal(statusOf(await preflight(['--foundry-name', 'aif-x'], { arm: armAnswering(async () => { throw new Error('no network'); }) }))['foundry-name'], 'warn');
 
   // The name is asked about with a request of its own (the body is JSON text, not an argument of az: a shell would have read it), and never through az rest.
   const sent = [];
-  await preflight(['--foundry-name', 'aif-x'], { arm: async (method, url, body) => { sent.push({ method, url, body }); return { status: 200, json: { isSubdomainAvailable: true } }; }, run: routed([[/^az rest/, () => { throw new Error('az rest must not be used'); }], ...baseTable()]) });
+  await preflight(['--foundry-name', 'aif-x'], { arm: armAnswering(async (method, url, body) => { sent.push({ method, url, body }); return { status: 200, json: { isSubdomainAvailable: true } }; }), run: routed([[/^az rest/, () => { throw new Error('az rest must not be used'); }], ...baseTable()]) });
   assert.deepEqual(sent, [{
     method: 'POST', url: `https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.CognitiveServices/checkDomainAvailability?api-version=2023-05-01`,
     body: { subdomainName: 'aif-x', type: 'Microsoft.CognitiveServices/accounts' },
@@ -261,6 +390,7 @@ test('a resource group and a Foundry name that were chosen are checked, and only
 test('a rerun that has the model deployment in its record, or finds it in Azure, is not asked for new quota', async () => {
   const recorded = await runPreflight(parseArgs(['--subscription', SUB]), {
     run: routed([[/^az cognitiveservices usage list/, () => { throw new Error('the usage is not read for a deployed environment'); }], ...baseTable()]), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => true, platform: 'linux',
+    arm: armAnswering(),
     state: { azure: { modelDeploymentName: DEFAULT_MODEL, modelCapacity: 150, resourceGroupName: 'rg-cuplanner-foundry' } },
   });
   assert.match(recorded.checks.find((entry) => entry.id === 'quota').detail, /already deployed/);
@@ -292,6 +422,33 @@ test('a workspace that was named is checked for access and for a capacity that r
   assert.equal(statusOf(await preflight(['--capacity-id', WS])).fabric, 'fail');
 });
 
+test('the right to create the app registration of the accelerator reader is read from the policy of the tenant when Microsoft Graph lets this account, and otherwise it is said to be found by step 2, with the role and the setting that give it', async () => {
+  const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
+  const listed = [/^az ad app list/, ok('')];
+  const entra = async (policy) => (await preflight(uri, { table: [listed, ...(policy ? [[POLICY_CALL, policy]] : []), ...baseTable()] })).checks.find((entry) => entry.id === 'entra-apps');
+
+  const allowed = await entra(ok('true\n'));
+  assert.equal(allowed.status, 'ok');
+  assert.equal(allowed.detail, 'can read app registrations, and the tenant lets users register applications (the deployment creates one for the reader of the Capacity Events accelerator)');
+
+  const refused = await entra(ok('false\n'));
+  assert.equal(refused.status, 'warn');
+  assert.equal(refused.detail, 'can read app registrations, but the tenant does not let every user register applications: this account needs an Entra role that can (Application Developer, Application Administrator or Cloud Application Administrator), which this does not look at');
+  assert.match(refused.fix, /^Ask a tenant administrator for the Application Developer role \(Microsoft Entra, Roles and administrators\), or to turn on "Users can register applications" \(Microsoft Entra, User settings\); or leave --capacity-events-uri out\.$/);
+
+  for (const policy of [undefined, { status: 1, stderr: 'Insufficient privileges to complete the operation' }, ok('')]) {
+    const unknown = await entra(policy);
+    assert.equal(unknown.status, 'warn', JSON.stringify(policy));
+    assert.equal(unknown.detail, 'can read app registrations; whether this account may create one could not be told (the policy of the tenant is not readable with this sign-in): step 2 finds out when it creates the app registration, and stops there if the account may not');
+    assert.match(unknown.fix, /^It needs "Users can register applications" to be on \(Microsoft Entra, User settings\) or the Application Developer role, which a tenant administrator gives; or leave --capacity-events-uri out\.$/);
+  }
+  const overall = await preflight(uri, { table: [listed, [POLICY_CALL, { status: 1, stderr: 'Forbidden' }], ...baseTable()] });
+  assert.equal(overall.ok, true, 'a right that cannot be read does not stop the run');
+  assert.match(formatChecks(overall.checks), /Ready to deploy \(1 warning\)\./);
+  const noList = await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], [POLICY_CALL, () => { throw new Error('the policy is only read when the list could be read'); }], ...baseTable()] });
+  assert.equal(statusOf(noList)['entra-apps'], 'fail');
+});
+
 test('FUAM named by its ids is checked as it is named, and the Capacity Events reader needs the right to read app registrations', async () => {
   const request = async (method, route) => {
     if (route.startsWith('/capacities')) return { status: 200, json: { value: [capacity(CAP, 'Cap One')] } };
@@ -306,11 +463,11 @@ test('FUAM named by its ids is checked as it is named, and the Capacity Events r
   assert.match(missing.checks.find((entry) => entry.id === 'fuam').detail, /is not available to this account \(HTTP 404\)/);
 
   const uri = ['--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'];
-  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] }))['entra-apps'], 'ok');
+  assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()] }))['entra-apps'], 'ok');
   assert.equal(statusOf(await preflight(uri, { table: [[/^az ad app list/, { status: 1, stderr: 'Insufficient privileges' }], ...baseTable()] }))['entra-apps'], 'fail');
   assert.equal(statusOf(await preflight([])) ['entra-apps'], undefined, 'no app registration is needed without the accelerator');
   // The accelerator only receives the operation events of capacities in the region of its own workspace: said when it is connected, for the capacities the allowed models run on.
-  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
+  const region = (await preflight(uri, { table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()] })).checks.find((entry) => entry.id === 'capacity-events-region');
   assert.equal(region.status, 'ok');
   assert.match(region.detail, /^the capacities the app serves are in West Europe: the workspace of the accelerator has to be on a capacity in the same region$/);
   assert.equal(statusOf(await preflight([])) ['capacity-events-region'], undefined, 'nothing is said without the accelerator');
@@ -322,7 +479,7 @@ test('with the accelerator connected, capacities of the app in two regions are a
   const second = { ...capacity(SECOND, 'Cap France', 'Active', 'F8'), region: 'France Central' };
   const items = new Map([[SALES, SALES_WS], [SECOND_MODEL, 'ffffffff-7777-4777-8777-777777777777']]);
   const result = await preflight(['--allowed-models', `${SALES},${SECOND_MODEL}`, '--capacity-name', 'Cap One', '--capacity-events-uri', 'https://abc.z1.kusto.fabric.microsoft.com'], {
-    table: [[/^az ad app list/, ok('')], ...baseTable()],
+    table: [[/^az ad app list/, ok('')], ...allowedToRegister, ...baseTable()],
     resolveItems: async (ids) => new Map(ids.map((id) => [id, { kind: 'found', itemType: 'SemanticModel', workspaceId: items.get(id) }])),
     fabric: async (method, route) => {
       if (route === '/workspaces/ffffffff-7777-4777-8777-777777777777') return { status: 200, json: { displayName: 'France', capacityId: SECOND } };
@@ -368,14 +525,14 @@ test('a run that does not name FUAM fails its check and says where FUAM is reada
 
 test('a what-if checks Azure only, and each step checks what it needs', async () => {
   const whatIf = await preflight(['--what-if']);
-  assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview');
+  assert.deepEqual(Object.keys(statusOf(whatIf)), ['node', 'az', 'login', 'subscription', 'azure-rights', 'quota'], 'no Entra, azd, Fabric or FUAM check for a preview: only what the account may do in Azure, and the quota');
   const stepTwo = await runPreflight({ ...parseArgs(['--subscription', SUB, '--fuam-workspace', 'FUAM', '--allowed-models', SALES]), skipAzure: true, skipAgents: true }, {
     run: routed(baseTable()), fabric: fabricStub(), token: () => 't', pause: async () => {}, nodeVersion: '24.0.0', exists: () => false, resolveItems: resolveSales, executeQuery: freshFuam, now: NOW, platform: 'linux',
   });
-  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
+  assert.deepEqual(Object.keys(statusOf(stepTwo)), ['node', 'az', 'login', 'subscription', 'fabric', 'tenant-settings', 'rayfin', 'fuam', 'allowed-model-1', 'fuam-data-1']);
   assert.match(stepTwo.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed/);
   const stepOne = await preflight(['--skip-rayfin']);
-  assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'quota', 'azd']);
+  assert.deepEqual(Object.keys(statusOf(stepOne)), ['node', 'az', 'login', 'subscription', 'entra', 'azure-rights', 'quota', 'azd']);
   const noToken = await preflight([], { token: () => { throw new Error('no token'); } });
   assert.match(noToken.checks.find((entry) => entry.id === 'fabric').fix, /az login --tenant/);
 });
@@ -431,6 +588,82 @@ test('a project folder that cmd.exe cannot work from stops the run as a failing 
   for (const [what, deps] of [['Linux', { platform: 'linux', projectDir: unsafe.projectDir }], ['a good folder', { platform: 'win32', projectDir: 'C:\\src\\planner' }]]) {
     assert.equal(statusOf(await preflight([], deps)).folder, undefined, what);
   }
+});
+
+test('the tenant settings are read as the deployer in step 2: a Fabric administrator is told what is off, a deployer who is not one is told once what exercises each setting instead, and a person is not asked about service principals', async () => {
+  const asked = [];
+  const stub = (options) => async (method, route, body) => { asked.push(route); return fabricStub(options)(method, route, body); };
+  const admin = await preflight([], { fabric: stub() });
+  assert.equal(statusOf(admin)['tenant-settings'], 'ok');
+  assert.deepEqual(asked.filter((route) => route.startsWith('/admin')), ['/admin/tenantsettings'], 'one call');
+  assert.match(admin.checks.find((entry) => entry.id === 'tenant-settings').detail, /^read as a Fabric administrator: the 3 settings that are needed are on for the tenant, and the 2 that should be off are off\. Not looked at: "Fabric Apps \(preview\)"/);
+
+  const off = await preflight([], { fabric: fabricStub({ settings: settingsAsNeeded({ CreateAppWorkspaces: false }) }) });
+  assert.equal(statusOf(off)['tenant-settings'], 'fail');
+  assert.equal(off.ok, false, 'the run stops before anything is created');
+  assert.match(formatChecks(off.checks), /\[FAIL\] Tenant settings +"CreateAppWorkspaces" \(CreateAppWorkspaces\) is off for the tenant: creating the workspace of the app[^\n]*\n +-> A Fabric administrator turns a setting on in the Fabric admin portal, Tenant settings\./);
+  assert.equal(statusOf(off).fabric, 'ok', 'the other checks still run');
+  const warned = await preflight([], { fabric: fabricStub({ settings: settingsAsNeeded({ DatasetExecuteQueries: false, EnforceStrictCspForStaticHostedFabricApps: true }) }) });
+  assert.equal(statusOf(warned)['tenant-settings'], 'warn');
+  assert.equal(warned.ok, true, 'what the deployment does not need, and what is only a change for the app, do not stop it');
+  assert.equal(statusOf(await preflight(['--skip-fuam'], { fabric: fabricStub({ settings: settingsAsNeeded({ DatasetExecuteQueries: false }) }) }))['tenant-settings'], 'ok', 'FUAM is not read without FUAM');
+
+  const refusing = (status) => async (method, route, body) => (route === '/admin/tenantsettings' ? { status, json: { errorCode: 'Forbidden' } } : fabricStub()(method, route, body));
+  const person = await preflight([], { fabric: refusing(403) });
+  const note = person.checks.find((entry) => entry.id === 'tenant-settings');
+  assert.equal(note.status, 'warn');
+  assert.equal(person.ok, true, 'normal for a deployer who is not a Fabric administrator: never a failure');
+  assert.match(note.detail, /^not read \(HTTP 403\): Fabric did not let this account list the tenant settings\./);
+  assert.ok(note.detail.includes('\n  - Users can create Fabric items (FabricGAWorkloads): only the run itself tests it, when it creates the app') && note.detail.includes('\n  - Create workspaces (CreateAppWorkspaces)'));
+  assert.ok(!note.detail.includes('ServicePrincipalAccess'));
+  assert.match(formatChecks(person.checks), /\[warn\] Tenant settings +not read \(HTTP 403\)[^\n]*\n {32}- Users can create Fabric items/, 'the names stay under their label, two columns in');
+  assert.match(formatChecks(person.checks), /Ready to deploy \(1 warning\)\./);
+
+  const principal = { ...account, user: { name: '99999999-9999-4999-8999-999999999999', type: 'servicePrincipal' } };
+  const table = [[/^az ad sp show/, ok('object-id\n')], [/^az account show/, ok(principal)], ...baseTable()];
+  const asPrincipal = await preflight(['--workspace-id', WS], { table, fabric: refusing(401) });
+  const names = asPrincipal.checks.find((entry) => entry.id === 'tenant-settings').detail;
+  assert.ok(names.includes('(ServicePrincipalAccessPermissionAPIs)') && !names.includes('(ServicePrincipalAccessGlobalAPIs)'), 'a service principal that deploys into a workspace it was given');
+  const blocked = await preflight([], { table, fabric: fabricStub({ settings: settingsAsNeeded({ ServicePrincipalAccessGlobalAPIs: false }) }) });
+  assert.equal(statusOf(blocked)['tenant-settings'], 'fail', 'and one that creates the workspace needs the other setting too');
+});
+
+test('the workspace setting is not a failure when the workspace that would be created is there already, and the settings are not read by a run without step 2', async () => {
+  const stub = (settings, workspaces) => async (method, route, body) => {
+    if (route === '/workspaces') return { status: 200, json: { value: workspaces } };
+    return fabricStub({ settings })(method, route, body);
+  };
+  const off = settingsAsNeeded({ CreateAppWorkspaces: false });
+  const there = await preflight([], { fabric: stub(off, [{ id: WS, displayName: 'AI Capacity Planner' }]) });
+  assert.equal(statusOf(there)['tenant-settings'], 'ok');
+  assert.match(there.checks.find((entry) => entry.id === 'tenant-settings').detail, /is off, which does not matter here: the workspace of the app is there already/);
+  const named = await preflight(['--workspace-name', 'Planner team'], { fabric: stub(off, [{ id: WS, displayName: 'Planner team' }]) });
+  assert.equal(statusOf(named)['tenant-settings'], 'ok', 'the name that was given');
+  const absent = await preflight([], { fabric: stub(off, [{ id: WS, displayName: 'FUAM' }]) });
+  assert.equal(statusOf(absent)['tenant-settings'], 'fail');
+  assert.equal((await preflight(['--workspace-id', SALES_WS], { fabric: stub(off, []) })).checks.find((entry) => entry.id === 'tenant-settings').detail.split('\n')[0].includes('CreateAppWorkspaces'), false, 'a workspace that is given is not created');
+
+  const never = async () => { throw new Error('the tenant settings are only read in step 2'); };
+  for (const args of [['--skip-rayfin'], ['--what-if']]) assert.equal(statusOf(await preflight(args, { fabric: never }))['tenant-settings'], undefined, args.join(' '));
+});
+
+test('--rayfin-login needs keytar, and an install that cannot load it is a failing check before step 1 creates anything; without the option keytar is not looked at', async () => {
+  const never = () => { throw new Error('keytar is only looked at for --rayfin-login'); };
+  const plain = await preflight([], { keytarProblem: never });
+  assert.equal(plain.checks.find((entry) => entry.id === 'rayfin').detail, 'installed');
+  assert.equal((await preflight([], { keytarProblem: never, exists: () => false })).checks.find((entry) => entry.id === 'rayfin').detail, 'will be installed by the deployment (npm ci --ignore-scripts, a couple of minutes)');
+
+  const loads = await preflight(['--rayfin-login'], { keytarProblem: () => undefined });
+  assert.deepEqual([loads.checks.find((entry) => entry.id === 'rayfin').status, loads.checks.find((entry) => entry.id === 'rayfin').detail], ['ok', 'installed, and keytar loads']);
+  const broken = await preflight(['--rayfin-login'], { keytarProblem: () => 'Error: Cannot find module keytar' });
+  const rayfin = broken.checks.find((entry) => entry.id === 'rayfin');
+  assert.equal(rayfin.status, 'fail');
+  assert.equal(broken.ok, false);
+  assert.equal(rayfin.detail, 'installed, but keytar does not load, and --rayfin-login needs it (Error: Cannot find module keytar)');
+  assert.match(rayfin.fix, /In the project folder run: npm rebuild keytar --ignore-scripts=false[\s\S]*leave --rayfin-login out/);
+  const fresh = await preflight(['--rayfin-login'], { keytarProblem: never, exists: () => false });
+  assert.equal(fresh.checks.find((entry) => entry.id === 'rayfin').status, 'ok');
+  assert.match(fresh.checks.find((entry) => entry.id === 'rayfin').detail, /will be installed by the deployment with the install scripts of its packages, because --rayfin-login needs keytar/);
 });
 
 test('quota that falls short is looked at in the other regions and for the other model: the advice names what has quota, and no other region when none has (QA D-021)', async () => {

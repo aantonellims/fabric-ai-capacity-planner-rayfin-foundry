@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { az, azureToken, exec, fabric, isMain, loadState, log, root, sameTenant, sleep } from './lib/cli.mjs';
 import { DEFAULT_ENVIRONMENT, PROJECT_ENDPOINT, agentName } from './deploy.mjs';
-import { rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
+import { KEYTAR_REBUILD, keytarProblemIn, rayfinCli, rayfinEnv } from './lib/rayfin.mjs';
 import { agentAnswers } from './lib/agent-check.mjs';
 import { harnessAdvice } from './lib/model.mjs';
 import { buildInfoLine, commitsMatch, readBuildInfo } from './lib/build-info.mjs';
@@ -275,6 +275,12 @@ export async function runSmoke(options, deps = {}) {
       const token = await (deps.appToken ?? appToken)(state);
       if (!token) {
         more = [check('version', 'App version', 'warn', 'not asked: the app itself could not be asked (see the line above)')];
+        // The sign-in cache of the Rayfin CLI needs keytar, which an install without install scripts does not have: the sign-in that is asked for below cannot be made in this project.
+        const missing = (deps.keychainProblem ?? keychainProblem)();
+        if (missing) {
+          return check('app', 'The app itself', 'warn', `not asked: no token with the Item.Execute.All permission is available, and the Rayfin CLI cannot hold a sign-in in this project (keytar does not load: ${missing})`,
+            `Open the app in Fabric and send the Advisor one message instead; or run ${KEYTAR_REBUILD} in the project folder (it downloads a binary from github.com, or builds one: Python and a C++ compiler), sign in once with ${login}, then: ${rerun}`);
+        }
         return check('app', 'The app itself', 'warn', 'not asked: no token with the Item.Execute.All permission is available', `Sign in once with ${login}, then: ${rerun} (a notebook session cannot open a browser: open the app in Fabric and send the Advisor one message instead)`);
       }
       const caller = deps.caller ?? ((name, body) => callApp(rayfin, token, name, body));
@@ -326,16 +332,21 @@ export async function loadRayfinAuth(importer = (specifier) => import(specifier)
   throw failure;
 }
 
+// The sign-in cache of the Rayfin CLI loads keytar. Without its binary (an install made without install scripts, which is how the deployment installs) the cache can neither be read
+// nor written: asking the CLI for a token only makes it say so, or discard a cache that it cannot read. Plain-text token storage, when the person turned it on, needs no keytar.
+export const keychainProblem = (probe = keytarProblemIn, env = process.env) => (env.RAYFIN_ENCRYPTION_FALLBACK_ENABLED === 'true' ? undefined : probe(root));
+
 // A token for the app's session: the Azure CLI's when it carries the permission (it does not, as a rule: see APP_SCOPE), else the Rayfin CLI's own sign-in, read silently so that no browser
-// is opened in the middle of a deployment. Undefined when neither has one.
-async function appToken(state) {
-  const result = az(['account', 'get-access-token', '--scope', APP_SCOPE, '--query', 'accessToken', '-o', 'tsv'], { allowFailure: true });
+// is opened in the middle of a deployment. Undefined when neither has one, and when the Rayfin CLI has no keytar to read its sign-in with (it is then not asked).
+export async function appToken(state, { run = az, problem = keychainProblem, load = loadRayfinAuth } = {}) {
+  const result = run(['account', 'get-access-token', '--scope', APP_SCOPE, '--query', 'accessToken', '-o', 'tsv'], { allowFailure: true });
   if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
+  if (problem()) return undefined;
   // An ambient token is a Fabric token, which the app refuses: it must not stand in for the sign-in.
   const ambient = process.env.RAYFIN_TOKEN;
   delete process.env.RAYFIN_TOKEN;
   try {
-    const { ensureAuthenticated } = await loadRayfinAuth();
+    const { ensureAuthenticated } = await load();
     return (await ensureAuthenticated([APP_SCOPE], { tenantId: state.azure?.tenantId, silent: true })).token;
   } catch {
     return undefined;

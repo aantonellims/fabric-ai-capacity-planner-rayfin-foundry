@@ -9,6 +9,8 @@ import { acceleratorRegionCheck, capacityEventsProblems } from './lib/capacity-e
 import { projectFolderProblem, shapeProblems } from './lib/validate.mjs';
 import { ALLOW_ALL_WARNING, ALLOW_LIST_NOT_GIVEN, allowListProblems, describeAllowList, parseAllowedModels } from './lib/allowlist.mjs';
 import { checkAllowedModels } from './lib/allowed-models-check.mjs';
+import { azureRightsCheck } from './lib/azure-rights.mjs';
+import { tenantSettingsCheck, workspaceNamed } from './lib/tenant-settings.mjs';
 import { resolveFabricItems } from './lib/fabric-iq.mjs';
 import { POWER_BI_RESOURCE, checkFuamFreshness, executeQuery } from './lib/fuam-freshness.mjs';
 import {
@@ -16,6 +18,7 @@ import {
   unlistedModelProblem,
 } from './lib/model.mjs';
 import { FUAM_MODEL_NAME, FUAM_URL, findFuam, fuamHint, searchSemanticModels } from './lib/fuam.mjs';
+import { KEYTAR_PROBLEM, keytarProblemIn } from './lib/rayfin.mjs';
 
 export const MIN_AZD = [1, 37, 0];
 export const MIN_AZ = [2, 50, 0];
@@ -98,7 +101,7 @@ export function pickCapacity(capacities) {
   return {
     reason: paused.length
       ? `Your Fabric capacities are paused (state Inactive): ${paused.map((capacity) => capacity.displayName).join(', ')}. Resume one in the Azure portal, then run again.`
-      : 'No Fabric capacity (F SKU, trial or P1+) is available to you. Start a Fabric trial or create an F2 capacity, and make sure you are a capacity contributor.',
+      : 'No Fabric capacity (F SKU, trial or P1+) is available to you. Start a Fabric trial or create an F2 capacity, and make sure you are a capacity contributor (a capacity administrator adds you: Fabric admin portal, Capacity settings, the capacity, Contributor permissions).',
   };
 }
 
@@ -318,17 +321,37 @@ export async function runPreflight(options, deps = {}) {
     });
   }
 
-  // The reader of the Capacity Events accelerator is the only app registration this deployment can create, and only when the accelerator is named.
+  // The reader of the Capacity Events accelerator is the only app registration this deployment can create, and only when the accelerator is named. Reading app registrations does not
+  // prove the right to create one, so the policy of the tenant is read too, when Microsoft Graph lets this account: a creation cannot be tried without making the app registration.
   if (phases.rayfin && options.capacityEventsUri) {
     await attempt('entra-apps', 'Entra app registrations', async () => {
       const apps = await graph(['ad', 'app', 'list', '--filter', `displayName eq 'cuplanner-preflight-probe'`, '--query', '[0].appId', '-o', 'tsv']);
-      return apps.status === 0
-        ? check('entra-apps', 'Entra app registrations', 'ok', 'can read app registrations (the deployment creates one for the reader of the Capacity Events accelerator)')
-        : check('entra-apps', 'Entra app registrations', 'fail', 'cannot read app registrations from Microsoft Graph', 'Sign in again (az login), and ask a tenant administrator for the Application Developer role if your tenant blocks app registration; or leave --capacity-events-uri out.');
+      if (apps.status !== 0) {
+        return check('entra-apps', 'Entra app registrations', 'fail', 'cannot read app registrations from Microsoft Graph', 'Sign in again (az login), and ask a tenant administrator for the Application Developer role if your tenant blocks app registration; or leave --capacity-events-uri out.');
+      }
+      const policy = run('az', ['rest', '--method', 'get', '--url', 'https://graph.microsoft.com/v1.0/policies/authorizationPolicy', '--query', 'defaultUserRolePermissions.allowedToCreateApps', '-o', 'tsv']);
+      const mayRegister = policy.status === 0 ? String(policy.stdout ?? '').trim().toLowerCase() : '';
+      if (mayRegister === 'true') return check('entra-apps', 'Entra app registrations', 'ok', 'can read app registrations, and the tenant lets users register applications (the deployment creates one for the reader of the Capacity Events accelerator)');
+      if (mayRegister === 'false') {
+        return check('entra-apps', 'Entra app registrations', 'warn', 'can read app registrations, but the tenant does not let every user register applications: this account needs an Entra role that can (Application Developer, Application Administrator or Cloud Application Administrator), which this does not look at',
+          'Ask a tenant administrator for the Application Developer role (Microsoft Entra, Roles and administrators), or to turn on "Users can register applications" (Microsoft Entra, User settings); or leave --capacity-events-uri out.');
+      }
+      return check('entra-apps', 'Entra app registrations', 'warn', 'can read app registrations; whether this account may create one could not be told (the policy of the tenant is not readable with this sign-in): step 2 finds out when it creates the app registration, and stops there if the account may not',
+        'It needs "Users can register applications" to be on (Microsoft Entra, User settings) or the Application Developer role, which a tenant administrator gives; or leave --capacity-events-uri out.');
     });
   }
 
   if (phases.azure) {
+    // What the account may do in Azure is read before anything is created: every missing right is named at once (the deployment itself would stop at the first one). The roles
+    // given on the resource group count when it already exists.
+    await attempt('azure-rights', 'Azure rights', async () => {
+      const subscription = options.subscription ?? account.id;
+      const group = options.resourceGroup ?? deps.state?.azure?.resourceGroupName ?? `rg-${options.environment}-foundry`;
+      // The roles given on the group count unless it is known not to exist: a lookup that failed leaves them in play (a failed read of them is then a warning, not a failure).
+      let known;
+      try { known = lookUpResourceGroup(run, group, subscription); } catch (error) { known = { error: error instanceof Error ? error.message : String(error) }; }
+      return azureRightsCheck({ request: deps.arm ?? arm, subscription, group: known.exists === false ? undefined : group, whatIf: options.whatIf === true });
+    });
     const recorded = options.environment ? deps.state?.azure : undefined;
     // A model that is not validated, or that retires soon, is said first: it is the reason for a choice, not an obstacle, so it is a warning.
     checks.push(...modelNotes(options.model ?? DEFAULT_MODEL, deps.now ?? Date.now()));
@@ -428,7 +451,7 @@ export async function runPreflight(options, deps = {}) {
       if (options.workspaceId) {
         if (!GUID.test(options.workspaceId)) return check('fabric', 'Fabric workspace', 'fail', `${options.workspaceId} is not a workspace id`, 'Use the GUID after /groups/ in the workspace URL.');
         const workspace = await request('GET', `/workspaces/${options.workspaceId}`);
-        if (workspace.status !== 200) return check('fabric', 'Fabric workspace', 'fail', `workspace ${options.workspaceId} is not available to you (HTTP ${workspace.status})`, 'Check the id, and that you are an Admin or Member of the workspace.');
+        if (workspace.status !== 200) return check('fabric', 'Fabric workspace', 'fail', `workspace ${options.workspaceId} is not available to you (HTTP ${workspace.status})`, 'Check the id, and that you have a role in the workspace that can create items (Contributor, Member or Admin): an Admin of the workspace adds you under Manage access.');
         if (!workspace.json.capacityId) return check('fabric', 'Fabric workspace', 'fail', `"${workspace.json.displayName}" has no capacity`, 'Assign an F2+ or trial capacity to it in the workspace settings, or use --capacity-id to create a new workspace.');
         const capacity = (await listCapacities(request).catch(() => [])).find((candidate) => candidate.id === workspace.json.capacityId);
         if (capacity && capacity.state !== 'Active') return check('fabric', 'Fabric workspace', 'fail', `"${workspace.json.displayName}" runs on ${capacity.displayName}, which is ${capacity.state}`, 'Resume the capacity in the Azure portal, then run again.');
@@ -443,7 +466,7 @@ export async function runPreflight(options, deps = {}) {
       }
       if (options.capacityId) {
         const chosen = capacities.find((capacity) => capacity.id.toLowerCase() === options.capacityId.toLowerCase());
-        if (!chosen) return check('fabric', 'Fabric capacity', 'fail', `capacity ${options.capacityId} is not in the list of capacities you can use`, 'List yours with: node scripts/preflight.mjs, or in the Fabric admin portal (Capacity settings). You must be a capacity contributor.');
+        if (!chosen) return check('fabric', 'Fabric capacity', 'fail', `capacity ${options.capacityId} is not in the list of capacities you can use`, 'List yours with: node scripts/preflight.mjs, or in the Fabric admin portal (Capacity settings). You must be a capacity contributor: a capacity administrator adds you (Fabric admin portal, Capacity settings, the capacity, Contributor permissions).');
         if (chosen.state !== 'Active') return check('fabric', 'Fabric capacity', 'fail', `${chosen.displayName} is ${chosen.state}`, 'Resume it in the Azure portal, then run again.');
         if (!ELIGIBLE_SKU.test(String(chosen.sku))) return check('fabric', 'Fabric capacity', 'fail', `${chosen.displayName} is ${chosen.sku}, which cannot host Fabric items`, 'Use an F2+, trial or P1+ capacity.');
         return check('fabric', 'Fabric capacity', 'ok', `${chosen.displayName} (${chosen.sku}, ${chosen.region})`);
@@ -454,11 +477,29 @@ export async function runPreflight(options, deps = {}) {
         : check('fabric', 'Fabric capacity', 'fail', picked.reason, 'Pass --capacity-name <name>, --capacity-id <id> or --workspace-id <id> (in a terminal, deploy.mjs and deploy-rayfin.mjs ask which capacity instead).');
     });
 
+    // The tenant settings that the deployment and the app depend on: read when this account is a Fabric administrator, else said to be tested by use (the lines of this check
+    // that follow, and the run itself).
+    await attempt('tenant-settings', 'Tenant settings', () => tenantSettingsCheck({
+      request,
+      servicePrincipal: account.user?.type === 'servicePrincipal',
+      creatingWorkspace: !options.workspaceId,
+      skipFuam: options.skipFuam === true,
+      workspaceExists: () => workspaceNamed(request, options.workspaceName),
+    }));
+
     await attempt('rayfin', 'Rayfin CLI', async () => {
       const installed = (deps.exists ?? fs.existsSync)(path.join(root, 'node_modules', '@microsoft', 'rayfin-cli', 'package.json'));
+      // --rayfin-login is the Rayfin CLI's own sign-in, which keeps it with keytar, a native module: said here, before step 1 creates anything, rather than after it.
+      if (options.rayfinLogin) {
+        if (!installed) return check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment with the install scripts of its packages, because --rayfin-login needs keytar (github.com, or Python and a C++ compiler)');
+        const problem = (deps.keytarProblem ?? keytarProblemIn)(root);
+        return problem
+          ? check('rayfin', 'Rayfin CLI', 'fail', `installed, but keytar does not load, and --rayfin-login needs it (${problem})`, KEYTAR_PROBLEM)
+          : check('rayfin', 'Rayfin CLI', 'ok', 'installed, and keytar loads');
+      }
       return installed
         ? check('rayfin', 'Rayfin CLI', 'ok', 'installed')
-        : check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment (npm ci, a couple of minutes)');
+        : check('rayfin', 'Rayfin CLI', 'ok', 'will be installed by the deployment (npm ci --ignore-scripts, a couple of minutes)');
     });
 
     // FUAM is the default source of the planner and is not deployed from here. It is checked where the options say it is: it is never looked for without being named, but a run that
@@ -477,7 +518,7 @@ export async function runPreflight(options, deps = {}) {
         fuamModel = found.model;
         return found.model
           ? check('fuam', 'FUAM', 'ok', `${found.model.modelName} in "${found.model.workspaceName}" will be connected`)
-          : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model. ${fix}`);
+          : check('fuam', 'FUAM', 'fail', found.reason.split('\n')[0], `Check --fuam-workspace and --fuam-model, and that this account can read the model: an Admin of the workspace gives the Viewer role (Manage access), the owner of the model its Read and Build permissions (Manage permissions). ${fix}`);
       });
     }
 
@@ -530,14 +571,16 @@ function summarize(checks) {
 const MARKS = { ok: '[ ok ]', warn: '[warn]', fail: '[FAIL]' };
 export function formatChecks(checks, { skipFuam = false } = {}) {
   const width = Math.max(...checks.map((entry) => entry.label.length));
+  // A detail of several lines (one right that is missing on each) keeps its lines under the first.
+  const indent = ' '.repeat(2 + MARKS.ok.length + 1 + width + 2);
   const lines = checks.map((entry) => {
-    const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${entry.detail}`;
+    const head = `  ${MARKS[entry.status]} ${entry.label.padEnd(width)}  ${String(entry.detail).replace(/\n/g, `\n${indent}`)}`;
     return entry.fix && entry.status !== 'ok' ? `${head}\n         -> ${entry.fix.replace(/\n/g, '\n            ')}` : head;
   });
   const failed = checks.filter((entry) => entry.status === 'fail').length;
   const warned = checks.filter((entry) => entry.status === 'warn').length;
   lines.push(failed ? `\n${failed} problem${failed > 1 ? 's' : ''} to fix before deploying.` : `\nReady to deploy${warned ? ` (${warned} warning${warned > 1 ? 's' : ''})` : ''}.`);
-  const readers = skipFuam ? 'each person who uses the app needs read access to the models they plan' : 'each person who uses the app needs read access to FUAM\'s core semantic model (with a valid data-source credential) and to the models they plan';
+  const readers = skipFuam ? 'each person who uses the app needs read access to the models they plan' : 'each person who uses the app needs read access to FUAM\'s core semantic model (Read and Build, the permissions the Rayfin connector\'s queries need, and a valid data-source credential) and to the models they plan';
   lines.push(`Not checked from here: ${readers}, and the account that owns the app needs the Fabric permission to list capacities (Capacity.Read.All).`);
   return lines.join('\n');
 }
