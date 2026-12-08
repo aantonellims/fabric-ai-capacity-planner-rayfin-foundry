@@ -141,8 +141,9 @@ account: `az cognitiveservices account list-deleted` shows it, then `az cognitiv
 ## Signing in without a device code
 
 A tenant that blocks the device-code flow, or a run that nobody attends, can sign in with a service principal. Put its client id and its client secret in two Azure Key Vault secrets that the person who runs the notebook
-can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` to their addresses and the tenant. The notebook then runs `az login --service-principal`, without showing the command, and asks nobody. The
+can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` to their addresses and the tenant. The notebook then runs `az login --service-principal`, without showing the command, and asks nobody. It supports a client secret only: not a certificate, not a federated credential. The
 service principal needs the same Azure rights as a person, and your Fabric tenant has to let service principals use the Fabric APIs. The app is owned by the identity that deploys it, so it would be owned by the service principal.
+[When device-code sign-in is blocked](deployment.md#when-device-code-sign-in-is-blocked) lists everything the service principal needs, and the other ways out: the terminal route, whose `az login` signs in with a browser, and Azure Cloud Shell.
 This path has **not** been tested.
 
 ## Security
@@ -169,7 +170,7 @@ This path has **not** been tested.
 | `source_zip is not a zip that this session can see` | The path does not name a file. A zip uploaded to the Resources is `builtin/<name>.zip`, with the name exactly as the Resources pane shows it; a zip in a lakehouse is `/lakehouse/default/Files/<name>.zip`, and the lakehouse has to be the default one of the notebook (restart the session after pinning it). A high concurrency session cannot read a relative path: use a standard session. |
 | `Key Vault secrets can be read only inside a Fabric notebook` | The notebook ran outside Fabric. `github_token_secret` and the service principal secrets need `notebookutils`. |
 | The cell stops with "The device code was not used to finish the sign-in within 15 minutes", or `az login` stopped | Nobody finished the sign-in in time. Run the sign-in cell again (or select **Run all**), open the address, enter the code at once and complete every prompt that follows: when your account needs a multi-factor, passkey or Windows Hello prompt, it opens on the computer where you opened the page, and the sign-in waits for you there. |
-| The sign-in is refused by a policy | Your tenant may block the device-code flow for this account. Use [the service principal sign-in](#signing-in-without-a-device-code), or deploy from a terminal. |
+| The sign-in is refused by a policy | Your tenant may block the device-code flow for this account. Use [the service principal sign-in](#signing-in-without-a-device-code), or deploy from a terminal or from Azure Cloud Shell ([When device-code sign-in is blocked](deployment.md#when-device-code-sign-in-is-blocked)). |
 | `nodejs.org` is not reachable | Allow `nodejs.org`, or start the session from an environment that already has Node.js 20.19+, 22.12+ or 24 (the notebook uses it when it is there). |
 | `pip install azure-cli` fails | Look at the end of the output it shows. A blocked `pypi.org` or `files.pythonhosted.org` is the usual cause; a package index mirror set in the environment is the next. Then run again: it continues from the folder it made. |
 | The Azure CLI is installed but "too old" or "not working" | Remove the folder the cell names (or stop the session so that it starts empty) and run again. |

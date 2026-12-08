@@ -59,16 +59,109 @@ when the sign-in is in another tenant, instead of looking at the wrong one. It l
 
 ### Permissions
 
-| For | You need |
+The preflight (`node scripts/preflight.mjs`; the notebook's `mode = "check"`) names every right that is missing, all at once, before anything is created. These are the minimum rights of the person who deploys (or of the service principal, see [When device-code sign-in is blocked](#when-device-code-sign-in-is-blocked)), step by step, where each is granted, and the line of the preflight that names it when it is missing (the id in brackets is the one in the code and in the tests). A right that no line can test before the run is said so: the run finds it, and stops with the message of the service that refused.
+
+**Azure, step 1** (resource group, Foundry account, project, model deployment, the role of the person who deploys)
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| On the subscription: **Owner**, or **Contributor and User Access Administrator**. A custom role works if it allows `Microsoft.Resources/deployments/write` on the subscription and, on the subscription or on the resource group when it already exists, `Microsoft.Resources/subscriptions/resourceGroups/write`, `Microsoft.CognitiveServices/accounts/write`, `Microsoft.CognitiveServices/accounts/projects/write`, `Microsoft.CognitiveServices/accounts/deployments/write` and `Microsoft.Authorization/roleAssignments/write`. A role on one resource group alone is **not** enough: the template is deployed at the subscription level | An Owner of the subscription: Azure portal, the subscription, Access control (IAM), Add role assignment | `Azure rights` (`azure-rights`) fails with one line for each missing right, so that they are asked for at once. A role that is only eligible in Privileged Identity Management has to be activated first |
+| An account that signs in (`az login`) and sees the subscription, which is enabled and in the tenant of the Azure CLI | Whoever owns the subscription | `Azure sign-in` (`login`), `Subscription` (`subscription`) |
+| To read your own identity in Microsoft Entra: the deployment gives that identity the Azure AI User role on the Foundry account | Every member of a tenant can | `Microsoft Entra` (`entra`) |
+
+`Azure rights` reads the roles you hold now (`GET .../providers/Microsoft.Authorization/permissions` on the subscription, and on the resource group too when it already exists, so that a role given on the group counts). It does not see deny assignments, Azure Policy, resource locks or the conditions of a role assignment, and any of them can still refuse the deployment. When Azure does not let it list the roles, the line is a **warning** and the rights are found by the deployment itself, which stops at the first one that is missing. With `--what-if` a missing right is a warning too: the preview is checked like the deployment.
+
+**Skills and the agent** (step 1, after the Azure resources)
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| **Azure AI User** on the Foundry account. Step 1 assigns it to the person who deploys; for a project you already have (`--foundry-endpoint`), an Owner or User Access Administrator of its account assigns it | The deployment itself (`infra/main.bicep`), or the owner of the account | No line before the run: a role assigned a moment ago takes a few minutes to reach Foundry, and the run waits up to about eight minutes. `node scripts/smoke.mjs` checks it afterwards (`role`) |
+| azd 1.37 or newer (a tool, not a right) | | `Azure Developer CLI` (`azd`) |
+
+**Fabric, step 2 and the app** (workspace, the app, its secrets)
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| **Capacity contributor** on one running (Active) F2 or larger, trial or P1 or larger capacity | A capacity administrator: Fabric admin portal, Capacity settings, the capacity, Contributor permissions | `Fabric capacity` (`fabric`): the capacity is not in the list you can use, or is not active |
+| To create the workspace: the tenant setting *Create workspaces*. Or, for a workspace you name (`--workspace-id`): **Admin or Member** of it | A Fabric administrator; or an Admin of the workspace (Manage access) | `Fabric workspace` (`fabric`) for a workspace you name. The setting: `Tenant settings` (`tenant-settings`) when a Fabric administrator runs the preflight, otherwise the run itself |
+| To create the app, a Fabric data app: the tenant setting *Fabric Apps (preview)*, which the Rayfin guide installed with the project says a Fabric administrator must turn on, and the tenant setting *Users can create Fabric items* | A Fabric administrator (for *Users can create Fabric items*, also a capacity administrator, for one capacity) | `Tenant settings` (`tenant-settings`) reads the second when a Fabric administrator runs the preflight, and says that it does not look at the first; otherwise the run itself finds out |
+| Read access to each semantic model that `--allowed-models` lists (the app reads models as the person who deploys) | The owner of the model | `Allowed model` (`allowed-model-N`) |
+| The Rayfin CLI, installed by the deployment: no right | | `Rayfin CLI` (`rayfin`) |
+
+The tenant settings, and which path needs which, are in [Tenant settings the deployment and the app need](#tenant-settings-the-deployment-and-the-app-need).
+
+**FUAM** (the planner's default source; you name its workspace with `--fuam-workspace`)
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| **Viewer** (or a higher role) on the FUAM workspace. Without a role in it the workspace is not found: `No workspace called "…" is available to this account` | An Admin of the workspace (Manage access) | `FUAM` (`fuam`) fails |
+| The **Read** permission on the core model `FUAM_Core_SM`, which a Viewer of the workspace has | The owner of the model (Manage permissions) | `FUAM` (`fuam`) fails: the workspace "has no semantic model called …" that the account can read |
+| The **Build** permission on `FUAM_Core_SM`, to read its data (how recent it is). Without it the Power BI REST API answers HTTP 404, the same answer as for a model it does not find (measured with an account that was a Viewer of the FUAM workspace: *Read* gave 404, *Build* gave 200) | The owner of the model (Manage permissions) | `FUAM data` (`fuam-data-N`) is a **warning** that names Build; the deployment itself goes on |
+| The tenant setting *Semantic Model Execute Queries REST API* on | A Fabric administrator (Integration settings) | `FUAM data` (`fuam-data-N`), a warning; `Tenant settings` for a Fabric administrator |
+
+The app reads FUAM as each person who uses it, so each of them needs the same Viewer-level access and a valid data-source credential on the model ([Keep FUAM recent](#keep-fuam-recent)).
+
+**The Capacity Events accelerator reader** (optional: only with `--capacity-events-uri`)
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| To create an app registration (the reader) in Microsoft Entra: the tenant setting *Users can register applications* on, or the **Application Developer** role (the Application Administrator and Cloud Application Administrator roles can too) | A tenant administrator: Microsoft Entra, User settings, or Roles and administrators | `Entra app registrations` (`entra-apps`) fails when app registrations cannot be read at all. When they can, it reads the policy of the tenant if Microsoft Graph lets you: a tenant that does not let every user register applications is a warning (your roles are not looked at), and a policy that cannot be read is a warning too: step 2 finds out when it creates the app registration. Nothing is created to find out |
+| Administrator of the accelerator's *Capacity Utilization* KQL database: the deployment gives the reader the *Viewer* role on it | An administrator of the database | No line before the run: step 2 stops with the message of the database |
+
+**The notebook**
+
+| Minimum right | Granted by, and where | When it is missing |
+|---|---|---|
+| Everything above, for the account that signs in (a person with a device code, or a service principal) | As above | The same lines, run by `mode = "check"` |
+| A Fabric workspace where you can create a notebook, with outbound access to the addresses the guide lists | A Fabric administrator or the workspace Admin | The first cell that does something tests each address ([Deploy from a Fabric notebook](deploy-from-notebook.md#what-you-need)) |
+
+**The app once it is deployed**
+
+| Who | Needs |
 |---|---|
-| The Azure resources | **Owner** of the subscription, or Contributor plus User Access Administrator: the deployment creates a resource group, a Foundry account and a model deployment, and **assigns a role** |
-| The Fabric app | A Fabric **capacity that is running** on which you can create a workspace (or contribute to the one you name) and a Rayfin app. A paused capacity cannot host the app and makes it unreachable |
-| FUAM | **Read** access to the core semantic model `FUAM_Core_SM` of [FUAM](https://github.com/microsoft/fabric-toolbox/tree/main/monitoring/fabric-unified-admin-monitoring), deployed in the tenant with its pipelines run. You name the workspace that holds it (`--fuam-workspace`): the deployment does not look for it by itself. The app reads it as each person who uses the app, so each of them needs the same (with a valid data-source credential on it). The check that says how recent its data is needs **Build** on the model too, and without it that line is a warning ([Keep FUAM recent](#keep-fuam-recent)) |
-| The Capacity Events accelerator (optional) | Administrator of its *Capacity Utilization* KQL database (the deployment gives a read-only service principal the *Viewer* role on it), and the right to create an app registration in Microsoft Entra (for example the *Application Developer* role). Nothing is created in Entra without `--capacity-events-uri` |
 | The app's functions | The person who deploys owns the app, and the functions run as that person: `fabricIq` and `listCapacities` need read access to the semantic models and `Capacity.Read.All` (without it `listCapacities` answers `no-permission` and the app falls back to asking), and the Fabric IQ and Power BI APIs must be open to that person. If a tenant setting blocks them, finding and profiling models fails and the app says why |
 | People who use the app | A Fabric account that can open the app, read access to FUAM's core model, and read access to the models they plan for |
 
 The deployer's token reaches the Foundry project only: the function sends it to an address of the shape `https://<account>.services.ai.azure.com/api/projects/<project>` and to nothing else.
+
+### Tenant settings the deployment and the app need
+
+These are the Fabric tenant settings that a deployment or the app depends on, by the title and the name that the Fabric admin API gives them (`GET /v1/admin/tenantsettings`, read on 8 December 2026). A Fabric administrator changes them in the Fabric admin portal, Tenant settings. Which path needs which: **the deployment by a person** needs the first three and, for FUAM's history, the fourth; **the notebook with a service principal** needs those and the two for service principals; **the app's functions and its users** need the fourth. Anything else the deployment needs is not a tenant setting: it is a right on an item (the capacity, a workspace, a model), listed in [Permissions](#permissions).
+
+| Setting (title) | Name in the admin API | What needs it | Needed by | Who can change it | What the preflight does |
+|---|---|---|---|---|---|
+| Fabric Apps (preview) | Not read: the name in the admin API was not looked up | Creating the app, a Fabric data app: the Rayfin guide installed with the project says a Fabric administrator must turn it on, for the organization or for security groups, before users can create Rayfin apps | Every deployment | A Fabric administrator | **Not looked at**, and every line of the check says so: only the run itself tests it, when it creates the app |
+| Users can create Fabric items | `FabricGAWorkloads` | Creating the app: a Rayfin app is a Fabric item | Every deployment | A Fabric administrator, for the organization or for security groups; a capacity administrator can turn it on for one capacity | Off for the tenant is a warning (it may be on for the capacity). The run finds out otherwise |
+| Create workspaces | `CreateAppWorkspaces` | Creating the workspace of the app, when you give no `--workspace-id` and none of that name exists | Every deployment that creates the workspace | A Fabric administrator | Off is a failure, unless the workspace is there already (a note) |
+| Semantic Model Execute Queries REST API (earlier *Dataset Execute Queries REST API*) | `DatasetExecuteQueries` | Reading FUAM's history with the Power BI REST API: the `FUAM data` line, as you, and the people who use the app. The deployment itself does not need it | The check of FUAM's data, the app's users | A Fabric administrator (Integration settings) | Off is a warning; not looked at with `--skip-fuam`. `FUAM data` tests it for anyone else |
+| Service principals can call Fabric public APIs | `ServicePrincipalAccessPermissionAPIs` | Every call of the deployment to the Fabric APIs, when it signs in as a service principal | The notebook (or a terminal) with a service principal | A Fabric administrator (it can be limited to security groups: the service principal has to be in one) | Off is a failure for a service principal; not looked at for a person |
+| Service principals can create workspaces, connections, and deployment pipelines | `ServicePrincipalAccessGlobalAPIs` | Creating the workspace of the app as a service principal | A service principal that creates the workspace | A Fabric administrator | Off is a failure for a service principal that creates the workspace |
+| Enforce a strict content security policy for static-hosted Fabric Apps (preview) | `EnforceStrictCspForStaticHostedFabricApps` | **Off is expected.** On, Fabric serves the app's web site with a policy that cannot be changed ([below](#strict-content-security-policy-and-authorized-embedding)) | Every user of the app, when on | A Fabric administrator | On is a warning that says what changes |
+| Require authorized embedding for Fabric apps (preview) | `ForceEmbeddedOnlyForStaticHostedFabricApps` | **Off is expected.** On, the app does not open at its own address ([below](#strict-content-security-policy-and-authorized-embedding)) | Every user of the app, when on | A Fabric administrator | On is a warning that says what changes |
+| Users can use the Power BI Model Context Protocol server endpoints (preview) | `PowerBIMCP` | **Not needed.** The app's functions call the Fabric IQ MCP server, which Microsoft Learn says this setting does not control: it controls the Power BI Model Authoring MCP experience | Nothing in this project | A Fabric administrator | Not looked at |
+
+**Who can read them.** Only a Fabric administrator can list the tenant settings (a user's token also needs the scope `Tenant.Read.All`), or a service principal that the tenant lets call the admin APIs. The preflight tries it as you: when it is refused, which is normal for a person who is not a Fabric administrator, the `Tenant settings` line is one **warning** that says so, lists the names above and says what exercises each setting instead: the `Fabric capacity` or `Fabric workspace` line for a service principal's access, the `FUAM data` line for the Execute Queries API, only the run itself for creating the workspace and the app, and nothing before the run for the two switches. A setting that is limited to security groups is a note, never a failure: whether you are in one of the groups is not looked up.
+
+### Strict content security policy and authorized embedding
+
+Two tenant settings for static-hosted Fabric apps, the kind this project deploys (its web site is served by Fabric), are **expected off**. The preflight warns when a Fabric administrator who runs it finds one on.
+
+- **Enforce a strict content security policy for static-hosted Fabric Apps (preview).** When on, for the organization or for security groups, Fabric serves the app's web site with a strict content security policy that **cannot be customised**. It allows Fabric and Power BI addresses and the app's own backend (the AppBackend item endpoints and what they depend on), and it blocks requests to other addresses, content from other sources and WebAssembly. A change to the setting can take up to an hour to apply, so allow that before judging what it did. <!-- R7-CSP: lead fills in after the local test --> What the app does under that policy has not been tested.
+- **Require authorized embedding for Fabric apps (preview).** When on, the **direct address of the app does not open**: people have to open the app inside Fabric, from its item in the workspace, and not from the address that the deployment printed or from a bookmark of it.
+
+If either is on and the app misbehaves, a Fabric administrator can limit it to a scope that leaves the people of this app out, or turn it off (and wait up to an hour for the first).
+
+### When device-code sign-in is blocked
+
+Many tenants block the device-code flow with Conditional Access. Nothing in the deployment needs it except the notebook:
+
+- **From a terminal**, `az login` signs in with a browser, which a Conditional Access policy that blocks device codes does not touch. Use [the terminal route](#running-the-deployment).
+- **From Azure Cloud Shell (Bash)**, which is already signed in with your account, clone the repository and run the same commands. Check `node --version` against [the Node.js floors](#tools) first: the deployment refuses an older one. This route has not been tried.
+- **From the notebook**, sign in with a service principal instead of a device code: put its client id and its client secret in two Azure Key Vault secrets that the person who runs the notebook can read, and set `sp_client_id_secret`, `sp_client_secret_secret` and `tenant_id` ([parameters](deploy-from-notebook.md#the-parameters)). The cell reads both with `notebookutils`, runs `az login --service-principal --username <client id> --password <secret> --tenant <tenant id>` without showing the command, and asks nobody. It supports a client secret only: not a certificate, not a federated credential. This path has **not** been tested.
+
+A service principal that deploys needs everything in [Permissions](#permissions) as an account: the Azure rights on the subscription, capacity contributor on the capacity, Viewer and Build on FUAM, and the two tenant settings for service principals in the table above. It **owns the app**, so the app's functions run as it and the Azure AI User role is assigned to it.
+
+**The Rayfin CLI as a service principal.** The deployment does not use the Rayfin CLI's own sign-in: it hands the CLI a token that it takes from the Azure CLI (`RAYFIN_TOKEN`, with the tenant in `RAYFIN_TENANT_ID`), so the identity the Azure CLI is signed in as is the one the Rayfin CLI deploys as. <!-- R7-SP: lead fills in after the live test --> Whether the Rayfin CLI accepts the token of a service principal for `rayfin up` and for the secrets has not been tested.
 
 ### Capacity and quota
 
@@ -436,7 +529,7 @@ so set Azure budgets. Reading FUAM, running test queries and reading the acceler
 ## Non-interactive deployments
 
 With no terminal (a pipeline, `CI` set) nothing is asked: name the capacity (`--capacity-name`, `--capacity-id`) or the workspace (`--workspace-id`) yourself, or the script stops and lists the options. Sign in to the Azure CLI first (`az login`, or `az login --service-principal ...`).
-A service principal needs the Azure rights of a person, and your Fabric tenant has to let service principals use the Fabric APIs; the app is then owned by that service principal, and the Foundry role is assigned to it. Deploying as a service principal has **not** been tested.
+A service principal needs the Azure rights of a person, and your Fabric tenant has to let service principals use the Fabric APIs; the app is then owned by that service principal, and the Foundry role is assigned to it. [When device-code sign-in is blocked](#when-device-code-sign-in-is-blocked) lists what it needs. Deploying as a service principal has **not** been tested.
 
 ## Troubleshooting
 
@@ -455,7 +548,11 @@ A service principal needs the Azure rights of a person, and your Fabric tenant h
 | The preflight says a resource group exists and is not this deployment's | Choose another `--resource-group`: the deployment tags the group it uses, and teardown deletes that whole group |
 | The preflight says the Foundry name cannot be used | A Foundry account name must be unique across Azure, and a deleted account holds its name until it is purged: `az cognitiveservices account list-deleted`, then `az cognitiveservices account purge ...`, or choose another `--foundry-name` |
 | The preflight says the model quota is too low | The line says what is free, and what else can be done: the other model if it has quota here, another region only if the model has quota there, or more quota in the Azure portal (*Quotas*). Use `--model-capacity <free>` for what is free, `--model gpt-6.1-sol` (notebook: `model`; validation pending) or `--location <region>` as it says |
-| The Azure deployment fails with an authorization error on the role assignment | Your account lacks the right to assign roles on the subscription: you need Owner, or Contributor with User Access Administrator |
+| The preflight says `Azure rights` is missing a right (one line for each) | Your roles on the subscription do not allow what the Azure deployment does. Each line names the right and who gives it; the minimum is Owner, or Contributor and User Access Administrator ([Permissions](#permissions)). A role that is only eligible in Privileged Identity Management has to be activated first. The line is a warning, not a failure, when Azure does not let the preflight list your roles: the deployment then finds a missing right by itself, and stops at the first one |
+| The Azure deployment fails with an authorization error on the role assignment | Your account lacks the right to assign roles on the subscription: you need Owner, or Contributor with User Access Administrator. The preflight's `Azure rights` line says so before anything is created, unless it could not read your roles, or the refusal comes from a deny assignment, Azure Policy or a lock, which it does not see |
+| The preflight says `Tenant settings` could not be read | Normal for a person who is not a Fabric administrator: it is a warning, not a failure. The line lists the settings and what exercises each one instead ([Tenant settings the deployment and the app need](#tenant-settings-the-deployment-and-the-app-need)); a Fabric administrator can read them in the Fabric admin portal, Tenant settings |
+| The preflight says a tenant setting is off | The line names it by its title and what depends on it. A Fabric administrator turns it on (Fabric admin portal, Tenant settings), then run again |
+| `FUAM data` says the Power BI API does not find the model, or turned the account away (HTTP 404, 401 or 403) | The account needs **Build** on `FUAM_Core_SM`: *Read* alone gets the same 404 as a model that does not exist. The owner of the model gives Build (Manage permissions), and the tenant setting *Semantic Model Execute Queries REST API* has to be on. It is a warning: the deployment goes on |
 | Step 1 waits, then stops at the Foundry calls with 401 or 403 | The Azure AI User role assigned a moment ago has not reached Foundry yet (the script waits for up to about eight minutes), or the account that signs in is not the one that was given the role. Run step 1 again |
 | `azd` is not found or is older than 1.37 | Install or upgrade it (the preflight prints the command), or pass `--azd-path <executable>` |
 | `Skill <name> has no resolved immutable version` | A Skill was not registered. Run `node scripts/deploy-agents.mjs --environment <environment>` again (without `--skip-skills`) |
