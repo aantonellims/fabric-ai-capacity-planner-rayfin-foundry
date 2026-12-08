@@ -111,19 +111,107 @@ export const needsNewSecret = (record, now = Date.now()) => !record?.clientSecre
 
 const secretEnd = (now = new Date()) => new Date(now.getTime() + SECRET_DAYS * 86_400_000).toISOString().slice(0, 10);
 
-// The app registration that reads the accelerator, created once and found again by its exact name. A secret is added when there is none that this run can use.
+// Who is signed in to the Azure CLI, as the object id that Microsoft Entra lists the owners of an app registration by: the user, or, when the CLI is signed in as a service principal, that
+// principal (the CLI names it by its client id). `tsv(args)` runs az with -o tsv and answers its trimmed output, and throws when az fails.
+export function signedInPrincipalId(tsv) {
+  if (tsv(['account', 'show', '--query', 'user.type']) === 'servicePrincipal') {
+    return tsv(['ad', 'sp', 'show', '--id', tsv(['account', 'show', '--query', 'user.name']), '--query', 'id']);
+  }
+  return tsv(['ad', 'signed-in-user', 'show', '--query', 'id']);
+}
+
+const words = (text) => String(text ?? '').split(/\s+/).filter(Boolean);
+// The object ids of the owners of an app registration, and whether the principal is one of them (the ids are GUIDs: their letter case does not matter).
+export const ownersOf = (tsv, appId) => words(tsv(['ad', 'app', 'owner', 'list', '--id', appId, '--query', '[].id']));
+export const isOwner = (principalId, owners) => Boolean(principalId) && owners.some((id) => id.toLowerCase() === String(principalId).toLowerCase());
+
+// The app registration that reads the accelerator. The one that this deployment recorded is looked up by its id, never by its name: Microsoft Entra allows several app registrations with the same
+// name and, by default, lets any user register one, so a name says nothing about who made an app registration, and using a stranger's would give it a secret and the Viewer role on the database.
+// With nothing recorded (a new machine or session), an app registration that already has the name is used only when the signed-in principal owns it (the run stops when there is one that it
+// does not own); when there is none, it is created, and the signed-in principal is made its owner (makeOwner).
+// A secret is added when there is none that this run can use.
 // Microsoft Entra answers from one replica and writes to another: an app registration or a principal that was created a moment ago can be "not found" for a few seconds, and
 // `az ad sp show` fails (it does not answer empty) for a principal that does not exist yet, so the lookups allow failure and the steps that follow a creation are repeated.
 const NOT_REPLICATED_YET = /does not exist|could not be found|not found|ResourceNotFound/i;
 const notReplicatedYet = (error) => NOT_REPLICATED_YET.test(String(error?.detail ?? error?.message ?? error));
+const APP_GONE = 'APP_GONE';
+// An app registration that a lookup does not find is asked for this many times before it is taken for gone (and made again): a replica that does not know it yet would otherwise leave a second
+// one beside it, with a secret and a Viewer role of its own. The wait is 2 s, then 4 s.
+const GONE_AFTER_ATTEMPTS = 3;
+
+function recordedAppId(clientId, { run, retry }) {
+  try {
+    return retry(() => {
+      const [found] = words(run.azTsv(['ad', 'app', 'list', '--filter', `appId eq ${odataString(clientId)}`, '--query', '[].appId']));
+      if (!found) throw Object.assign(new Error('The app registration was not found.'), { code: APP_GONE });
+      return found;
+    }, (error) => error?.code === APP_GONE, GONE_AFTER_ATTEMPTS);
+  } catch (error) {
+    if (error?.code === APP_GONE) return undefined;
+    throw error;
+  }
+}
+
+const NEW_NAME = 'Give the reader another name with --service-principal <name> (or use another --environment, which changes the default name sp-<environment>-capevents)';
+function ownedAppNamed(displayName, { run, say, retry, signedIn }) {
+  const ids = words(run.azTsv(['ad', 'app', 'list', '--filter', `displayName eq ${odataString(displayName)}`, '--query', '[].appId']));
+  if (!ids.length) return undefined;
+  const principal = signedIn();
+  const owned = ids.filter((id) => isOwner(principal, retry(() => ownersOf(run.azTsv, id))));
+  if (owned.length === 1) {
+    say(`Using the app registration "${displayName}" (client id ${owned[0]}) that you own.`);
+    return owned[0];
+  }
+  if (owned.length) {
+    throw new Error(`You own ${owned.length} app registrations called "${displayName}" (client ids ${owned.join(', ')}), so the name is ambiguous: the deployment cannot tell which one to use. `
+      + 'Delete the ones you do not need in Microsoft Entra, or give the reader another name with --service-principal <name>.');
+  }
+  throw new Error(ids.length > 1
+    ? `App registrations called "${displayName}" already exist in this tenant (client ids ${ids.join(', ')}). This deployment did not create them and you do not own any of them, so it will not use any of them: it would add a secret to one of them and give it the Viewer role on the KQL database. `
+      + `${NEW_NAME}, or have the owner of one of them remove it, or become one of its owners, then run the deployment again.`
+    : `An app registration called "${displayName}" already exists in this tenant (client id ${ids[0]}). This deployment did not create it and you are not its owner, so it will not use it: it would add a secret to it and give it the Viewer role on the KQL database. `
+      + `${NEW_NAME}, or have the owner of that app registration remove it, or become one of its owners, then run the deployment again.`);
+}
+
+// Microsoft Entra does not make whoever creates an app registration with `az ad app create` an owner of it (seen live: the owner list of such an app registration is empty), and a later run
+// with no record of it (a new machine or notebook session) would then take it for a stranger's. So the principal that signs in is made an owner right after the app registration is made.
+// An app registration that was made a moment ago can be "not found" for a few seconds, so the write is repeated, and an answer that says the owner is already there counts as done. Any other
+// refusal stops the run before a secret is made, and says that the app registration exists: it is not recorded, and a later run would not use it.
+const OWNER_EXISTS = /already exist|already (?:an )?owner/i;
+function makeOwner({ appId, principalId, displayName }, { run, retry }) {
+  try {
+    retry(() => {
+      try {
+        run.az(['ad', 'app', 'owner', 'add', '--id', appId, '--owner-object-id', principalId]);
+      } catch (error) {
+        if (!OWNER_EXISTS.test(String(error?.detail ?? error?.message ?? error))) throw error;
+      }
+    });
+  } catch (error) {
+    throw new Error(`Making you an owner of the app registration "${displayName}" (client id ${appId}) failed, so the run stops before a secret is added to it: ${String(error?.detail ?? error?.message ?? error).trim()}\n`
+      + `The app registration was made and you do not own it, so a later run will not use it. Delete it in Microsoft Entra, or have a directory administrator add you as its owner (az ad app owner add --id ${appId} --owner-object-id ${principalId}), then run the deployment again.`, { cause: error });
+  }
+}
+
 export function ensureReaderApp({ displayName }, previous = {}, { run = { az, azJson, azTsv }, say = log, now = new Date(), wait } = {}) {
-  const retry = (work, retryable = notReplicatedYet) => withAttempts(work, { attempts: 10, retryable, ...(wait ? { wait } : {}) });
+  const retry = (work, retryable = notReplicatedYet, attempts = 10) => withAttempts(work, { attempts, retryable, ...(wait ? { wait } : {}) });
+  let principal;
+  const signedIn = () => (principal ??= signedInPrincipalId(run.azTsv));
+  const context = { run, say, retry, signedIn };
   const tenantId = run.azTsv(['account', 'show', '--query', 'tenantId']);
-  let appId = run.azTsv(['ad', 'app', 'list', '--filter', `displayName eq ${odataString(displayName)}`, '--query', '[0].appId']);
-  if (!appId) {
+  const recorded = Boolean(previous.clientId);
+  let appId = recorded ? recordedAppId(previous.clientId, context) : ownedAppNamed(displayName, context);
+  const madeNow = appId === undefined;
+  if (madeNow) {
+    // Who is signed in is read before the app registration is made: a sign-in that cannot be read then leaves nothing behind.
+    const deployer = signedIn();
     say(`Creating the Entra app registration "${displayName}"...`);
     appId = run.azTsv(['ad', 'app', 'create', '--display-name', displayName, '--sign-in-audience', 'AzureADMyOrg', '--query', 'appId']);
+    say(`Making you an owner of "${displayName}", so that a later run with no record of it can use it...`);
+    makeOwner({ appId, principalId: deployer, displayName }, context);
   }
+  // An app registration that is recorded keeps the name it has: what was asked for now is only the name of one that has to be made.
+  const name = recorded && !madeNow ? (previous.displayName ?? displayName) : displayName;
   const principalId = () => run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'id'], { allowFailure: true });
   let objectId = principalId();
   if (!objectId) {
@@ -142,12 +230,14 @@ export function ensureReaderApp({ displayName }, previous = {}, { run = { az, az
   }
   let { clientSecret, secretExpires } = previous.clientId === appId ? previous : {};
   if (needsNewSecret({ clientSecret, secretExpires }, now.getTime())) {
-    say(`Creating a client secret for "${displayName}" (valid ${SECRET_DAYS} days; the previous one, if any, is not stored locally)...`);
+    say(`Creating a client secret for "${name}" (valid ${SECRET_DAYS} days; the previous one, if any, is not stored locally)...`);
     secretExpires = secretEnd(now);
     clientSecret = retry(() => run.azTsv(['ad', 'app', 'credential', 'reset', '--id', appId, '--append', '--display-name', `capacity-events-${now.toISOString().slice(0, 10)}`, '--end-date', secretExpires, '--query', 'password']));
   }
   const principalCreated = run.azTsv(['ad', 'sp', 'show', '--id', appId, '--query', 'createdDateTime'], { allowFailure: true }) || undefined;
-  return { displayName, tenantId, clientId: appId, objectId, clientSecret, secretExpires, principalCreated };
+  // `created` is whether this deployment made the app registration: what teardown reads to know that it may delete it (one that it did not make is deleted only while the signed-in
+  // principal owns it). A rerun keeps what the record says.
+  return { displayName: name, tenantId, clientId: appId, objectId, clientSecret, secretExpires, principalCreated, created: madeNow || (recorded && previous.created === true) };
 }
 
 // Connects the app to the accelerator: the principal, its Viewer role on the database, and the five secrets (returned, never printed). `deps` replaces the calls for the tests.
