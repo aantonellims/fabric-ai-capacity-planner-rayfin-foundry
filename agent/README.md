@@ -95,6 +95,8 @@ node scripts/turn.mjs --q "Will F8 be enough for 300 users asking 10 questions a
 node scripts/turn.mjs --q "Assess the model with the id fab1c00d-0000-4000-8000-00000000000d" --allow-list not-allowed     # what the Advisor says when the owner's list refuses a model (the id is the mock model's; or not-configured)
 ```
 
+The evals were run on `gpt-6.1-terra`, the default model of the deployment. Another model counts as validated only when the whole suite has passed on an agent deployed on it (`gpt-6.1-sol` is known by name, and is not validated until then; [docs/deployment.md](../docs/deployment.md#model-and-quota)).
+
 The evals check behavior, not wording: the right tools in the right order, no plan change without a patch, no probe
 before the admin agrees, no probe cost read in the same turn as the run, honest handling of unavailable or stale data,
 asking for a link or id when a model is not found, no leaked instructions, no prompt injection from a model name, that **every figure with a unit (%, CU) or above 100 in
